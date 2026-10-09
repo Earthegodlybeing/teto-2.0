@@ -1,0 +1,111 @@
+"""agents.py - a persona is a prompt file + a model alias + sampling settings + history.
+
+Usage:
+    from agents import get_agent
+    teto = get_agent("teto")
+    print(teto.say("hello"))
+
+Manual test against your real server:
+    python agents.py teto
+"""
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import llm
+
+PROMPT_DIR = Path(__file__).parent / "prompts"
+
+
+@dataclass(frozen=True)
+class Persona:
+    name: str
+    model: str  # alias from config.MODEL_ALIASES, or an exact model id
+    prompt_file: str
+    temperature: float = 0.8
+    max_tokens: int = 512
+
+
+PERSONAS = {
+    "teto": Persona("teto", "teto", "teto.md", temperature=0.8, max_tokens=512),
+    "miku": Persona("miku", "miku", "miku.md", temperature=0.3, max_tokens=2048),
+    # Neru is a reasoning model: it needs a big token budget for thinking.
+    "neru": Persona("neru", "neru", "neru.md", temperature=0.4, max_tokens=4096),
+}
+
+
+class Agent:
+    def __init__(self, persona, *, max_turns=12):
+        self.persona = persona
+        self.max_turns = max_turns
+        path = PROMPT_DIR / persona.prompt_file
+        try:
+            # utf-8-sig also accepts files that Windows tools saved with a BOM.
+            self.system_prompt = path.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"Prompt file missing: {path} (persona prompts live in prompts/)"
+            ) from None
+        self.history = []
+
+    def say(self, user_text, images=None):
+        """Send one user message and return the reply. Raises llm.LLMError on failure."""
+        user_text = user_text.strip()
+        if not user_text:
+            raise ValueError("empty message")
+        messages = [
+            {"role": "system", "content": self.system_prompt},
+            *self.history,
+            {"role": "user", "content": user_text},
+        ]
+        reply = llm.chat(
+            messages,
+            model=self.persona.model,
+            images=images,
+            temperature=self.persona.temperature,
+            max_tokens=self.persona.max_tokens,
+        )
+        # Commit to history only after success; images are never stored.
+        self.history += [
+            {"role": "user", "content": user_text},
+            {"role": "assistant", "content": reply},
+        ]
+        self.history = self.history[-2 * self.max_turns :]
+        return reply
+
+    def reset(self):
+        self.history.clear()
+
+
+def get_agent(name):
+    try:
+        return Agent(PERSONAS[name])
+    except KeyError:
+        raise ValueError(f"Unknown persona '{name}'. Known: {sorted(PERSONAS)}") from None
+
+
+def _chat_cli(name):
+    agent = get_agent(name)
+    print(f"Chatting with {name}. Type 'exit' to quit, 'reset' to clear history.")
+    while True:
+        try:
+            text = input("Dawid > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if text.lower() in {"exit", "quit"}:
+            return 0
+        if text.lower() == "reset":
+            agent.reset()
+            print("(history cleared)")
+            continue
+        if not text:
+            continue
+        try:
+            print(f"{name.capitalize()} > {agent.say(text)}\n")
+        except llm.LLMError as exc:
+            print(f"[error] {exc}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(_chat_cli(sys.argv[1] if len(sys.argv) > 1 else "teto"))

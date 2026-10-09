@@ -1,0 +1,201 @@
+"""test_llm.py - runs against a local mock server, not your real LM Studio.
+
+Run with:  python -m unittest -v   (or: pytest -v)
+"""
+import contextlib
+import json
+import logging
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
+from unittest import mock
+
+import config
+import llm
+
+MODELS = ["neru", "qwen-miku", "google/gemma-4-e4b"]
+
+
+class Handler(BaseHTTPRequestHandler):
+    seen: ClassVar[list] = []
+    status: ClassVar[int] = 200
+    delay: ClassVar[float] = 0.0
+    reply: ClassVar[dict] = {}
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status, body):
+        raw = json.dumps(body).encode("utf-8")
+        # The timeout test makes the client hang up before we reply; ignore that.
+        with contextlib.suppress(ConnectionError):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    def do_GET(self):
+        self._send(200, {"data": [{"id": m} for m in MODELS]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).seen.append(body)
+        time.sleep(type(self).delay)
+        self._send(type(self).status, type(self).reply)
+
+
+def answer(content, finish="stop"):
+    return {"choices": [{"message": {"content": content}, "finish_reason": finish}]}
+
+
+class LLMTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.old_url = config.BASE_URL
+        config.BASE_URL = f"http://127.0.0.1:{cls.server.server_port}/v1"
+        # Keep expected warnings out of the test output (assertLogs still captures them).
+        cls.old_level = logging.getLogger("llm").level
+        logging.getLogger("llm").setLevel(logging.ERROR)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()  # release the listening socket
+        config.BASE_URL = cls.old_url
+        logging.getLogger("llm").setLevel(cls.old_level)
+
+    def setUp(self):
+        llm._warned.clear()
+        Handler.seen = []
+        Handler.status = 200
+        Handler.delay = 0.0
+        Handler.reply = answer("hello")
+
+    def test_list_models(self):
+        self.assertEqual(llm.list_models(), MODELS)
+
+    def test_alias_resolution(self):
+        self.assertEqual(llm.resolve_model("teto"), "google/gemma-4-e4b")
+        self.assertEqual(llm.resolve_model("miku"), "qwen-miku")
+        self.assertEqual(llm.resolve_model("neru"), "neru")
+        self.assertEqual(llm.resolve_model("qwen-miku"), "qwen-miku")
+        with self.assertRaises(llm.LLMError):
+            llm.resolve_model("diablo")
+
+    def test_ambiguous_alias_warns_and_uses_the_first_match(self):
+        available = ["gemma-4-e4b-it-q5_k_m", "gemma-4-e4b-uncensored-q6", "neru"]
+        with self.assertLogs("llm", level="WARNING") as logs:
+            chosen = llm.resolve_model("teto", available)
+        self.assertEqual(chosen, "gemma-4-e4b-it-q5_k_m")
+        self.assertIn("matches several", logs.output[0])
+
+    def test_ambiguity_warning_is_logged_only_once(self):
+        available = ["gemma-4-e4b-it-q5_k_m", "gemma-4-e4b-uncensored-q6", "neru"]
+        with self.assertLogs("llm", level="WARNING") as logs:
+            llm.resolve_model("teto", available)
+            llm.resolve_model("teto", available)
+        self.assertEqual(len(logs.output), 1)
+
+    def test_exact_id_first_in_config_removes_the_ambiguity(self):
+        available = ["gemma-4-e4b-it-q5_k_m", "gemma-4-e4b-uncensored-q6", "neru"]
+        pinned = {"teto": ["gemma-4-e4b-it-q5_k_m", "gemma"]}
+        with (
+            mock.patch.dict(config.MODEL_ALIASES, pinned),
+            self.assertNoLogs("llm", level="WARNING"),
+        ):
+            chosen = llm.resolve_model("teto", available)
+        self.assertEqual(chosen, "gemma-4-e4b-it-q5_k_m")
+
+    def test_chat_payload_and_reply(self):
+        out = llm.chat(
+            [{"role": "user", "content": "hi"}], model="teto", temperature=0.2
+        )
+        self.assertEqual(out, "hello")
+        sent = Handler.seen[0]
+        self.assertEqual(sent["model"], "google/gemma-4-e4b")
+        self.assertEqual(sent["temperature"], 0.2)
+
+    def test_images_attach_to_last_user_message(self):
+        llm.chat([{"role": "user", "content": "look"}], model="miku", images=["QUJD"])
+        content = Handler.seen[0]["messages"][-1]["content"]
+        self.assertEqual(content[0], {"type": "text", "text": "look"})
+        self.assertEqual(content[1]["image_url"]["url"], "data:image/jpeg;base64,QUJD")
+
+    def test_images_without_user_message_rejected(self):
+        with self.assertRaises(llm.LLMError):
+            llm.chat([{"role": "system", "content": "x"}], model="miku", images=["QUJD"])
+
+    def test_json_schema_sets_response_format(self):
+        schema = {"type": "object", "properties": {"a": {"type": "string"}}}
+        llm.chat([{"role": "user", "content": "x"}], model="teto", json_schema=schema)
+        fmt = Handler.seen[0]["response_format"]
+        self.assertEqual(fmt["type"], "json_schema")
+        self.assertEqual(fmt["json_schema"]["schema"], schema)
+
+    def test_think_blocks_are_stripped(self):
+        cases = {
+            "<think>hmm</think>ok": "ok",
+            "plan</think>ok": "ok",
+            "ok<think>never finished": "ok",
+        }
+        for raw, expected in cases.items():
+            Handler.reply = answer(raw)
+            out = llm.chat([{"role": "user", "content": "x"}], model="neru")
+            self.assertEqual(out, expected, raw)
+
+    def test_length_cutoff_is_logged(self):
+        Handler.reply = answer("partial answer", finish="length")
+        with self.assertLogs("llm", level="WARNING") as logs:
+            out = llm.chat([{"role": "user", "content": "x"}], model="teto")
+        self.assertEqual(out, "partial answer")
+        self.assertIn("max_tokens", logs.output[0])
+
+    def test_unclosed_think_is_logged(self):
+        Handler.reply = answer("ok<think>never finished")
+        with self.assertLogs("llm", level="WARNING") as logs:
+            out = llm.chat([{"role": "user", "content": "x"}], model="teto")
+        self.assertEqual(out, "ok")
+        self.assertIn("unclosed", logs.output[0])
+
+    def test_empty_answer_after_length_mentions_max_tokens(self):
+        Handler.reply = answer("<think>still thinking", finish="length")
+        with self.assertRaises(llm.LLMError) as ctx:
+            llm.chat([{"role": "user", "content": "x"}], model="neru")
+        self.assertIn("max_tokens", str(ctx.exception))
+
+    def test_http_error_becomes_llmerror(self):
+        Handler.status = 400
+        Handler.reply = {"error": "model not loaded"}
+        with self.assertRaises(llm.LLMError) as ctx:
+            llm.chat([{"role": "user", "content": "x"}], model="teto")
+        self.assertIn("400", str(ctx.exception))
+        self.assertIn("model not loaded", str(ctx.exception))
+
+    def test_timeout_becomes_llmerror(self):
+        Handler.delay = 0.6
+        with self.assertRaises(llm.LLMError) as ctx:
+            llm.chat([{"role": "user", "content": "x"}], model="teto", timeout=0.2)
+        self.assertIn("Timed out", str(ctx.exception))
+
+    def test_unreachable_server_becomes_llmerror(self):
+        old = config.BASE_URL
+        config.BASE_URL = "http://127.0.0.1:9/v1"
+        try:
+            with self.assertRaises(llm.LLMError):
+                llm.list_models(timeout=1)
+        finally:
+            config.BASE_URL = old
+
+    def test_garbage_response_shape(self):
+        Handler.reply = {"nope": 1}
+        with self.assertRaises(llm.LLMError):
+            llm.chat([{"role": "user", "content": "x"}], model="teto")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,94 @@
+"""test_agents.py - llm.chat is mocked, so no server is needed.
+
+Run with:  python -m unittest -v
+"""
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import agents
+import llm
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        self.agent = agents.get_agent("teto")
+
+    def test_system_prompt_loaded_and_clean(self):
+        prompt = self.agent.system_prompt
+        self.assertIn("Teto", prompt)
+        self.assertIsNone(re.search(r"ngrok|twilio", prompt, re.IGNORECASE))
+
+    def test_all_personas_load_and_are_clean(self):
+        for name in agents.PERSONAS:
+            with self.subTest(persona=name):
+                prompt = agents.get_agent(name).system_prompt
+                self.assertTrue(prompt)
+                self.assertIsNone(re.search(r"ngrok|twilio", prompt, re.IGNORECASE))
+
+    def test_first_call_shape(self):
+        with mock.patch("llm.chat", return_value="hey") as chat:
+            self.assertEqual(self.agent.say("  hi  "), "hey")
+        messages = chat.call_args.args[0]
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[-1], {"role": "user", "content": "hi"})
+        self.assertEqual(chat.call_args.kwargs["model"], "teto")
+
+    def test_history_is_sent_on_next_call(self):
+        with mock.patch("llm.chat", return_value="one") as chat:
+            self.agent.say("first")
+            chat.return_value = "two"
+            self.agent.say("second")
+        sent = chat.call_args.args[0]
+        self.assertEqual([m["content"] for m in sent[1:]], ["first", "one", "second"])
+
+    def test_failed_call_leaves_history_untouched(self):
+        with (
+            mock.patch("llm.chat", side_effect=llm.LLMError("boom")),
+            self.assertRaises(llm.LLMError),
+        ):
+            self.agent.say("hi")
+        self.assertEqual(self.agent.history, [])
+
+    def test_history_is_trimmed(self):
+        small = agents.Agent(agents.PERSONAS["teto"], max_turns=2)
+        with mock.patch("llm.chat", return_value="r"):
+            for i in range(5):
+                small.say(f"m{i}")
+        self.assertEqual(len(small.history), 4)
+        self.assertEqual(small.history[0]["content"], "m3")
+
+    def test_images_are_passed_but_not_stored(self):
+        with mock.patch("llm.chat", return_value="seen") as chat:
+            self.agent.say("look", images=["QUJD"])
+        self.assertEqual(chat.call_args.kwargs["images"], ["QUJD"])
+        self.assertNotIn("QUJD", str(self.agent.history))
+
+    def test_missing_prompt_file_has_clear_error(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(agents, "PROMPT_DIR", Path(tmp)),
+            self.assertRaises(FileNotFoundError) as ctx,
+        ):
+            agents.get_agent("teto")
+        self.assertIn("Prompt file missing", str(ctx.exception))
+
+    def test_empty_message_rejected(self):
+        with self.assertRaises(ValueError):
+            self.agent.say("   ")
+
+    def test_unknown_persona(self):
+        with self.assertRaises(ValueError):
+            agents.get_agent("diablo")
+
+    def test_reset(self):
+        with mock.patch("llm.chat", return_value="r"):
+            self.agent.say("hi")
+        self.agent.reset()
+        self.assertEqual(self.agent.history, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
