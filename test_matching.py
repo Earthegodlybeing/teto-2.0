@@ -89,5 +89,22 @@ class ResolveTests(unittest.TestCase):
                 self.assertTrue(0.0 <= value <= 1.0)
 
 
+class FillerWordTests(unittest.TestCase):
+    """"tab", "button" and friends are dropped from requests, but not when they are the name."""
+
+    BROWSER = ("New tab", "New chat - Claude", "Search tabs", "Close")
+
+    def test_new_tab_is_not_confused_with_other_new_things(self):
+        found = resolve("new tab", elements(self.BROWSER))
+        self.assertEqual(found.status, "ok")
+        self.assertEqual(found.best.element.name, "New tab")
+
+    def test_filler_words_are_still_ignored_when_they_help(self):
+        found = resolve("the close button", elements(self.BROWSER))
+        self.assertEqual(found.best.element.name, "Close")
+        found = resolve("open the search tabs button", elements(self.BROWSER))
+        self.assertEqual(found.best.element.name, "Search tabs")
+
+
 if __name__ == "__main__":
     unittest.main()

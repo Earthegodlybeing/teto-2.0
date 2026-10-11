@@ -7,7 +7,7 @@ Manual test:  python intents.py "hey teto, can you open file explorer?"
 """
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import actions
 
@@ -35,6 +35,11 @@ _TARGET_TAIL = re.compile(
     r"\s+(?:button|icon|tab|app|application|program|window)$", re.IGNORECASE
 )
 _SCROLL = re.compile(r"^(up|down)(?:\s+(?:by\s+)?(\d+))?\s*$", re.IGNORECASE)
+_WINDOW = re.compile(
+    r"^(?:in|on|inside|within)\s+(?:the\s+)?(?P<window>[^,:]{1,40}?)\s*[,:]\s*(?P<rest>.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_NOT_A_WINDOW = ("my pc", "my computer", "my screen", "the screen", "screen", "pc", "computer")
 _DOMAIN = re.compile(r"^(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?$", re.IGNORECASE)
 
 
@@ -46,6 +51,7 @@ class Intent:
     amount: int = 0  # scroll: positive = up, negative = down
     button: str = "left"
     double: bool = False
+    window: str = ""  # "in opera, click ...": read and click inside this window
 
 
 def normalize(text):
@@ -83,6 +89,14 @@ def _is_key(text):
 
 def parse(text):
     request = normalize(text)
+    scoped = _WINDOW.match(request)
+    if scoped and scoped["window"].strip().lower() in _NOT_A_WINDOW:
+        return parse(scoped["rest"])  # "on my pc, open ..." is just politeness
+    if scoped:
+        inner = parse(scoped["rest"])
+        if inner.kind not in ("open", "click"):  # typing and keys need the window in front
+            return Intent("unknown", text=request)
+        return replace(inner, window=scoped["window"].strip())
     found = _VERB.match(request)
     if not found:
         return Intent("unknown", text=request)

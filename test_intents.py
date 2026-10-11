@@ -83,6 +83,31 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(parse("open").kind, "unknown")
 
 
+class WindowScopeTests(unittest.TestCase):
+    def test_in_window_prefix(self):
+        self.assertEqual(
+            parse("in opera, click the search box"),
+            Intent("click", target="search box", window="opera"),
+        )
+        self.assertEqual(
+            parse("hey teto, can you please in the browser: open youtube?"),
+            Intent("open", target="youtube", window="browser"),
+        )
+        self.assertEqual(parse("on vs code, click source control").window, "vs code")
+
+    def test_typing_and_keys_cannot_be_scoped(self):
+        for text in ("in opera, type hello", "in opera, press enter", "in opera, go to youtube"):
+            with self.subTest(text=text):
+                self.assertEqual(parse(text).kind, "unknown")
+
+    def test_my_pc_is_not_a_window(self):
+        self.assertEqual(parse("on my pc, open file explorer"), Intent("open", target="file explorer"))
+
+    def test_plain_requests_have_no_window(self):
+        self.assertEqual(parse("click start").window, "")
+        self.assertEqual(parse("in opera click start").kind, "unknown")  # needs the comma
+
+
 class UrlTests(unittest.TestCase):
     def test_known_sites_and_domains(self):
         self.assertEqual(to_url("YouTube", SITES), "https://www.youtube.com")

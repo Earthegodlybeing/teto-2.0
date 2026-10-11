@@ -29,8 +29,17 @@ import screen
 OPEN_KINDS = ("Button", "SplitButton", "ListItem", "MenuItem", "Hyperlink")
 HELP = (
     "I can open or click something by name, go to a site, type text, press a key, "
-    "or scroll up/down. Try: open file explorer."
+    "or scroll up/down. Try: open file explorer. To work inside another window: "
+    "in opera, click the search box."
 )
+# What people call a window -> a regex for its title. "browser" means any known browser.
+WINDOW_ALIASES = {
+    "vs code": "Visual Studio Code",
+    "vscode": "Visual Studio Code",
+    "code": "Visual Studio Code",
+    "explorer": "File Explorer",
+    "settings": "Settings",
+}
 DEFAULT_TRACE = Path(__file__).parent / "logs" / "trace.jsonl"
 # Clicking something with one of these words in its name asks for confirmation first.
 RISKY_NAME = re.compile(
@@ -97,7 +106,10 @@ def _trace_fields(intent):
         return {"intent": "scroll", "amount": intent.amount}
     if intent.kind == "press":
         return {"intent": "press", "key": intent.text}
-    return {"intent": intent.kind, "target": intent.target}
+    fields = {"intent": intent.kind, "target": intent.target}
+    if intent.window:
+        fields["window"] = intent.window
+    return fields
 
 
 class Controller:
@@ -114,6 +126,7 @@ class Controller:
         sleep=time.sleep,
         min_change=0.002,
         pick=None,
+        window_at=screen.window_at,
     ):
         self.hands = manager
         self._snapshot = snapshot
@@ -124,6 +137,7 @@ class Controller:
         self.settle = settle
         self._sleep = sleep
         self.min_change = min_change
+        self._window_at = window_at
         self._pick = pick  # callable(target, elements) -> Element or None, or None
 
     def handle(self, text):
@@ -160,8 +174,27 @@ class Controller:
         result = self.hands.execute(action)
         return Report(result.ok, result.message)
 
+    def _resolve_window(self, name):
+        """(handle, title) of the window the user named, or a failure Report."""
+        key = name.strip().lower()
+        if key in ("browser", "web browser", "my browser"):
+            pattern = "(?:" + "|".join(re.escape(h) for h in config.BROWSER_HINTS) + ")$"
+        else:
+            pattern = re.escape(WINDOW_ALIASES.get(key, name.strip()))
+        found = self._find_windows(pattern)
+        if not found:
+            return Report(False, f"I couldn't find a window called '{name}'.")
+        return found[0]
+
     def _find_and_click(self, intent):
-        before = self._snapshot()
+        scope = None
+        if intent.window:
+            scope = self._resolve_window(intent.window)
+            if isinstance(scope, Report):
+                return scope
+            before = self._snapshot(hwnds=[scope[0]])
+        else:
+            before = self._snapshot()
         kinds = OPEN_KINDS if intent.kind == "open" else None
         found = matching.resolve(intent.target, before.elements, kinds)
         if found.status == "ambiguous":
@@ -185,7 +218,7 @@ class Controller:
             ai_pick = True
         else:
             element = found.best.element
-        return self._click_element(element, intent, before, ai_pick)
+        return self._click_element(element, intent, before, ai_pick, scope)
 
     def _ask_picker(self, target, elements, kinds):
         if self._pick is None:
@@ -193,7 +226,7 @@ class Controller:
         allowed = [e for e in elements if kinds is None or e.kind in kinds]
         return self._pick(target, allowed)
 
-    def _click_element(self, element, intent, before, ai_pick):
+    def _click_element(self, element, intent, before, ai_pick, scope=None):
         if ai_pick:
             word = ai_blocked_word(element.name, intent.target)
             if word:
@@ -202,6 +235,13 @@ class Controller:
                     f"('{word}'), so I won't click it on a guess. Say its name if you mean it."
                 )
                 return Report(False, message)
+        x, y = element.center
+        if scope is not None and self._window_at(x, y) != scope[0]:
+            message = (
+                f"'{element.name}' is in '{scope[1]}', but another window is on top of that "
+                "spot, so I won't click there. Bring that window to the front and try again."
+            )
+            return Report(False, message)
         reasons = []
         if _is_risky(element.name):
             reasons.append("this can close or delete things")
@@ -211,7 +251,6 @@ class Controller:
             question = f"click '{element.name}' ({'; '.join(reasons)})"
             if not self.hands.confirm(question):
                 return Report(False, f"Cancelled: {question}")
-        x, y = element.center
         click = {
             "action": "click",
             "x": x,
@@ -221,7 +260,9 @@ class Controller:
         }
         action = actions.parse_action(click, before.size)
         result = self.hands.execute(action)
-        label = f"{result.message} -> '{element.name}'" + (" [AI pick]" if ai_pick else "")
+        label = f"{result.message} -> '{element.name}'"
+        label += f" in '{scope[1]}'" if scope else ""
+        label += " [AI pick]" if ai_pick else ""
         if not result.ok or self.hands.dry_run:
             return Report(result.ok, label)
         self._sleep(self.settle)

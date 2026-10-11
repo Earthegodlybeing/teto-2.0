@@ -5,6 +5,7 @@ The real mss and pywinauto paths can only be checked on your machine:
 Run these with:  python -m unittest -v
 """
 import base64
+import sys
 import unittest
 from io import BytesIO
 from types import SimpleNamespace
@@ -130,6 +131,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(self.snap.image.tobytes(), before.tobytes())
         self.assertNotEqual(shown.getpixel((10, 10)), (255, 255, 255))  # box edge
         self.assertEqual(shown.getpixel((500, 500)), (255, 255, 255))  # untouched
+
+
+class WindowAtTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "off-Windows behaviour")
+    def test_no_window_is_reported_off_windows(self):
+        self.assertIsNone(screen.window_at(10, 10))
 
 
 class ImageHelperTests(unittest.TestCase):

@@ -69,12 +69,14 @@ def score(query, name):
 
 
 def rank(query, elements, kinds=None, limit=5):
-    query = normalize_query(query)
+    full = normalize_name(query)  # "new tab" as typed, for exact matches
+    query = normalize_query(query)  # "new": the filler word "tab" is dropped
     matches = []
     for element in elements:
         if kinds is not None and element.kind not in kinds:
             continue
-        value = score(query, normalize_name(element.name))
+        name = normalize_name(element.name)
+        value = max(score(query, name), score(full, name))
         if value >= SHOW:
             matches.append(Match(element, value))
     matches.sort(key=lambda m: (-m.score, len(m.element.name), m.element.id))

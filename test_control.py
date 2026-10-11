@@ -37,9 +37,11 @@ class FakeScreen:
     def __init__(self, changes=True):
         self.changes = changes
         self.calls = 0
+        self.kwargs = []
 
     def __call__(self, **kwargs):
         self.calls += 1
+        self.kwargs.append(kwargs)
         image = Image.new("RGB", SIZE, (0, 0, 0))
         if self.calls > 1 and self.changes:
             image.paste((255, 255, 255), (0, 0, 500, 400))
@@ -57,6 +59,7 @@ def build(
     windows=(),
     trace=None,
     pick=None,
+    window_at=lambda x, y: 1,
 ):
     backend = FakeBackend(size=SIZE)
     manager = hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None)
@@ -79,6 +82,7 @@ def build(
         settle=0,
         sleep=lambda _: None,
         pick=pick,
+        window_at=window_at,
     )
     return controller, backend, manager
 
@@ -235,6 +239,66 @@ class AiPickTests(unittest.TestCase):
         controller._pick = lambda target, elements: offered.extend(e.id for e in elements)
         controller._ask_picker("x", mixed, control.OPEN_KINDS)
         self.assertEqual(offered, [1])
+
+
+class WindowScopeTests(unittest.TestCase):
+    """"in opera, click ...": read that window even when it is not in front."""
+
+    TITLES = ("Clover - YouTube - Opera", "Home - File Explorer")
+
+    def test_scoped_click_reads_only_that_window(self):
+        controller, backend, _ = build(windows=self.TITLES)
+        report = controller.handle("in opera, click start")
+        self.assertTrue(report.ok)
+        self.assertEqual(controller._snapshot.kwargs[0], {"hwnds": [1]})
+        self.assertEqual(backend.calls, [("click", 30, 775, 1, "left")])
+        self.assertIn("in 'Clover - YouTube - Opera'", report.message)
+
+    def test_browser_alias_and_explorer_alias(self):
+        controller, _, _ = build(windows=self.TITLES)
+        controller.handle("in the browser, click start")
+        self.assertEqual(controller._snapshot.kwargs[0], {"hwnds": [1]})
+        controller, _, _ = build(windows=self.TITLES, window_at=lambda x, y: 2)
+        controller.handle("in explorer, click start")
+        self.assertEqual(controller._snapshot.kwargs[0], {"hwnds": [2]})
+
+    def test_a_covered_spot_is_refused(self):
+        controller, backend, _ = build(windows=self.TITLES, window_at=lambda x, y: 99)
+        report = controller.handle("in opera, click start")
+        self.assertFalse(report.ok)
+        self.assertIn("another window is on top", report.message)
+        self.assertEqual(backend.calls, [])
+
+    def test_an_unknown_window_is_reported(self):
+        controller, backend, _ = build(windows=self.TITLES)
+        report = controller.handle("in spotify, click play")
+        self.assertFalse(report.ok)
+        self.assertIn("couldn't find a window called 'spotify'", report.message)
+        self.assertEqual(backend.calls, [])
+
+    def test_the_covered_check_also_applies_to_dry_runs(self):
+        controller, _, _ = build(windows=self.TITLES, dry_run=True, window_at=lambda x, y: 99)
+        self.assertFalse(controller.handle("in opera, click start").ok)
+
+    def test_ai_picks_work_inside_a_window_and_the_trace_names_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = control.Trace(Path(tmp) / "t.jsonl")
+            controller, backend, _ = build(
+                windows=self.TITLES,
+                trace=trace,
+                pick=lambda target, elements: ELEMENTS[1],
+            )
+            report = controller.handle("in opera, click the folders thing")
+            self.assertTrue(report.ok)
+            self.assertIn("[AI pick]", report.message)
+            line = json.loads(trace.path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(line["window"], "opera")
+        self.assertEqual(len(backend.calls), 1)
+
+    def test_unscoped_requests_are_unchanged(self):
+        controller, _, _ = build(windows=self.TITLES)
+        controller.handle("click start")
+        self.assertEqual(controller._snapshot.kwargs[0], {})
 
 
 class RiskyClickTests(unittest.TestCase):

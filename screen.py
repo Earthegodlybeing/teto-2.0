@@ -275,6 +275,23 @@ def _taskbar_hwnd():
     return ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None) or None
 
 
+def window_at(x, y):
+    """Handle of the top-level window under a screen point, or None (also off Windows)."""
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+    if not hwnd:
+        return None
+    return user32.GetAncestor(hwnd, 2) or hwnd  # 2 = GA_ROOT: the top-level window
+
+
 def foreground_title():
     """Title of the active window, or "" when there is none (or not on Windows)."""
     hwnd = _foreground_hwnd()
