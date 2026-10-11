@@ -8,6 +8,7 @@ import sys
 import agents
 import control
 import hands
+import intents
 import llm
 import router
 
@@ -15,16 +16,30 @@ import router
 class Session:
     """One conversation. handle() takes a line of input and returns lines to show."""
 
-    def __init__(self, controller, make_agent=agents.get_agent):
+    def __init__(self, controller, make_agent=agents.get_agent, *, dry_run=False):
         self.controller = controller
+        self.dry_run = dry_run
         self._make_agent = make_agent
         self._agents = {}
+        self._control_log = []  # what the desktop helper did; Teto is told on her next turn
         self.current = "teto"
 
     def _agent(self, name):
         if name not in self._agents:
             self._agents[name] = self._make_agent(name)
         return self._agents[name]
+
+    def _remember(self, request, report):
+        if self.dry_run:
+            status = "dry run, nothing was actually done"
+        else:
+            status = "done" if report.ok else "not done"
+        if intents.parse(request).kind == "type":  # the text itself may be a password
+            entry = f"a typing request -> {status}: text not recorded"
+        else:
+            entry = f"'{request}' -> {status}: {report.message}"
+        self._control_log.append(entry[:240])
+        del self._control_log[:-5]  # keep the last five
 
     def handle(self, text):
         text = text.strip()
@@ -40,18 +55,27 @@ class Session:
         lines = []
         if self.current != previous:
             name = self.current.capitalize()
-            lines.append(f"(now talking to {name}; switching models can take a while)")
+            lines.append(f"(now talking to {name}; /teto goes back; switching models is slow)")
 
         if decision.mode == "control":
             report = self.controller.handle(decision.text)
+            self._remember(decision.text, report)
             tag = "[done]" if report.ok else "[not done]"
-            return [*lines, f"{tag} {report.message}"]
+            lines.append(f"{tag} {report.message}")
+            if self.dry_run:
+                lines.append("(dry run: nothing was clicked or typed; use --live to act)")
+            return lines
         if not decision.text:  # a bare /miku or /neru just switches
             return lines or [f"({self.current.capitalize()} here.)"]
+        context = None
+        if decision.persona == "teto" and self._control_log:
+            context = "Desktop control log: " + " | ".join(self._control_log)
         try:
-            reply = self._agent(decision.persona).say(decision.text)
+            reply = self._agent(decision.persona).say(decision.text, context=context)
         except (llm.LLMError, FileNotFoundError) as exc:
             return [*lines, f"[error] {exc}"]
+        if context:
+            self._control_log.clear()  # delivered
         return [*lines, f"{decision.persona.capitalize()} > {reply}"]
 
 
@@ -64,7 +88,7 @@ def _main(argv):
         return 1
     with manager:
         controller = control.Controller(manager, trace=control.Trace(control.DEFAULT_TRACE))
-        session = Session(controller)
+        session = Session(controller, dry_run=not live)
         if live:
             print("LIVE: control requests really click and type (typing asks first).")
             print("Abort: slam the mouse into the top-left corner, or press Ctrl+Alt+Q.")

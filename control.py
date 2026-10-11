@@ -9,6 +9,7 @@ Manual test:
     python control.py --live "click start"
 """
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -28,6 +29,11 @@ HELP = (
     "or scroll up/down. Try: open file explorer."
 )
 DEFAULT_TRACE = Path(__file__).parent / "logs" / "trace.jsonl"
+# Clicking something with one of these words in its name asks for confirmation first.
+RISKY_NAME = re.compile(
+    r"\b(?:close|exit|quit|delete|remove|uninstall|shut ?down|restart|sign out|log out"
+    r"|erase|format|reset)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,10 @@ def is_browser(title, hints=None):
     return any(cleaned.endswith(hint.lower()) for hint in wanted)
 
 
+def _is_risky(name):
+    return RISKY_NAME.search(matching.normalize_name(name)) is not None
+
+
 def _trace_fields(intent):
     if intent.kind == "unknown":
         return {"intent": "unknown"}
@@ -78,6 +88,7 @@ class Controller:
         *,
         snapshot=screen.snapshot,
         foreground_title=screen.foreground_title,
+        find_windows=screen.find_windows,
         sites=None,
         trace=None,
         settle=0.4,
@@ -87,6 +98,7 @@ class Controller:
         self.hands = manager
         self._snapshot = snapshot
         self._foreground_title = foreground_title
+        self._find_windows = find_windows
         self.sites = config.SITES if sites is None else sites
         self.trace = trace or Trace()
         self.settle = settle
@@ -144,6 +156,10 @@ class Controller:
             return Report(False, f"I couldn't find '{intent.target}' on screen.{hint}")
 
         element = found.best.element
+        if _is_risky(element.name) and not self.hands.dry_run:
+            question = f"click '{element.name}' (this can close or delete things)"
+            if not self.hands.confirm(question):
+                return Report(False, f"Cancelled: {question}")
         x, y = element.center
         click = {
             "action": "click",
@@ -163,11 +179,42 @@ class Controller:
         note = "screen changed" if changed else "nothing visibly changed"
         return Report(True, f"{label} ({note})", changed=changed)
 
+    def _find_browser_window(self):
+        for hint in config.BROWSER_HINTS:
+            found = self._find_windows(re.escape(hint) + "$")
+            if found:
+                return hint, found[0][1]
+        return None
+
+    def _bring_browser_forward(self):
+        """Click the browser's taskbar button, then check that it really is in front."""
+        browser = self._find_browser_window()
+        if browser is None:
+            return Report(False, "I couldn't find an open browser window.")
+        hint, title = browser
+        suffix = rf"\s*[-\u2013\u2014]\s*{re.escape(hint)}$"
+        label = re.sub(suffix, "", screen.clean_name(title), flags=re.IGNORECASE)
+        snap = self._snapshot()
+        found = matching.resolve(label, snap.elements, ("Button",))
+        if found.status != "ok":
+            return Report(False, f"I couldn't find your browser's taskbar button ('{label}').")
+        element = found.best.element
+        x, y = element.center
+        action = actions.parse_action({"action": "click", "x": x, "y": y}, snap.size)
+        result = self.hands.execute(action)
+        text = f"{result.message} -> '{element.name}' (browser)"
+        if self.hands.dry_run or not result.ok:
+            return Report(result.ok, text)
+        for _ in range(6):
+            self._sleep(self.settle)
+            if is_browser(self._foreground_title()):
+                return Report(True, text)
+        return Report(
+            False, "I clicked the browser's taskbar button, but it did not come forward."
+        )
+
     def _open_url(self, url):
-        if not is_browser(self._foreground_title()):
-            return Report(
-                False, "Bring your browser to the front first; I only open addresses in it."
-            )
+        need_focus = not is_browser(self._foreground_title())
         size = self.hands.screen_size()
         plan = [
             actions.parse_action(data, size)
@@ -177,10 +224,17 @@ class Controller:
                 {"action": "press", "key": "enter"},
             )
         ]
-        description = f"open {url} in a new browser tab (Ctrl+T, type the address, Enter)"
+        first = "bring the browser forward, " if need_focus else ""
+        steps = "Ctrl+T, type the address, Enter"
+        description = f"open {url} in a new browser tab ({first}{steps})"
         if not self.hands.dry_run and not self.hands.confirm(description):
             return Report(False, f"Cancelled: {description}")
         messages = []
+        if need_focus:
+            focus = self._bring_browser_forward()
+            if not focus.ok:  # never type anything unless a browser is really in front
+                return focus
+            messages.append(focus.message)
         for index, action in enumerate(plan):
             if index:
                 self._sleep(self.settle)

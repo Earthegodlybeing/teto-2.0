@@ -13,13 +13,15 @@ class FakeAgent:
     def __init__(self, name):
         self.name = name
         self.said = []
+        self.contexts = []
         self.resets = 0
         self.fail = False
 
-    def say(self, text):
+    def say(self, text, context=None):
         if self.fail:
             raise llm.LLMError("server down")
         self.said.append(text)
+        self.contexts.append(context)
         return f"{self.name} heard {text}"
 
     def reset(self):
@@ -36,7 +38,7 @@ class FakeController:
         return control.Report(self.ok, f"did {text}")
 
 
-def make_session(ok=True):
+def make_session(ok=True, dry_run=False):
     created = {}
 
     def make_agent(name):
@@ -44,7 +46,7 @@ def make_session(ok=True):
         return created[name]
 
     controller = FakeController(ok)
-    return Session(controller, make_agent), created, controller
+    return Session(controller, make_agent, dry_run=dry_run), created, controller
 
 
 class ChatTests(unittest.TestCase):
@@ -59,6 +61,7 @@ class ChatTests(unittest.TestCase):
         session, created, _ = make_session()
         first = session.handle("here is my traceback")
         self.assertIn("now talking to Miku", first[0])
+        self.assertIn("/teto goes back", first[0])
         self.assertEqual(first[1], "Miku > miku heard here is my traceback")
         second = session.handle("thanks, that works")
         self.assertEqual(second, ["Miku > miku heard thanks, that works"])
@@ -68,7 +71,7 @@ class ChatTests(unittest.TestCase):
         session, created, _ = make_session()
         self.assertEqual(
             session.handle("/neru"),
-            ["(now talking to Neru; switching models can take a while)"],
+            ["(now talking to Neru; /teto goes back; switching models is slow)"],
         )
         self.assertEqual(session.handle("/neru"), ["(Neru here.)"])
         back = session.handle("/teto hello")
@@ -88,6 +91,65 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(session.handle("/reset"), ["(history cleared)"])
         self.assertEqual(created["teto"].resets, 1)
         self.assertEqual(session.handle("   "), [])
+
+
+class AwarenessTests(unittest.TestCase):
+    def test_teto_is_told_what_the_helper_did_once(self):
+        session, created, _ = make_session()
+        session.handle("open file explorer")
+        session.handle("did that work?")
+        session.handle("and now?")
+        contexts = created["teto"].contexts
+        self.assertEqual(
+            contexts[0],
+            "Desktop control log: 'open file explorer' -> done: did open file explorer",
+        )
+        self.assertIsNone(contexts[1])  # already delivered
+
+    def test_dry_runs_are_labelled_so_teto_does_not_overclaim(self):
+        session, created, _ = make_session(dry_run=True)
+        output = session.handle("click start")
+        self.assertIn("dry run: nothing was clicked", output[-1])
+        session.handle("did it work?")
+        self.assertIn("dry run, nothing was actually done", created["teto"].contexts[0])
+
+    def test_failures_are_reported_to_teto_too(self):
+        session, created, _ = make_session(ok=False)
+        session.handle("click start")
+        session.handle("what happened?")
+        self.assertIn("-> not done:", created["teto"].contexts[0])
+
+    def test_typed_text_is_never_passed_on(self):
+        session, created, _ = make_session()
+        session.handle("type hunter2")
+        session.handle("did it work?")
+        context = created["teto"].contexts[0]
+        self.assertNotIn("hunter2", context)
+        self.assertIn("not recorded", context)
+        self.assertIn("a typing request", context)
+
+    def test_miku_does_not_get_the_log_but_teto_does_later(self):
+        session, created, _ = make_session()
+        session.handle("/miku")
+        session.handle("open file explorer")
+        session.handle("here is my traceback")
+        self.assertEqual(created["miku"].contexts, [None])
+        session.handle("/teto did it work?")
+        self.assertIn("open file explorer", created["teto"].contexts[0])
+
+    def test_the_log_survives_a_failed_reply_and_keeps_only_five(self):
+        session, created, _ = make_session()
+        session.handle("hi")
+        created["teto"].fail = True
+        for number in range(7):
+            session.handle(f"click item{number}")
+        session.handle("did it work?")  # fails, so nothing is delivered yet
+        created["teto"].fail = False
+        session.handle("try again")
+        context = created["teto"].contexts[-1]
+        self.assertNotIn("item1'", context)
+        self.assertIn("item6", context)
+        self.assertEqual(context.count("->"), 5)
 
 
 class ControlTests(unittest.TestCase):

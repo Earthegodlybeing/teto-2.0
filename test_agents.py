@@ -44,6 +44,13 @@ class AgentTests(unittest.TestCase):
         sent = chat.call_args.args[0]
         self.assertEqual([m["content"] for m in sent[1:]], ["first", "one", "second"])
 
+    def test_context_is_added_to_the_message_and_remembered(self):
+        with mock.patch("llm.chat", return_value="ok") as chat:
+            self.agent.say("did it work?", context="Desktop control log: opened x")
+        sent = chat.call_args.args[0][-1]["content"]
+        self.assertEqual(sent, "[Desktop control log: opened x]\ndid it work?")
+        self.assertEqual(self.agent.history[0]["content"], sent)
+
     def test_failed_call_leaves_history_untouched(self):
         with (
             mock.patch("llm.chat", side_effect=llm.LLMError("boom")),

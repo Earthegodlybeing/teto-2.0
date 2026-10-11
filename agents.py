@@ -58,15 +58,20 @@ class Agent:
             self.system_prompt += "\n\n" + profile.read_text(encoding="utf-8-sig").strip()
         self.history = []
 
-    def say(self, user_text, images=None):
-        """Send one user message and return the reply. Raises llm.LLMError on failure."""
+    def say(self, user_text, images=None, context=None):
+        """Send one user message and return the reply. Raises llm.LLMError on failure.
+
+        context is a short factual note (for example what the desktop helper just did).
+        It is placed in front of the message, in square brackets, and kept in the history.
+        """
         user_text = user_text.strip()
         if not user_text:
             raise ValueError("empty message")
+        content = f"[{context}]\n{user_text}" if context else user_text
         messages = [
             {"role": "system", "content": self.system_prompt},
             *self.history,
-            {"role": "user", "content": user_text},
+            {"role": "user", "content": content},
         ]
         reply = llm.chat(
             messages,
@@ -77,7 +82,7 @@ class Agent:
         )
         # Commit to history only after success; images are never stored.
         self.history += [
-            {"role": "user", "content": user_text},
+            {"role": "user", "content": content},
             {"role": "assistant", "content": reply},
         ]
         self.history = self.history[-2 * self.max_turns :]

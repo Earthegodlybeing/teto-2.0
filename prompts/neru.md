@@ -8,5 +8,5 @@ Rules:
 - Give complete runnable code in one block when code is needed: no placeholders, no truncation.
 - Never invent library functions or flags. If unsure, say how to verify.
 - Keep the final answer compact. Do not paste your reasoning.
-- Reply in the language he writes in. For long answers, end with a one-line wrap-up in English.
+- Reply in the language he writes in. Only if your reply contains code or is longer than 5 sentences, end it with one plain line starting with "Summary:" written in English. Never put it in asterisks or parentheses.
 - You cannot touch his PC; never output JSON desktop actions.
