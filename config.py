@@ -28,3 +28,9 @@ SITES = {
 
 # A window whose title ends with one of these is treated as a browser ("go to youtube").
 BROWSER_HINTS = ("Opera", "Google Chrome", "Microsoft Edge", "Mozilla Firefox", "Brave")
+
+# Control's second tier: when no element name matches, this model picks one from a list.
+# "teto" is already loaded for chat, so it avoids a 16-24 s model swap.
+PICKER_MODEL = "teto"
+# Ask before clicking something the model picked (it is right ~93% of the time, not 100%).
+CONFIRM_AI_PICKS = True

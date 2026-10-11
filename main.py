@@ -10,6 +10,7 @@ import control
 import hands
 import intents
 import llm
+import picker
 import router
 
 
@@ -87,7 +88,9 @@ def _main(argv):
         print(f"[error] {exc}")
         return 1
     with manager:
-        controller = control.Controller(manager, trace=control.Trace(control.DEFAULT_TRACE))
+        controller = control.Controller(
+            manager, trace=control.Trace(control.DEFAULT_TRACE), pick=picker.pick
+        )
         session = Session(controller, dry_run=not live)
         if live:
             print("LIVE: control requests really click and type (typing asks first).")

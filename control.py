@@ -1,7 +1,8 @@
 """control.py - carries out a desktop request: parse it, find the element, act, verify.
 
-No AI model is involved. The steps are intents.parse, screen.snapshot, matching.resolve,
-hands.execute, then a second screenshot to check that something on screen changed.
+The steps are intents.parse, screen.snapshot, matching.resolve, hands.execute, then a second
+screenshot to check that something on screen changed. If no element name matches and a picker
+is given (picker.pick), a model chooses from the element list; that choice is confirmed first.
 From the command line it is a dry run unless you pass --live.
 
 Manual test:
@@ -20,7 +21,9 @@ import actions
 import config
 import hands
 import intents
+import llm
 import matching
+import picker
 import screen
 
 OPEN_KINDS = ("Button", "SplitButton", "ListItem", "MenuItem", "Hyperlink")
@@ -94,6 +97,7 @@ class Controller:
         settle=0.4,
         sleep=time.sleep,
         min_change=0.002,
+        pick=None,
     ):
         self.hands = manager
         self._snapshot = snapshot
@@ -104,6 +108,7 @@ class Controller:
         self.settle = settle
         self._sleep = sleep
         self.min_change = min_change
+        self._pick = pick  # callable(target, elements) -> Element or None, or None
 
     def handle(self, text):
         intent = intents.parse(text)
@@ -147,17 +152,39 @@ class Controller:
             names = tuple(m.element.name for m in found.matches)
             listed = "; ".join(names[:5])
             return Report(False, f"That matches several things: {listed}. Which one?", names)
+        ai_pick = False
         if found.status == "none":
             url = intents.to_url(intent.target, self.sites) if intent.kind == "open" else None
             if url:
                 return self._open_url(url)
-            close = ", ".join(m.element.name for m in found.matches)
-            hint = f" Closest: {close}." if close else ""
-            return Report(False, f"I couldn't find '{intent.target}' on screen.{hint}")
+            try:
+                element = self._ask_picker(intent.target, before.elements, kinds)
+            except llm.LLMError as exc:
+                message = f"I couldn't find '{intent.target}' by name and the AI helper failed: {exc}"
+                return Report(False, message)
+            if element is None:
+                close = ", ".join(m.element.name for m in found.matches)
+                hint = f" Closest: {close}." if close else ""
+                return Report(False, f"I couldn't find '{intent.target}' on screen.{hint}")
+            ai_pick = True
+        else:
+            element = found.best.element
+        return self._click_element(element, intent, before, ai_pick)
 
-        element = found.best.element
-        if _is_risky(element.name) and not self.hands.dry_run:
-            question = f"click '{element.name}' (this can close or delete things)"
+    def _ask_picker(self, target, elements, kinds):
+        if self._pick is None:
+            return None
+        allowed = [e for e in elements if kinds is None or e.kind in kinds]
+        return self._pick(target, allowed)
+
+    def _click_element(self, element, intent, before, ai_pick):
+        reasons = []
+        if _is_risky(element.name):
+            reasons.append("this can close or delete things")
+        if ai_pick and config.CONFIRM_AI_PICKS:
+            reasons.append(f"picked by the AI, not an exact match for '{intent.target}'")
+        if reasons and not self.hands.dry_run:
+            question = f"click '{element.name}' ({'; '.join(reasons)})"
             if not self.hands.confirm(question):
                 return Report(False, f"Cancelled: {question}")
         x, y = element.center
@@ -170,7 +197,7 @@ class Controller:
         }
         action = actions.parse_action(click, before.size)
         result = self.hands.execute(action)
-        label = f"{result.message} -> '{element.name}'"
+        label = f"{result.message} -> '{element.name}'" + (" [AI pick]" if ai_pick else "")
         if not result.ok or self.hands.dry_run:
             return Report(result.ok, label)
         self._sleep(self.settle)
@@ -250,7 +277,7 @@ def _main(argv):
         return 2
     try:
         with hands.Hands(dry_run=not live) as manager:
-            report = Controller(manager, trace=Trace(DEFAULT_TRACE)).handle(" ".join(words))
+            report = Controller(manager, trace=Trace(DEFAULT_TRACE), pick=picker.pick).handle(" ".join(words))
     except hands.HandsError as exc:
         print(f"[error] {exc}")
         return 1

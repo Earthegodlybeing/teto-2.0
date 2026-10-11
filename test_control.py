@@ -8,11 +8,14 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
+import config
 import control
 import hands
+import llm
 from screen import Element, Snapshot
 from test_hands import FakeBackend
 
@@ -53,6 +56,7 @@ def build(
     titles=None,
     windows=(),
     trace=None,
+    pick=None,
 ):
     backend = FakeBackend(size=SIZE)
     manager = hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None)
@@ -74,6 +78,7 @@ def build(
         trace=trace,
         settle=0,
         sleep=lambda _: None,
+        pick=pick,
     )
     return controller, backend, manager
 
@@ -124,6 +129,101 @@ class ClickTests(unittest.TestCase):
         self.assertFalse(report.ok)
         self.assertIn("couldn't find 'spotify'", report.message)
         self.assertEqual(backend.calls, [])
+
+
+class AiPickTests(unittest.TestCase):
+    """The model tier: only when no name matches, always confirmed, never trusted blindly."""
+
+    def setUp(self):
+        self.asked = []
+        self.calls = []
+
+    def confirm(self, question):
+        self.asked.append(question)
+        return True
+
+    def pick_explorer(self, target, elements):
+        self.calls.append((target, [e.id for e in elements]))
+        return ELEMENTS[1]  # "File Explorer pinned"
+
+    def test_pick_is_used_when_no_name_matches_and_is_confirmed(self):
+        controller, backend, _ = build(confirm=self.confirm, pick=self.pick_explorer)
+        report = controller.handle("click the folders thing")
+        self.assertTrue(report.ok)
+        self.assertEqual(backend.calls, [("click", 80, 775, 1, "left")])
+        self.assertIn("[AI pick]", report.message)
+        self.assertIn("picked by the AI", self.asked[0])
+        self.assertIn("File Explorer pinned", self.asked[0])
+        self.assertEqual(self.calls[0][0], "folders thing")
+
+    def test_declined_pick_clicks_nothing(self):
+        controller, backend, _ = build(confirm=lambda _: False, pick=self.pick_explorer)
+        report = controller.handle("click the folders thing")
+        self.assertFalse(report.ok)
+        self.assertIn("Cancelled", report.message)
+        self.assertEqual(backend.calls, [])
+
+    def test_confirmation_can_be_switched_off_in_config(self):
+        controller, backend, _ = build(confirm=self.confirm, pick=self.pick_explorer)
+        with mock.patch.object(config, "CONFIRM_AI_PICKS", False):
+            report = controller.handle("click the folders thing")
+        self.assertTrue(report.ok)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(len(backend.calls), 1)
+
+    def test_a_risky_pick_mentions_both_reasons(self):
+        controller, _, _ = build(confirm=self.confirm, pick=lambda t, e: ELEMENTS[5])
+        controller.handle("click the thing that shuts this window")
+        self.assertIn("close or delete", self.asked[0])
+        self.assertIn("picked by the AI", self.asked[0])
+
+    def test_dry_run_shows_the_pick_without_clicking(self):
+        controller, backend, _ = build(dry_run=True, pick=self.pick_explorer)
+        report = controller.handle("click the folders thing")
+        self.assertTrue(report.ok)
+        self.assertIn("[AI pick]", report.message)
+        self.assertEqual(backend.calls, [])
+
+    def test_exact_and_ambiguous_matches_never_call_the_model(self):
+        controller, _, _ = build(pick=self.pick_explorer)
+        controller.handle("click start")
+        controller.handle("click show")  # ambiguous: asks the user instead
+        self.assertEqual(self.calls, [])
+
+    def test_known_sites_open_without_the_model(self):
+        controller, _, _ = build(title="Home - Opera", pick=self.pick_explorer)
+        controller.handle("open soundcloud")
+        self.assertEqual(self.calls, [])
+
+    def test_model_finding_nothing_gives_the_normal_not_found(self):
+        controller, backend, _ = build(pick=lambda t, e: None)
+        report = controller.handle("click the folders thing")
+        self.assertFalse(report.ok)
+        self.assertIn("couldn't find 'folders thing'", report.message)
+        self.assertEqual(backend.calls, [])
+
+    def test_model_failure_is_reported_not_raised(self):
+        def broken(target, elements):
+            raise llm.LLMError("server down")
+
+        controller, backend, _ = build(pick=broken)
+        report = controller.handle("click the folders thing")
+        self.assertFalse(report.ok)
+        self.assertIn("AI helper failed: server down", report.message)
+        self.assertEqual(backend.calls, [])
+
+    def test_without_a_picker_nothing_changes(self):
+        controller, _, _ = build()
+        report = controller.handle("click the folders thing")
+        self.assertIn("couldn't find", report.message)
+
+    def test_open_requests_only_offer_clickable_kinds(self):
+        controller, _, _ = build(pick=self.pick_explorer)
+        mixed = [Element(1, "a", "Button", (0, 0, 9, 9)), Element(2, "b", "Edit", (0, 0, 9, 9))]
+        offered = []
+        controller._pick = lambda target, elements: offered.extend(e.id for e in elements)
+        controller._ask_picker("x", mixed, control.OPEN_KINDS)
+        self.assertEqual(offered, [1])
 
 
 class RiskyClickTests(unittest.TestCase):
