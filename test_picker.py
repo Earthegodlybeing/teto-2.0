@@ -2,6 +2,7 @@
 
 Run with:  python -m unittest -v
 """
+import logging
 import unittest
 
 import config
@@ -27,6 +28,17 @@ class Recorder:
 
 
 class PickTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The tests feed it garbage on purpose; keep the expected warnings out of the output
+        # (assertLogs still captures them).
+        cls.old_level = logging.getLogger("picker").level
+        logging.getLogger("picker").setLevel(logging.CRITICAL)
+
+    @classmethod
+    def tearDownClass(cls):
+        logging.getLogger("picker").setLevel(cls.old_level)
+
     def test_returns_the_chosen_element(self):
         chat = Recorder('{"id": 2}')
         found = picker.pick("the plugins tab", ELEMENTS, chat=chat)

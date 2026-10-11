@@ -37,6 +37,13 @@ RISKY_NAME = re.compile(
     r"\b(?:close|exit|quit|delete|remove|uninstall|shut ?down|restart|sign out|log out"
     r"|erase|format|reset)\b"
 )
+# The model may only click things that navigate. Anything that sounds like an action
+# (sync, push, delete, ...) is refused unless the user's own words contain that word.
+AI_ACTION_WORDS = re.compile(
+    r"\b(?:sync|synchronize|push|pull|publish|commit|send|submit|post|delete|remove|erase"
+    r"|uninstall|install|pay|buy|purchase|order|sign out|log out|logout|shut ?down|restart"
+    r"|format|reset|close|exit|quit|stop|kill|discard|clear|empty)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -70,6 +77,15 @@ def is_browser(title, hints=None):
 
 def _is_risky(name):
     return RISKY_NAME.search(matching.normalize_name(name)) is not None
+
+
+def ai_blocked_word(name, target):
+    """The action word that makes an AI-picked element too risky to click, else None."""
+    asked = matching.normalize_name(target)
+    for word in AI_ACTION_WORDS.findall(matching.normalize_name(name)):
+        if word not in asked:
+            return word
+    return None
 
 
 def _trace_fields(intent):
@@ -178,6 +194,14 @@ class Controller:
         return self._pick(target, allowed)
 
     def _click_element(self, element, intent, before, ai_pick):
+        if ai_pick:
+            word = ai_blocked_word(element.name, intent.target)
+            if word:
+                message = (
+                    f"The AI picked '{element.name}', but that sounds like an action "
+                    f"('{word}'), so I won't click it on a guess. Say its name if you mean it."
+                )
+                return Report(False, message)
         reasons = []
         if _is_risky(element.name):
             reasons.append("this can close or delete things")

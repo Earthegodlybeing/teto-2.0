@@ -171,11 +171,22 @@ class AiPickTests(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertEqual(len(backend.calls), 1)
 
-    def test_a_risky_pick_mentions_both_reasons(self):
-        controller, _, _ = build(confirm=self.confirm, pick=lambda t, e: ELEMENTS[5])
-        controller.handle("click the thing that shuts this window")
-        self.assertIn("close or delete", self.asked[0])
-        self.assertIn("picked by the AI", self.asked[0])
+    def test_action_sounding_picks_are_refused_even_if_confirmed(self):
+        controller, backend, _ = build(confirm=self.confirm, pick=lambda t, e: ELEMENTS[5])
+        report = controller.handle("click the thing that shuts this window")
+        self.assertFalse(report.ok)
+        self.assertIn("sounds like an action", report.message)
+        self.assertIn("'close'", report.message)
+        self.assertEqual(backend.calls, [])
+        self.assertEqual(self.asked, [])  # not even asked
+
+    def test_blocked_word_rules(self):
+        blocked = control.ai_blocked_word
+        self.assertEqual(blocked("teto2 (Git) - Synchronize Changes", "git changes"), "synchronize")
+        self.assertEqual(blocked("Delete", "the bin"), "delete")
+        self.assertIsNone(blocked("Source Control (Ctrl+Shift+G)", "git changes"))
+        self.assertIsNone(blocked("Explorer (Ctrl+Shift+E)", "my downloads"))
+        self.assertIsNone(blocked("Close", "close this"))  # the user's own words allow it
 
     def test_dry_run_shows_the_pick_without_clicking(self):
         controller, backend, _ = build(dry_run=True, pick=self.pick_explorer)
