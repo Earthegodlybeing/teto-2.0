@@ -47,6 +47,25 @@ class RouterTests(unittest.TestCase):
                 r = route(text, current="miku")
                 self.assertEqual((r.persona, r.mode, r.reason), ("teto", "control", "control"))
 
+    def test_window_scoped_requests_are_control_and_keep_the_persona(self):
+        for text in (
+            "in opera, click the search box",
+            "In Opera: click new tab",
+            "on my pc, open youtube",
+            "in vs code, please click the git tab",
+            "hey teto, in explorer, open downloads",
+        ):
+            with self.subTest(text=text):
+                result = route(text, current="miku")
+                self.assertEqual((result.persona, result.mode), ("teto", "control"))
+                self.assertEqual(next_current("miku", result), "miku")
+
+    def test_in_sentences_that_are_not_control_stay_chat(self):
+        for text in ("in python, how do I sort a list?", "in my opinion, click is overrated",
+                     "in opera the search box is odd"):  # fmt: skip
+            with self.subTest(text=text):
+                self.assertEqual(route(text, current="teto").mode, "chat")
+
     def test_polite_questions_are_still_chat(self):
         for text in ("can you explain this traceback?", "could you help me plan my week"):
             with self.subTest(text=text):

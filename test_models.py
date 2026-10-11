@@ -161,5 +161,18 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(manager.status_lines()[0].startswith("[error]"))
 
 
+class SummaryTests(unittest.TestCase):
+    def test_summary_names_the_loaded_personas(self):
+        self.assertEqual(build({"qwen-miku"})[0].loaded_summary(), "miku")
+        self.assertEqual(build({"qwen-miku", "neru"})[0].loaded_summary(), "miku, neru")
+
+    def test_summary_nothing_unknown_and_offline(self):
+        self.assertEqual(build(set())[0].loaded_summary(), "none loaded")
+        self.assertEqual(build(None)[0].loaded_summary(), "unknown")
+        manager = build(set())[0]
+        manager._available = lambda: (_ for _ in ()).throw(llm.LLMError("down"))
+        self.assertEqual(manager.loaded_summary(), "LM Studio offline")
+
+
 if __name__ == "__main__":
     unittest.main()

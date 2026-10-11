@@ -29,9 +29,15 @@ _POLITE = (
     r"(?:(?:can|could|would|will)\s+you\s+)?"
     r"(?:please\s+)?"
 )
-_CONTROL = re.compile(
-    rf"^{_POLITE}(?:open|launch|click|double[- ]click|right[- ]click|tap|type|press"
-    r"|scroll|close|go to|visit|navigate to|move the mouse)\b",
+_VERBS = (
+    r"(?:open|launch|click|double[- ]click|right[- ]click|tap|type|press"
+    r"|scroll|close|go to|visit|navigate to|move the mouse)\b"
+)
+_CONTROL = re.compile(rf"^{_POLITE}{_VERBS}", re.IGNORECASE)
+# "in opera, click the search box": a window prefix, then a normal control request.
+_SCOPED = re.compile(
+    rf"^{_POLITE}(?:in|on|inside|within)\s+(?:the\s+)?[^,:]{{1,40}}?\s*[,:]\s*{_POLITE}{_VERBS}"
+    r"(?!\s+(?:is|are|was|were|has|have|does|do|can|will)\b)",  # "click is overrated"
     re.IGNORECASE,
 )
 
@@ -57,7 +63,7 @@ def route(text, current="teto"):
         # Unknown /something (for example a file path): treat as normal text.
 
     looks_like_code = bool(_CODE.search(text))
-    if _CONTROL.match(text) and not looks_like_code:
+    if (_CONTROL.match(text) or _SCOPED.match(text)) and not looks_like_code:
         return Route("teto", "control", text, "control")
     if current == "teto":
         if looks_like_code:

@@ -112,3 +112,22 @@ class ModelManager:
         if loaded is None and self._last_id:
             lines.append(f"(my guess from the last call: {self._last_id} is loaded)")
         return lines
+
+    def loaded_summary(self):
+        """Short text for a status bar: 'teto', 'miku', 'none loaded', 'unknown', 'offline'."""
+        try:
+            available = self._available()
+        except llm.LLMError:
+            return "LM Studio offline"
+        loaded = self._loaded()
+        if loaded is None:
+            return "unknown"
+        names = []
+        for alias in config.MODEL_ALIASES:
+            try:
+                if self._resolve(alias, available) in loaded:
+                    names.append(alias)
+            except llm.LLMError:
+                continue
+        return ", ".join(names) or "none loaded"
+
