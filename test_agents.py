@@ -124,5 +124,18 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.agent.history, [])
 
 
+class CustomChatTests(unittest.TestCase):
+    def test_agent_uses_the_chat_function_it_was_given(self):
+        calls = []
+
+        def chat(messages, **kwargs):
+            calls.append(kwargs["model"])
+            return "via manager"
+
+        agent = agents.get_agent("miku", chat=chat)
+        self.assertEqual(agent.say("hi"), "via manager")
+        self.assertEqual(calls, ["miku"])
+
+
 if __name__ == "__main__":
     unittest.main()

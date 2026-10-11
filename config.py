@@ -34,3 +34,8 @@ BROWSER_HINTS = ("Opera", "Google Chrome", "Microsoft Edge", "Mozilla Firefox", 
 PICKER_MODEL = "teto"
 # Ask before clicking something the model picked (it is right ~93% of the time, not 100%).
 CONFIRM_AI_PICKS = True
+
+# Model manager: how long a model swap takes on 8 GB VRAM. These are first guesses used
+# until a real swap has been measured (the manager learns from your actual calls).
+SWAP_SECONDS_DEFAULT = 20
+SWAP_SECONDS_BY_ALIAS = {"neru": 90}  # 38 GB model: a guess, the real number replaces it

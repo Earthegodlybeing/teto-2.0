@@ -3,6 +3,7 @@
     python main.py          # control requests are dry runs (they only describe the action)
     python main.py --live   # control requests really click and type (typing asks first)
 """
+import functools
 import sys
 
 import agents
@@ -10,6 +11,7 @@ import control
 import hands
 import intents
 import llm
+import models
 import picker
 import router
 
@@ -17,8 +19,11 @@ import router
 class Session:
     """One conversation. handle() takes a line of input and returns lines to show."""
 
-    def __init__(self, controller, make_agent=agents.get_agent, *, dry_run=False):
+    def __init__(
+        self, controller, make_agent=agents.get_agent, *, dry_run=False, manager=None
+    ):
         self.controller = controller
+        self.manager = manager
         self.dry_run = dry_run
         self._make_agent = make_agent
         self._agents = {}
@@ -46,6 +51,10 @@ class Session:
         text = text.strip()
         if not text:
             return []
+        if text.lower() == "/models":
+            if self.manager is None:
+                return ["(model manager is not running)"]
+            return self.manager.status_lines()
         if text.lower() == "/reset":
             self._agent(self.current).reset()
             return ["(history cleared)"]
@@ -88,17 +97,24 @@ def _main(argv):
         print(f"[error] {exc}")
         return 1
     with manager:
+        model_manager = models.ModelManager(notify=print)
+        pick = functools.partial(picker.pick, chat=model_manager.chat)
         controller = control.Controller(
-            manager, trace=control.Trace(control.DEFAULT_TRACE), pick=picker.pick
+            manager, trace=control.Trace(control.DEFAULT_TRACE), pick=pick
         )
-        session = Session(controller, dry_run=not live)
+        session = Session(
+            controller,
+            lambda name: agents.get_agent(name, chat=model_manager.chat),
+            dry_run=not live,
+            manager=model_manager,
+        )
         if live:
             print("LIVE: control requests really click and type (typing asks first).")
             print("Abort: slam the mouse into the top-left corner, or press Ctrl+Alt+Q.")
         else:
             print("Dry run: control requests only describe what they would do.")
         print("/teto /miku /neru switch persona, /do <request> forces a desktop request,")
-        print("/reset clears history, exit quits.\n")
+        print("/models shows which model is loaded, /reset clears history, exit quits.\n")
         while True:
             try:
                 line = input("Dawid > ")

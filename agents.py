@@ -42,8 +42,9 @@ def _profile_path():
 
 
 class Agent:
-    def __init__(self, persona, *, max_turns=12):
+    def __init__(self, persona, *, max_turns=12, chat=None):
         self.persona = persona
+        self._chat = chat  # e.g. ModelManager.chat; None means llm.chat (looked up late)
         self.max_turns = max_turns
         path = PROMPT_DIR / persona.prompt_file
         try:
@@ -73,7 +74,7 @@ class Agent:
             *self.history,
             {"role": "user", "content": content},
         ]
-        reply = llm.chat(
+        reply = (self._chat or llm.chat)(
             messages,
             model=self.persona.model,
             images=images,
@@ -92,9 +93,9 @@ class Agent:
         self.history.clear()
 
 
-def get_agent(name):
+def get_agent(name, *, chat=None):
     try:
-        return Agent(PERSONAS[name])
+        return Agent(PERSONAS[name], chat=chat)
     except KeyError:
         raise ValueError(f"Unknown persona '{name}'. Known: {sorted(PERSONAS)}") from None
 

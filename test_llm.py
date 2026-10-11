@@ -23,6 +23,7 @@ class Handler(BaseHTTPRequestHandler):
     status: ClassVar[int] = 200
     delay: ClassVar[float] = 0.0
     reply: ClassVar[dict] = {}
+    native: ClassVar[dict] = {}  # path -> (status, body) for LM Studio's own API
 
     def log_message(self, *args):
         pass
@@ -38,6 +39,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
 
     def do_GET(self):
+        if self.path.startswith("/api/"):
+            status, body = type(self).native.get(self.path, (404, {"error": "nope"}))
+            self._send(status, body)
+            return
         self._send(200, {"data": [{"id": m} for m in MODELS]})
 
     def do_POST(self):
@@ -75,9 +80,34 @@ class LLMTests(unittest.TestCase):
         Handler.status = 200
         Handler.delay = 0.0
         Handler.reply = answer("hello")
+        Handler.native = {}
 
     def test_list_models(self):
         self.assertEqual(llm.list_models(), MODELS)
+
+    def test_loaded_models_from_the_v1_api(self):
+        Handler.native = {"/api/v1/models": (200, {"models": [
+            {"type": "llm", "key": "qwen-miku", "loaded_instances": [{"id": "qwen-miku"}]},
+            {"type": "llm", "key": "neru", "loaded_instances": []},
+            {"type": "embedding", "key": "embed", "loaded_instances": [{"id": "embed"}]},
+        ]})}  # fmt: skip
+        self.assertEqual(llm.loaded_models(), {"qwen-miku"})
+
+    def test_loaded_models_nothing_loaded_is_an_empty_set_not_none(self):
+        Handler.native = {"/api/v1/models": (200, {"models": []})}
+        self.assertEqual(llm.loaded_models(), set())
+
+    def test_loaded_models_falls_back_to_v0(self):
+        Handler.native = {"/api/v0/models": (200, {"data": [
+            {"id": "neru", "type": "llm", "state": "loaded"},
+            {"id": "qwen-miku", "type": "llm", "state": "not-loaded"},
+        ]})}  # fmt: skip
+        self.assertEqual(llm.loaded_models(), {"neru"})
+
+    def test_loaded_models_unknown_when_the_server_cannot_say(self):
+        self.assertIsNone(llm.loaded_models())  # both endpoints answer 404
+        Handler.native = {"/api/v1/models": (200, {"surprise": 1})}
+        self.assertIsNone(llm.loaded_models())
 
     def test_alias_resolution(self):
         self.assertEqual(llm.resolve_model("teto"), "google/gemma-4-e4b")

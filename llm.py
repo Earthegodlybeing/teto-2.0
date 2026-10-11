@@ -29,8 +29,14 @@ class LLMError(RuntimeError):
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
-def _request(path, payload=None, timeout=30):
-    url = config.BASE_URL.rstrip("/") + path
+def _server_root():
+    """BASE_URL without its trailing /v1: LM Studio's own API lives next to the OpenAI one."""
+    base = config.BASE_URL.rstrip("/")
+    return base.removesuffix("/v1")
+
+
+def _request(path, payload=None, timeout=30, *, root=None):
+    url = (config.BASE_URL.rstrip("/") if root is None else root) + path
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -62,6 +68,39 @@ def list_models(timeout=5):
     """Return the model ids the server currently offers."""
     data = _request("/models", timeout=timeout)
     return [m["id"] for m in data.get("data", []) if "id" in m]
+
+
+def loaded_models(timeout=5):
+    """Return the set of model ids currently loaded in memory, or None if unknown.
+
+    Uses LM Studio's own API (the OpenAI one cannot say what is loaded): the v1 listing
+    first, the older v0 listing as a fallback. None means "the server cannot tell us"
+    (old version, unreachable, odd answer); callers must not treat that as "nothing loaded".
+    """
+    root = _server_root()
+    try:
+        data = _request("/api/v1/models", timeout=timeout, root=root)
+        models = data["models"]
+        loaded = set()
+        for model in models:
+            if model.get("type", "llm") != "llm":
+                continue
+            instances = model.get("loaded_instances") or []
+            if instances:
+                loaded.add(model["key"])
+                loaded.update(i["id"] for i in instances if "id" in i)
+        return loaded
+    except (LLMError, KeyError, TypeError, AttributeError):
+        pass
+    try:
+        data = _request("/api/v0/models", timeout=timeout, root=root)
+        return {
+            m["id"]
+            for m in data["data"]
+            if m.get("state") == "loaded" and m.get("type", "llm") == "llm"
+        }
+    except (LLMError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def resolve_model(name, available=None):

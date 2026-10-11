@@ -49,6 +49,23 @@ def make_session(ok=True, dry_run=False):
     return Session(controller, make_agent, dry_run=dry_run), created, controller
 
 
+class FakeManager:
+    def status_lines(self):
+        return ["teto  gemma: LOADED"]
+
+
+class ModelsCommandTests(unittest.TestCase):
+    def test_models_command_shows_the_manager_status_without_calling_a_model(self):
+        session = Session(FakeController(), lambda name: self.fail("no agent needed"),
+                          manager=FakeManager())  # fmt: skip
+        self.assertEqual(session.handle("/models"), ["teto  gemma: LOADED"])
+
+    def test_models_command_without_a_manager(self):
+        session, created, _ = make_session()
+        self.assertEqual(session.handle("/models"), ["(model manager is not running)"])
+        self.assertEqual(created, {})
+
+
 class ChatTests(unittest.TestCase):
     def test_plain_chat_goes_to_teto(self):
         session, created, _ = make_session()
