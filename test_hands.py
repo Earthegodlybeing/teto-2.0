@@ -128,6 +128,14 @@ class HandsTests(unittest.TestCase):
         h.execute(parse(action="scroll", amount=2))
         self.assertEqual(len(self.backend.calls), 2)
 
+    def test_confirmed_actions_skip_the_prompt(self):
+        def must_not_be_called(_):
+            raise AssertionError("prompted although already confirmed")
+
+        h = make_hands(self.backend, confirm=must_not_be_called)
+        h.execute(parse(action="type", text="hello"), confirmed=True)
+        self.assertEqual(self.backend.calls, [("write", "hello")])
+
     def test_abort_blocks_until_reset(self):
         h = make_hands(self.backend)
         h.abort()

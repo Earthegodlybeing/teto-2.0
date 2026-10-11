@@ -125,3 +125,8 @@ Thumbs.db
 # pdm.lock
 # pdm.toml
 # pixi.lock
+# Teto private files: profile, screenshots and logs can contain window titles, tabs, messages
+prompts/profile.local.md
+overlay.png
+snapshots/
+logs/

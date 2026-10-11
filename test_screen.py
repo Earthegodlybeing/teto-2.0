@@ -234,6 +234,15 @@ class UiaTraversalTests(unittest.TestCase):
             screen.collect_uia([1])
 
 
+class NameTests(unittest.TestCase):
+    def test_clean_name(self):
+        self.assertEqual(screen.clean_name("a\r\n\u200eb  c"), "a b c")
+
+    def test_foreground_title_is_empty_off_windows(self):
+        with mock.patch.object(screen.sys, "platform", "linux"):
+            self.assertEqual(screen.foreground_title(), "")
+
+
 class WindowTests(unittest.TestCase):
     def desktop(self, *windows):
         root = FakeInfo("desktop", kids=windows)
@@ -273,9 +282,9 @@ class WindowTests(unittest.TestCase):
 
 
 class SnapshotFlowTests(unittest.TestCase):
-    def run_snapshot(self, **kwargs):
+    def run_snapshot(self, rows=None, **kwargs):
         image = Image.new("RGB", SIZE)
-        rows = [raw(name="Save")]
+        rows = rows or [raw(name="Save")]
         with (
             mock.patch.object(screen, "grab", return_value=image),
             mock.patch.object(screen, "_foreground_hwnd", return_value=7),
@@ -289,6 +298,15 @@ class SnapshotFlowTests(unittest.TestCase):
         snap, collect = self.run_snapshot()
         self.assertEqual(collect.call_args.args[0], [7, 8])
         self.assertEqual([e.name for e in snap.elements], ["Save"])
+
+    def test_busy_window_does_not_push_taskbar_items_out(self):
+        window = [
+            raw(name=f"item {i}", rect=(10 + 8 * i, 10, 16 + 8 * i, 30)) for i in range(120)
+        ]
+        taskbar = [raw(name="WhatsApp pinned", rect=(10, 760, 50, 790))]
+        snap, _ = self.run_snapshot(rows=window + taskbar)
+        self.assertGreater(len(snap.elements), 80)
+        self.assertIn("WhatsApp pinned", [e.name for e in snap.elements])
 
     def test_explicit_windows_override_the_default(self):
         _, collect = self.run_snapshot(hwnds=[42])

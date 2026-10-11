@@ -24,9 +24,14 @@ _CODE = re.compile(
     r"|\.(?:py|js|ts|json|cpp|cs|java)\b",
     re.IGNORECASE,
 )
+_POLITE = (
+    r"(?:(?:hey\s+)?teto\s*[,!.:]?\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:please\s+)?"
+)
 _CONTROL = re.compile(
-    r"^(?:please\s+)?(?:open|click|double[- ]click|type|press|scroll|close|launch"
-    r"|move the mouse)\b",
+    rf"^{_POLITE}(?:open|launch|click|double[- ]click|right[- ]click|tap|type|press"
+    r"|scroll|close|go to|visit|navigate to|move the mouse)\b",
     re.IGNORECASE,
 )
 

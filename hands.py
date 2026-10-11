@@ -116,15 +116,20 @@ class Hands:
     def __exit__(self, *exc_info):
         self.close()
 
-    def execute(self, action):
-        """Run one validated action. Returns a Result; raises Aborted if stopped."""
+    def execute(self, action, *, confirmed=False):
+        """Run one validated action. Returns a Result; raises Aborted if stopped.
+
+        confirmed=True means the caller already got your approval for a whole plan that
+        includes this action, so the per-action prompt is skipped.
+        """
         if self._abort.is_set():
             raise Aborted("aborted; call reset_abort() to continue")
         self._check_bounds(action)
         description = actions.describe(action)
         if self.dry_run:
             return Result(True, f"[dry run] would {description}")
-        if actions.needs_confirmation(action) and not self.confirm(description):
+        needs_ok = actions.needs_confirmation(action) and not confirmed
+        if needs_ok and not self.confirm(description):
             return Result(False, f"denied: {description}")
         try:
             self._perform(action)

@@ -16,3 +16,15 @@ MODEL_ALIASES = {
 # Seconds. Neru is a 38 GB model: the first call may include a cold load.
 TIMEOUT_DEFAULT = 60
 TIMEOUT_BY_ALIAS = {"neru": 300}
+
+# Short names Teto may open in your browser ("open soundcloud"). Add your own.
+SITES = {
+    "youtube": "https://www.youtube.com",
+    "soundcloud": "https://soundcloud.com",
+    "github": "https://github.com",
+    "twitch": "https://www.twitch.tv",
+    "claude": "https://claude.ai",
+}
+
+# A window whose title ends with one of these is treated as a browser ("go to youtube").
+BROWSER_HINTS = ("Opera", "Google Chrome", "Microsoft Edge", "Mozilla Firefox", "Brave")

@@ -24,14 +24,21 @@ class Persona:
     prompt_file: str
     temperature: float = 0.8
     max_tokens: int = 512
+    use_profile: bool = False  # append prompts/profile.local.md (private, git-ignored)
 
 
 PERSONAS = {
-    "teto": Persona("teto", "teto", "teto.md", temperature=0.8, max_tokens=512),
+    "teto": Persona(
+        "teto", "teto", "teto.md", temperature=0.8, max_tokens=512, use_profile=True
+    ),
     "miku": Persona("miku", "miku", "miku.md", temperature=0.3, max_tokens=2048),
     # Neru is a reasoning model: it needs a big token budget for thinking.
     "neru": Persona("neru", "neru", "neru.md", temperature=0.4, max_tokens=4096),
 }
+
+
+def _profile_path():
+    return PROMPT_DIR / "profile.local.md"
 
 
 class Agent:
@@ -46,6 +53,9 @@ class Agent:
             raise FileNotFoundError(
                 f"Prompt file missing: {path} (persona prompts live in prompts/)"
             ) from None
+        profile = _profile_path()
+        if persona.use_profile and profile.exists():
+            self.system_prompt += "\n\n" + profile.read_text(encoding="utf-8-sig").strip()
         self.history = []
 
     def say(self, user_text, images=None):

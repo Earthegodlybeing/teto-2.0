@@ -122,7 +122,7 @@ def _open_mss():
     return (getattr(mss, "MSS", None) or mss.mss)()
 
 
-def _clean_name(name):
+def clean_name(name):
     """One line, no invisible formatting characters (UIA names contain both)."""
     visible = "".join(ch for ch in name if unicodedata.category(ch) != "Cf")
     return " ".join(visible.split())
@@ -173,7 +173,7 @@ def filter_elements(raw, size, max_elements=80):
             continue
         seen.add(key)
         clipped = (max(left, 0), max(top, 0), min(right, width), min(bottom, height))
-        kept.append((_clean_name(name), kind, clipped))
+        kept.append((clean_name(name), kind, clipped))
     return [
         Element(number, name, kind, rect)
         for number, (name, kind, rect) in enumerate(
@@ -275,6 +275,17 @@ def _taskbar_hwnd():
     return ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None) or None
 
 
+def foreground_title():
+    """Title of the active window, or "" when there is none (or not on Windows)."""
+    hwnd = _foreground_hwnd()
+    if not hwnd:
+        return ""
+    length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
+    buffer = ctypes.create_unicode_buffer(length + 1)
+    ctypes.windll.user32.GetWindowTextW(hwnd, buffer, length + 1)
+    return buffer.value
+
+
 def collect_uia(hwnds, timeout=3.0, max_nodes=1500):
     """Walk each window's UI Automation tree. Returns (raw tuples, truncated)."""
     if UIAElementInfo is None:
@@ -336,7 +347,7 @@ def find_windows(pattern, limit=5):
     return [(h, t) for h, t in _top_level_windows() if wanted.search(t)][:limit]
 
 
-def snapshot(max_elements=80, use_uia=True, timeout=3.0, hwnds=None):
+def snapshot(max_elements=300, use_uia=True, timeout=3.0, hwnds=None):
     """Screenshot plus numbered elements.
 
     By default reads the active window and the taskbar; pass hwnds to read specific

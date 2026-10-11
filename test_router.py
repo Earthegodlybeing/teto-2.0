@@ -34,6 +34,24 @@ class RouterTests(unittest.TestCase):
                 r = route(text, current="miku")
                 self.assertEqual((r.persona, r.mode, r.reason), ("teto", "control", "control"))
 
+    def test_polite_forms_are_control(self):
+        texts = (
+            "can you open file explorer?",
+            "Hey Teto, could you click Start",
+            "please scroll down",
+            "can you type (33887318) on my pc?",
+            "go to youtube",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                r = route(text, current="miku")
+                self.assertEqual((r.persona, r.mode, r.reason), ("teto", "control", "control"))
+
+    def test_polite_questions_are_still_chat(self):
+        for text in ("can you explain this traceback?", "could you help me plan my week"):
+            with self.subTest(text=text):
+                self.assertEqual(route(text, current="teto").mode, "chat")
+
     def test_open_with_code_talk_is_not_control(self):
         r = route("open main.py and fix the bug", current="teto")
         self.assertEqual((r.persona, r.mode, r.reason), ("miku", "chat", "keyword"))

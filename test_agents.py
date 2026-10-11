@@ -75,6 +75,33 @@ class AgentTests(unittest.TestCase):
             agents.get_agent("teto")
         self.assertIn("Prompt file missing", str(ctx.exception))
 
+    def write_prompts(self, folder, with_profile):
+        for name in ("teto.md", "miku.md", "neru.md"):
+            (Path(folder) / name).write_text(f"prompt for {name}", encoding="utf-8")
+        if with_profile:
+            (Path(folder) / "profile.local.md").write_text("PRIVATE FACTS", encoding="utf-8")
+
+    def test_private_profile_is_appended_for_teto_only(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            agents, "PROMPT_DIR", Path(tmp)
+        ):
+            self.write_prompts(tmp, with_profile=True)
+            teto = agents.get_agent("teto").system_prompt
+            miku = agents.get_agent("miku").system_prompt
+            neru = agents.get_agent("neru").system_prompt
+        self.assertTrue(teto.startswith("prompt for teto.md"))
+        self.assertTrue(teto.endswith("PRIVATE FACTS"))
+        self.assertNotIn("PRIVATE FACTS", miku)
+        self.assertNotIn("PRIVATE FACTS", neru)
+
+    def test_missing_profile_file_is_fine(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            agents, "PROMPT_DIR", Path(tmp)
+        ):
+            self.write_prompts(tmp, with_profile=False)
+            prompt = agents.get_agent("teto").system_prompt
+        self.assertEqual(prompt, "prompt for teto.md")
+
     def test_empty_message_rejected(self):
         with self.assertRaises(ValueError):
             self.agent.say("   ")
