@@ -258,6 +258,8 @@ class RunModelTests(TempDirCase):
         results = ve.run_model("teto", [loaded], directory=self.dir, chat=chat)
         self.assertEqual(results[0]["outcome"], "error")
         self.assertEqual([r["outcome"] for r in results], ["error", "correct", "correct"])
+        self.assertEqual(results[0]["error"], "boom")  # kept, so a failed run can be diagnosed
+        self.assertNotIn("error", results[1])
 
     def test_run_stops_after_repeated_errors(self):
         loaded = self.save()

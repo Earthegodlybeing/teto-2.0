@@ -186,8 +186,8 @@ def match_choice(query, elements):
     return result.best.element.id if result.status == "ok" else 0
 
 
-def _result(case, chosen, outcome, seconds):
-    return {
+def _result(case, chosen, outcome, seconds, error=None):
+    record = {
         "snapshot": case.snapshot,
         "source": case.source,
         "query": case.query,
@@ -196,6 +196,9 @@ def _result(case, chosen, outcome, seconds):
         "outcome": outcome,
         "seconds": seconds,
     }
+    if error:
+        record["error"] = error
+    return record
 
 
 def score_case(chosen, expect, valid_ids):
@@ -273,6 +276,7 @@ def run_model(
                 continue
             started = clock()
             chosen = None
+            error = None
             try:
                 reply = chat(
                     build_messages(case.query, listing, with_image),
@@ -285,6 +289,7 @@ def run_model(
                 )
             except llm.LLMError as exc:
                 outcome, seconds, streak = "error", None, streak + 1
+                error = str(exc)
                 progress(f"{case.snapshot}: error: {exc}")
             else:
                 streak = 0
@@ -295,7 +300,7 @@ def run_model(
                     chosen = None
                 outcome = score_case(chosen, case.expect, valid_ids)
                 progress(f"{case.snapshot} [{case.source}]: {outcome} ({seconds:.1f}s)")
-            results.append(_result(case, chosen, outcome, seconds))
+            results.append(_result(case, chosen, outcome, seconds, error))
             if streak >= MAX_CONSECUTIVE_ERRORS:
                 raise llm.LLMError(
                     f"{streak} model errors in a row; stopping "
