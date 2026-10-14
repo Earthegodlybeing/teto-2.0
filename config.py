@@ -15,7 +15,7 @@ MODEL_ALIASES = {
 
 # Seconds. Neru is a 38 GB model: the first call may include a cold load.
 TIMEOUT_DEFAULT = 60
-TIMEOUT_BY_ALIAS = {"neru": 300, "miku": 120}  # miku: the first call after teto includes a load of ~40 s
+TIMEOUT_BY_ALIAS = {"neru": 300, "miku": 120, "chibi-miku": 120}  # miku: the first call after teto includes a load of ~40 s
 
 # Short names Teto may open in your browser ("open soundcloud"). Add your own.
 SITES = {
@@ -61,8 +61,10 @@ PAGE_LOAD_WAIT = 2.0  # pause after opening a site, before the next step
 # Autopilot (/agent <goal>): look at the screen, do one step, look again, until done.
 # Miku (Qwen3-VL 8B) browses: 11/12 Wikipedia questions in 4-5 steps; teto (a 4B model) got 1/3 in
 # 7-15 steps (CLAUDE.md, 2026-10-14). Chat stays on teto: it is 3-4x faster and follows the persona.
-# A switch between the two costs ~15-40 s of loading.
-AGENT_MODEL = "miku"
+# The agent is "chibi-miku": the same Qwen3-VL 8B as UD-Q4_K_XL (6.3 GB, fits the GPU), measured 10/12
+# at 43 s per question against 11/12 at 70 s for the Q8 "miku" (CLAUDE.md). An exact LM Studio id.
+# A switch between the two models costs ~15-40 s of loading.
+AGENT_MODEL = "chibi-miku"
 AGENT_MAX_STEPS = 15
 AGENT_MAX_SECONDS = 240
 AGENT_SETTLE = 0.8  # seconds to let the screen update after each step, before looking again

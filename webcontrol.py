@@ -95,7 +95,9 @@ class WebController:
         notify=None,
         sleep=time.sleep,
         settle=0.4,
+        max_type=None,
     ):
+        self.max_type = actions.MAX_TYPE_CHARS if max_type is None else max_type  # longest text one "type" step may type
         self.hands = manager  # abort, dry_run and confirm() are shared with the desktop side
         self.browser = browser or cdp.Browser()
         self.trace = trace or control.Trace()
@@ -350,10 +352,8 @@ class WebController:
         return control.Report(True, f"clicked '{element.name}' ({note})", changed=changed)
 
     def _type(self, text):
-        if not text.isprintable() or len(text) > actions.MAX_TYPE_CHARS:
-            return control.Report(
-                False, f"I only type printable text up to {actions.MAX_TYPE_CHARS} characters."
-            )
+        if not text.isprintable() or len(text) > self.max_type:
+            return control.Report(False, f"I only type printable text up to {self.max_type} characters.")
         if self.hands.dry_run:
             return control.Report(True, f"[dry run] would type {len(text)} characters")
         with self._session() as session:

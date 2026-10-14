@@ -195,7 +195,7 @@ class AiPickTests(unittest.TestCase):
         self.assertEqual(seen, [{}])
 
     def test_the_shipped_split_is_miku_for_the_agent_and_teto_for_chat(self):
-        self.assertEqual((config.AGENT_MODEL, config.PICKER_MODEL), ("miku", "teto"))
+        self.assertEqual((config.AGENT_MODEL, config.PICKER_MODEL), ("chibi-miku", "teto"))
         self.assertGreaterEqual(config.TIMEOUT_BY_ALIAS["miku"], 120)  # the first call after teto includes a load
 
     def test_declined_pick_clicks_nothing(self):

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 import config
+import run_wiki_chibi
 import run_wiki_live
 import run_wiki_miku
 
@@ -61,6 +62,12 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("--live", args)
         self.assertIn("--baseline", args)
         self.assertNotIn("--only", args)  # all of them
+
+    def test_the_chibi_runner_uses_the_exact_chibi_id_for_every_question(self):
+        args = run_wiki_chibi.DEFAULT
+        self.assertEqual(args[args.index("--model") + 1], "chibi-miku")
+        self.assertIn("--baseline", args)
+        self.assertNotIn("--only", args)
 
 
 if __name__ == "__main__":

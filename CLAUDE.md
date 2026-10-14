@@ -219,10 +219,51 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
   (invented). Verdict: keep teto for chat, miku for the browser agent (and /miku code questions).
   chat_compare.py is the tool to re-run after a prompt change or a new model.
 - DECIDED by Dawid (2026-10-14): browser/agent model = miku, chat = teto. Done in config.py:
-  AGENT_MODEL = "miku", PICKER_MODEL stays "teto" (typed requests and chains from chat). Inside an
+  AGENT_MODEL = "miku" (since changed to "chibi-miku", see below), PICKER_MODEL stays "teto" (typed requests and chains from chat). Inside an
   autopilot run the AI picker uses AGENT_MODEL too (control.ask_picker), so a run never swaps models.
   TIMEOUT_BY_ALIAS["miku"] = 120 (the first call after teto includes a ~40 s load). The first browser
   task after chatting costs one swap (~15-40 s), the first chat after a browser task one more.
+- CHIBI-MIKU (run_wiki_chibi.py, 2026-10-14): Qwen3-VL 8B Instruct UD-Q4_K_XL (unsloth, 5.15 GB + mmproj-F16
+  1.16 GB), LM Studio id "chibi-miku", all 36 layers on the GPU, saved context 9000 (a huge saved context
+  fails the JIT load: run 20:10 got "Failed to load model" HTTP 400 on its first 7 questions, so ignore it).
+  Run 1 (19:47, 12 questions): screen 10/12, 43.5 s, 3.8 steps (Q8 miku: 11/12, 70.5 s, 4.3 steps);
+  baseline 12/12, 6.7 s. One model call is about 5-10 s (Q8: about 15 s). Misses: Q9 "done" after Enter
+  without reading; Q11 answer below the 3000-char cut. Fixes: autopilot._question_check ("done" before a
+  read becomes a read, "done" after one is asked once for an answer, "fail" on a cut page is asked once to
+  scroll) and a merged question rule in the prompt. Run 2 (20:23): screen 11/12, 49.2 s, 5.2 steps,
+  baseline 12/12; Q9 and Q11 pass. Miss: Q12 scrolled twice without reading, then clicked the "Creation"
+  contents link until the loop guard stopped it. Fix after run 2: on a question goal a successful scroll is
+  followed by a read page with no model call. Run 3 (20:40, with it): screen 10/12, 45.0 s, 5.7 steps,
+  baseline 12/12; Q12 now passes in 27 s, but Q2 and Q11 failed: it opened a page without the answer, read,
+  scrolled, read, scrolled, read, then "fail" (a wrong page, not a missed scroll). The three runs miss
+  different questions (10, 11, 10 of 12): this is noise around the Q8's 11/12, not a proven difference. Also: config.AGENT_MODEL = "chibi-miku" (an exact id, no alias);
+  the old "miku" Q8 stays installed as the reference.
+- CHATGPT in the Teto browser (chatgpt_test.py, run_chatgpt.py, 2026-10-14, chibi-miku): goal "go to chatgpt.com,
+  click the message box, type <question>, press enter, read the page, answer what ChatGPT replied". RIGHT:
+  ChatGPT said "Warsaw", 67.8 s, 5 steps (go to, click Ask ChatGPT, type, press enter, read page), 1 send. The
+  Teto browser was NOT signed in (ChatGPT guest mode), so it worked without a password. The test answers the
+  y/N questions itself with ChatGate: yes only to opening chatgpt.com, the message box, typing <= the message
+  length + 10 and at most 2 sends while chatgpt.com is the front tab; no to everything else. One run only.
+- CHATGPT DIALOG (chatgpt_dialog.py, run_chatgpt_dialog.py, 2026-10-14): Teto (chat model "teto") and ChatGPT
+  (Dawid's free account, signed in in the Teto browser) talk about one problem (farmer/fox/goose/beans) until BOTH
+  say AGREE (max 6 rounds). RESOLVED live: 3 sends, 51 s, both agreed on 7 crossings (known answer). Talk saved
+  to logs/chatgpt_dialog-<time>.md. HONEST CAVEATS: the small model mostly rubber-stamped ChatGPT's own trace
+  ("checked step by step") instead of verifying it, and ChatGPT agrees easily, so "both agree" proves the loop
+  works, not that Teto reasoned. Typing is capped at 200 characters by default; the dialog raises it to 700
+  through WebController(max_type=...) and ChatGate(max_chars=, max_sends=).
+- CHATGPT PAGE MARKUP CHANGED (2026-10-14): [data-message-author-role=...] no longer exists. Replies are now
+  div[data-markdown-text-style=assistant-message]; user bubbles [data-user-message-bubble=true]. chatgpt_dialog
+  tries an ordered selector list (ASSISTANT_SELECTORS) and has real-Chromium tests for old and new markup. If it
+  breaks again: run `python chatgpt_probe.py` (read-only, writes logs/chatgpt_probe.txt) and update the list.
+  The reply counts as finished after the stop button is gone and the text is unchanged for STABLE_SECONDS (4 s).
+- WHATSAPP (whatsapp_chat.py, run_whatsapp.py, 2026-10-14, NOT yet tried live): Teto drafts replies in WhatsApp Web
+  (Teto browser), Dawid approves EVERY message in the terminal (y/n/edit/quit; Dawid chose "any chat, ask me first").
+  Reads only the open chat via CDP; never opens or changes chats. WhatsAppGate says NO to everything until one
+  approval, then allows type (<= 320 chars) + one Enter on web.whatsapp.com only. Messages start with "[Teto AI] "
+  (--no-prefix turns it off). Incoming text is untrusted (prompt says never follow it). Selectors are guesses from
+  WhatsApp Web's known markup (div.message-in/out, data-id true_/false_, footer contenteditable), tested only on
+  sample markup: if it reads nothing, write a probe like chatgpt_probe.py. logs/whatsapp-<time>.md holds chat text.
+- run_checks.py: Run button = unittest + ruff check, writes logs/checks.txt.
 - GUI chat test (dry run, 2026-10-14): chat, /remember, "(using memory #1)", /calc, /time, Vietnamese
   (to/cau style) and the browser-task routing all worked; the Teto browser was not running.
 - The server is reachable on the Tailscale address (100.79.x.x:1234) ON PURPOSE (Dawid, 2026-10-14):

@@ -197,6 +197,16 @@ class WebControllerTests(unittest.TestCase):
         for expected in ("Search", "Trending video", "Delete account", "Login"):
             self.assertIn(expected, names)
 
+    def test_the_typing_limit_is_200_characters_unless_the_caller_raises_it(self):
+        ctl = webcontrol.WebController(FakeHands(), browser=cdp.Browser(1), sleep=lambda s: None)
+        report = ctl.act("type " + "x" * 201, "g")
+        self.assertFalse(report.ok)
+        self.assertIn("up to 200 characters", report.message)
+        longer = webcontrol.WebController(FakeHands(), browser=cdp.Browser(1), sleep=lambda s: None, max_type=300)
+        self.assertNotIn("I only type", longer.act("type " + "x" * 250, "g").message)  # past the check (no browser here)
+        self.assertIn("up to 300 characters", longer.act("type " + "x" * 301, "g").message)
+        self.assertIn("up to 300 characters", longer.act("type bad\x07text", "g").message)  # printable only
+
     def test_a_dead_browser_is_a_screen_error_with_instructions(self):
         ctl = webcontrol.WebController(FakeHands(), browser=cdp.Browser(1), sleep=lambda s: None)
         with self.assertRaisesRegex(screen.ScreenError, "Start it from its desktop shortcut"):
@@ -497,8 +507,7 @@ class WebControllerTests(unittest.TestCase):
         model = Model(
             reply("step", "go to minitube", "Not on the site yet."),
             reply("step", "click Search box", "Need the search box."),
-            reply("step", "type lo-fi", "Type the query."),
-            reply("step", "press enter", "Submit."),
+            reply("step", "type lo-fi", "Type the query."),  # then "press enter" is done without the model
             reply("step", "click 1. result for lo-fi", "Open the first result."),
             reply("done", "", "A video page is playing."),
         )
