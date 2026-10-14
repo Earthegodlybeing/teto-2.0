@@ -106,5 +106,24 @@ class FillerWordTests(unittest.TestCase):
         self.assertEqual(found.best.element.name, "Search tabs")
 
 
+
+class SpelledAlikeTests(unittest.TestCase):
+    """A match only by spelling is a guess: "click play" must not silently click "Pay now"."""
+
+    def test_spelling_only_matches_are_marked(self):
+        from matching import resolve
+        for query, name in (("play", "Pay now"), ("send", "Spend 100 coins"), ("save", "Slave mode")):
+            with self.subTest(query=query):
+                found = resolve(query, elements([name, "Settings"]))
+                self.assertEqual(found.status, "ok")  # still found, so it can be offered...
+                self.assertTrue(found.best.fuzzy)  # ...but as a guess
+
+    def test_real_name_matches_are_not_marked(self):
+        from matching import resolve
+        for query, names in (("start", ["Start"]), ("file explorer", ["File Explorer pinned"]),
+                             ("play", ["Play (k)"]), ("explore", ["File Explorer pinned"])):  # fmt: skip
+            with self.subTest(query=query):
+                self.assertFalse(resolve(query, elements(names)).best.fuzzy)
+
 if __name__ == "__main__":
     unittest.main()

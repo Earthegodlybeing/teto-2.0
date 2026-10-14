@@ -7,24 +7,48 @@ import functools
 import sys
 
 import agents
+import autopilot
+import chain
+import commands
+import config
 import control
 import hands
 import intents
 import llm
+import memory
 import models
 import picker
 import router
+import toolbox
+import webcontrol
+
+MEMORY_NOTE = (
+    "Long-term memory: notes the user asked you to keep (they may be outdated). They are about the person "
+    'you are talking to: speak to him as "you", even when a note uses his name. Use them only if they '
+    "matter for this message, say so when you do, and never make up memories that are not listed:"
+)
+
+
+def memory_note(found):
+    """The text added to the persona's prompt for one message, or None."""
+    if not found:
+        return None
+    return MEMORY_NOTE + "\n" + "\n".join(f"- {m.line()}" for m in found)
 
 
 class Session:
     """One conversation. handle() takes a line of input and returns lines to show."""
 
     def __init__(
-        self, controller, make_agent=agents.get_agent, *, dry_run=False, manager=None
+        self, controller, make_agent=agents.get_agent, *, dry_run=False, manager=None, notify=None,
+        memory=None, tools=None,
     ):
         self.controller = controller
+        self.memory = memory  # memory.MemoryStore, or None: no long-term memory
+        self.tools = tools  # toolbox.Registry, or None: no tool commands
         self.manager = manager
         self.dry_run = dry_run
+        self._notify = notify  # shows a line at once (the window); None = add it to the reply
         self._make_agent = make_agent
         self._agents = {}
         self._control_log = []  # what the desktop helper did; Teto is told on her next turn
@@ -40,7 +64,8 @@ class Session:
             status = "dry run, nothing was actually done"
         else:
             status = "done" if report.ok else "not done"
-        if intents.parse(request).kind == "type":  # the text itself may be a password
+        steps = intents.split_steps(request) or [request]
+        if any(intents.parse(step).kind == "type" for step in steps):  # may be a password
             entry = f"a typing request -> {status}: text not recorded"
         else:
             entry = f"'{request}' -> {status}: {report.message}"
@@ -57,7 +82,13 @@ class Session:
             return self.manager.status_lines()
         if text.lower() == "/reset":
             self._agent(self.current).reset()
-            return ["(history cleared)"]
+            kept = "; long-term memory is kept: /memories" if self.memory is not None else ""
+            return [f"(history cleared{kept})"]
+        call = commands.parse(text) if self.tools is not None else None
+        if call is not None:
+            shown = self._tool(call)
+            if shown is not None:
+                return shown
 
         decision = router.route(text, self.current)
         previous = self.current
@@ -67,8 +98,20 @@ class Session:
             name = self.current.capitalize()
             lines.append(f"(now talking to {name}; /teto goes back; switching models is slow)")
 
-        if decision.mode == "control":
-            report = self.controller.handle(decision.text)
+        if decision.reason == "natural":  # said in plain words: show what it was taken for, first
+            note = f"(taking that as a browser task: /agent {decision.text})"
+            if self._notify:
+                self._notify(note)
+            else:
+                lines.append(note)
+        if decision.mode in ("control", "agent"):
+            if decision.mode == "agent" and not decision.text:
+                return [*lines, "(usage: /agent <goal>, e.g. /agent in opera, search youtube for lo-fi)"]
+            report = (
+                self.controller.handle(decision.text, agent=True)
+                if decision.mode == "agent"
+                else self.controller.handle(decision.text)
+            )
             self._remember(decision.text, report)
             tag = "[done]" if report.ok else "[not done]"
             lines.append(f"{tag} {report.message}")
@@ -80,13 +123,53 @@ class Session:
         context = None
         if decision.persona == "teto" and self._control_log:
             context = "Desktop control log: " + " | ".join(self._control_log)
+        found = self._recall(decision.text)
+        if found:  # you see which memories went to the model, so a wrong one can be fixed or forgotten
+            lines.append(f"(using memory {', '.join(f'#{m.id}' for m in found)})")
         try:
-            reply = self._agent(decision.persona).say(decision.text, context=context)
+            reply = self._agent(decision.persona).say(decision.text, context=context, memory=memory_note(found))
         except (llm.LLMError, FileNotFoundError) as exc:
             return [*lines, f"[error] {exc}"]
         if context:
             self._control_log.clear()  # delivered
         return [*lines, f"{decision.persona.capitalize()} > {reply}"]
+
+
+    def _recall(self, text):
+        if self.memory is None or config.MEMORY_RECALL <= 0:
+            return []
+        try:
+            return self.memory.search(text, limit=config.MEMORY_RECALL)
+        except memory.sqlite3.Error:  # a broken memory file must not stop the chat
+            return []
+
+    def _tool(self, call):
+        """Lines for a tool command; None when a plain sentence turned out not to be one."""
+        if call.tool == "tools":
+            return ["Tools that run without a model:", *self.tools.describe(), commands.HELP]
+        result = self.tools.run(call.tool, call.args)
+        if not result.ok and call.spoken:
+            return None  # "what is 2 + love" was chat after all
+        tag = "[done]" if result.ok else "[not done]"
+        return [f"{tag} {call.tool}: {result.output if result.ok else result.error}"]
+
+
+def run_line(session, manager, line):
+    """One typed line. A STOP (Ctrl+Alt+Q or the mouse corner) ends the request it hit; the next
+    line starts fresh, as in the window (gui_core.Engine). Without this, one STOP made every
+    later control request fail until Teto was restarted."""
+    manager.reset_abort()
+    return session.handle(line)
+
+
+def _open_memory():
+    if not config.MEMORY_ENABLED:
+        return None
+    try:
+        return memory.MemoryStore()
+    except (OSError, memory.sqlite3.Error) as exc:
+        print(f"[error] long-term memory is off: {exc}")
+        return None
 
 
 def _main(argv):
@@ -100,13 +183,30 @@ def _main(argv):
         model_manager = models.ModelManager(notify=print)
         pick = functools.partial(picker.pick, chat=model_manager.chat)
         controller = control.Controller(
-            manager, trace=control.Trace(control.DEFAULT_TRACE), pick=pick
+            manager,
+            trace=control.Trace(control.DEFAULT_TRACE),
+            pick=pick,
+            planner=functools.partial(chain.plan, chat=model_manager.chat),
+            notify=print,  # step-by-step progress of a chain
         )
+        browser = webcontrol.WebController(  # the separate "Teto browser" (see cdp.py)
+            manager,
+            trace=controller.trace,
+            pick=pick,
+            notify=print,
+        )
+        controller.autopilot = autopilot.Autopilot(
+            controller, browser=browser, chat=model_manager.chat, notify=print
+        )
+        store = _open_memory()
         session = Session(
             controller,
             lambda name: agents.get_agent(name, chat=model_manager.chat),
             dry_run=not live,
             manager=model_manager,
+            notify=print,
+            memory=store,
+            tools=toolbox.build_registry(store),
         )
         if live:
             print("LIVE: control requests really click and type (typing asks first).")
@@ -114,7 +214,9 @@ def _main(argv):
         else:
             print("Dry run: control requests only describe what they would do.")
         print("/teto /miku /neru switch persona, /do <request> forces a desktop request,")
-        print("/models shows which model is loaded, /reset clears history, exit quits.\n")
+        print("/agent <goal> works toward a goal step by step, looking at the screen,")
+        print("/models shows which model is loaded, /reset clears history, exit quits.")
+        print(commands.HELP + "\n")
         while True:
             try:
                 line = input("Dawid > ")
@@ -123,7 +225,7 @@ def _main(argv):
                 break
             if line.strip().lower() in {"exit", "quit"}:
                 break
-            for output in session.handle(line):
+            for output in run_line(session, manager, line):
                 print(output)
             print()
     return 0

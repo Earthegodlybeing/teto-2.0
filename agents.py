@@ -59,18 +59,22 @@ class Agent:
             self.system_prompt += "\n\n" + profile.read_text(encoding="utf-8-sig").strip()
         self.history = []
 
-    def say(self, user_text, images=None, context=None):
+    def say(self, user_text, images=None, context=None, memory=None):
         """Send one user message and return the reply. Raises llm.LLMError on failure.
 
         context is a short factual note (for example what the desktop helper just did).
         It is placed in front of the message, in square brackets, and kept in the history.
+        memory is long-term memory found for this message (memory.py): added to the system prompt
+        for THIS call only, never to the history, so the history stays the real conversation.
+        One system message, not two: some chat templates (Gemma) accept only one.
         """
         user_text = user_text.strip()
         if not user_text:
             raise ValueError("empty message")
         content = f"[{context}]\n{user_text}" if context else user_text
+        system = f"{self.system_prompt}\n\n{memory}" if memory else self.system_prompt
         messages = [
-            {"role": "system", "content": self.system_prompt},
+            {"role": "system", "content": system},
             *self.history,
             {"role": "user", "content": content},
         ]

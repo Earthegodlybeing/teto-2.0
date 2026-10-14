@@ -35,7 +35,7 @@ class ModelManager:
         *,
         notify=None,
         loaded=llm.loaded_models,
-        available=llm.list_models,
+        available=llm.cached_models,  # shared with llm.chat: one listing per 30 s, not two per call
         resolve=llm.resolve_model,
         chat=None,
         clock=time.monotonic,

@@ -16,26 +16,237 @@ the old code is discarded. Do not recreate old modules or reintroduce ngrok/Twil
 - models.py: ModelManager. Warns before slow model swaps, measures them, /models command.
   Read-only on purpose: LM Studio loads/unloads on demand; we never do it ourselves.
 - agents.py + prompts/: personas (teto, miku, neru) = prompt file + model + settings + history.
-- router.py: picks persona and chat vs control. Sticky (swaps cost 16-24 s); Neru only on /neru.
+- router.py: picks persona and chat vs control vs agent. Sticky (swaps cost 16-24 s); Neru only on /neru.
+  Plain-English browser requests ("can you get in opera then open instagram...", "play lo-fi on
+  youtube") become agent goals (`in <browser>, ...`, reason "natural") without typing /agent; the
+  sentence must be SHAPED like a request (starts with a verb / "can you" / "please"), so statements,
+  questions and code talk stay chat. main.py shows "(taking that as a browser task: /agent ...)".
 - actions.py / hands.py: allowlisted actions and the pyautogui layer. Dry run by default.
 - screen.py: screenshots + UI Automation element list + window_at.
 - intents.py: parses control requests ("click X", "in opera, click X", "open youtube").
-- matching.py: deterministic name matching of a request to UIA elements.
+- matching.py: deterministic name matching of a request to UIA elements. A match ONLY by
+  spelling ("play" ~ "Pay now", Match.fuzzy) is a guess: both controllers treat it like an AI pick
+  (popup "only spelled alike", action-word check, label "[close spelling...]").
 - picker.py: second tier. Model picks from a numbered TEXT list of element names.
+- policy.py: AUTO / ASK / BLOCK rules for every click, typed text, key press and URL. Pure rules,
+  no model: the model never decides how safe something is. Edit the regexes there to tune it.
+  config.TRUSTED_SITES (Instagram, YouTube, by real address - checked with policy.trusted_site,
+  never by window title) skips the popup for clicking and typing a message there. Sending still
+  asks: a button whose name reads like "Send"/"Post"/"Call"/"Follow" (policy.OUTGOING_NAME), and
+  Enter in a message box (never automatic there, even though Enter after a *search* box still is).
+  A chat/notification row ending in its age ("knoxy :3 You: hi · 2h", matching.is_list_entry) is
+  never treated as an action button just because the message text contains a word like "send".
+- chain.py: free-form request -> steps (model), validated with intents.parse. Used only when
+  intents.split_steps cannot split the request by itself.
+- autopilot.py: /agent <goal>. Loop: look at the screen (element names), the model gives ONE
+  next step in intents' grammar, the Controller runs it through the same policy, repeat until the
+  model says done. Limits: 15 steps / 240 s, stops when stuck or on STOP. Dry run = first step
+  only. Model-chosen clicks on action words (send, buy, delete...) are refused unless the GOAL
+  contains the word. "Done" is the model's claim, not verified. Element names that read like
+  orders to the AI ("ignore previous instructions...") are hidden from the model (looks_like_injection).
+- Refusals: control.Report.refused is True when the safety rules (action word the goal never used,
+  control.action_refusal) or the person (a popup answered no) blocked a step. The autopilot then
+  tells the model "REFUSED, do not retry or do it another way, answer done if the goal is
+  otherwise finished" (REFUSED_NOTE / REFUSED_HINT, said once) and stops the run, without trying,
+  if the model asks for the same step again (also worded "click Button 'Send'" for "click Send").
+  The prompt also says: "message <text>" = type it and stop; "don't press enter" = typed text IS the goal.
+- intents.parse_step: a step the MODEL wrote types exactly its text ("type teto worked!" keeps the
+  "!"); intents.parse (a spoken request) still drops sentence punctuation and filler like "now".
+- intents.message_text(request): the exact words of a message, cut out of the request by CODE
+  ("text knoxy on instagram, message teto worked!, but don't press enter" -> "teto worked!"; also
+  "with the message X", "saying X", "double quoted", and speech-to-text without commas). It returns None
+  when unsure ("message knoxy hi": the verb form is not guessed; two messages; over MAX_MESSAGE).
+  The autopilot then (1) shows it to the model as its own line, "Message to type (exactly this, nothing
+  else): ...", (2) corrects a `type` step that copied more of the goal or changed the punctuation
+  (autopilot.exact_message_step; "type Hi Knoxy" for a contact search is left alone), (3) skips typing
+  the message a second time (the line then says "already typed"). Why: 2026-10-13 the box held
+  "knoxy on instagram, message teto worked" because the small model copied part of the goal.
+- intents.leading_window strips the greeting from the goal ("in opera, hey teto, can you ..." -> "..."):
+  the model reads that sentence as its goal, and a "hey teto," in it is noise.
+- control.asked_for(word, text): an action word in the user's goal only unlocks the matching button when
+  it is NOT negated. "..., but don't send it", "without sending" and "stop sending" do not unlock Send
+  (before, the bare word "send" in the goal was enough; only the popup would have stopped it).
+- Timing: every step line ends with (model Ns [server Ns, N in, N out], action Ns); the bracket comes
+  from llm.chat(usage={}) and shows whether the model is slow because of a long prompt (in) or a long
+  answer (out, e.g. thinking). An action over webcontrol.SLOW_ACTION (3 s) also prints
+  "(slow action, 12.7s: connect .., read page .., press .., settle .., re-read .., focus ..)".
+- Questions ("go to wikipedia and answer: ..."): the model may say "read page" (autopilot.READ_STEP,
+  handled by the autopilot, not the controller: WebController.read_text -> webpage.read_text = the
+  main content's headings/paragraphs/list items/table rows from where the page is scrolled to, max
+  webpage.TEXT_LIMIT chars, menus/footers/hidden parts left out). The text is shown ONCE, in the next
+  prompt, as UNTRUSTED with injection-looking lines hidden. Then action "answer" with the answer in
+  "step" -> Report.answer. An answer before any read is sent back once (READ_FIRST); autopilot.grounded
+  says whether the answer's words were in the text read ("NOT in the page text" = maybe memory).
+  Autopilot.last_stats (RunStats: steps, model seconds, reads, answer, grounded) feeds wiki_eval.py.
+  Desktop windows cannot be read (no read_text). `python webpage.py --text` shows what the model gets.
+- wiki_eval.py: success rate on evals/wiki_questions.json (12 questions, accepted answers, article).
+  --live = screen runs through the autopilot; --baseline = Wikipedia API text + the same model (what
+  perfect browsing would give); --repeat N, --only 1,4. One JSON line per run in logs/wiki_eval-*.jsonl.
+  The summary says "the browsing failed" where the API run was right and the screen run was not.
+  No prompt example may contain a test answer (test_wiki_eval checks this).
+  run_wiki_live.py (VS Code Run button) starts the Teto browser like its shortcut if needed, then
+  runs --live --only 1,2,3.
+- loopguard.py: checks each model step BEFORE it runs: a third identical step, a 2- or 3-step
+  circle, or more than 4 scrolls. First time: the step is skipped and the model is told why (it
+  shows as FAILED in its history); same pattern again, or a third pattern: the run stops.
+  Idea from OpenJarvis' LoopGuard (warn before block). "wait" and "read page" are ignored by it.
 - control.py: Controller = intents -> matching -> picker (only when matching finds nothing)
-  -> click -> screenshot-diff verification. AI picks always ask for confirmation, and picks
+  -> click -> screenshot-diff verification. Chains: several steps in a row, max 8 / 120 s,
+  stop at the first failure or on STOP, retries a step whose target is still loading. AI picks always ask for confirmation, and picks
   whose name sounds like an action (sync, delete, ...) are refused outright.
+- cdp.py + webpage.py: the BROWSER route (stdlib only). cdp.py = websocket/DevTools client for
+  a Chromium browser's debugging port (127.0.0.1:BROWSER_PORT); webpage.read_page = numbered
+  clickable elements of the active tab (visible, enabled, not covered, shadow DOM included; iframes
+  not), as screen.Element in viewport CSS pixels. Needs the separate "Teto browser" (own profile:
+  tools/make_teto_browser_shortcut.ps1). Tested against a real headless Chromium when one is found
+  (TETO_TEST_CHROME overrides; testbrowser.py). A text box with a placeholder drawn over it
+  ("Message..." on Instagram) is kept (it was once dropped as "covered", so the model never saw the
+  chat box); doubled names ("MessagesMessages") are shortened. `python webpage.py --explain` lists
+  text boxes that were left out and why; `python webpage.py --probe "Choose an emoji"` prints the
+  tags/attributes around a button and `python webpage.py --textboxes` lists every possible text box
+  with why it is or is not collected (to see what a missing text box really is). Rich text boxes are named
+  by aria-placeholder (never by their content), and an unnamed one is called "text box". Debug: TETO_DEBUG_VIEW=1 prints what the model sees.
+- web.py + webcontrol.py: the BROWSER hands and controller (steps 2-3, done). web.py = click /
+  insert_text (any Unicode) / press (small key table; window-level keys like ctrl+t are refused) /
+  go_to / scroll through the port, waits for a NEW document after an action (page_id), and scales
+  mouse positions by the browser zoom (zoom_factor); window size needs no handling because the
+  page is measured fresh on every look. webcontrol.WebController has the same observe/act contract
+  as control.Controller, with the same policy.py rules (confirm popups, action-word refusal, typed
+  text never logged). "In opera/browser/teto browser, ..." in /agent goes to it (config
+  BROWSER_WINDOW_NAMES); every other window name stays on the desktop (UIA) route. Kind hints:
+  "click Search box" / "click Search button" tell same-named elements apart. If a click on a text
+  box leaves no focus (it hit a placeholder), web.focus_editable_at focuses the box under that point.
+- memory.py: long-term memory, data/memory.sqlite3 (git-ignored). Saved ONLY when asked (/remember,
+  "remember that ..."); passwords/keys/card and account numbers refused; same text twice = one memory;
+  search = SQLite FTS5 word match with bm25 (LIKE fallback without FTS5), [] when nothing matches.
+  Word matching misses synonyms ("gpu" does not find "RTX 4060"): add embeddings only if a test set
+  shows it matters. main.Session adds up to config.MEMORY_RECALL matches to the persona's system
+  prompt for that ONE call (agents.Agent.say(memory=...), never the history) and shows "(using memory #1)".
+- toolbox.py: registry of model-free tools (name, description, typed inputs, permission, timeout);
+  Registry.run always returns ToolResult(ok, output, error, seconds). calculator (ast, no eval),
+  time, find/read_file (read-only, inside config.FILE_ROOTS, skips .venv/.git/logs/data and secret
+  names, symlinks resolved), remember/recall/memories/forget/fix. Permissions and switches in config.
+  No shell tool, no file writing. The timeout stops waiting; Python cannot kill the thread.
+- commands.py: /tools /calc /time /remember /recall /memories /forget /fix /find /read, plus plain
+  sentences ("remember that ...", "what time is it", "what is 2^10"); checked BEFORE the router, no model.
+  A plain sentence the tool cannot do falls through to chat ("what is love?").
 - main.py: console front end. `python main.py` = dry run, `python main.py --live` = real.
 - vision_eval.py: record screen snapshots and score models offline. Snapshots are private
   (git-ignored). Findings: image-only picking is unreliable (~45%); text-list picking ~93%.
 
 ## Next steps
-GUI (gui.py), then voice (RVC, isolated venv). Optional: browser health check (warn when
-Opera runs without --force-renderer-accessibility), vision tier for unnamed elements.
+Live-test the browser route on the PC (Instagram retest, wiki_eval.py), then voice (RVC, isolated venv).
+Optional: vision tier for unnamed elements.
+Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked against this code):
+- done before: safe browser/desktop control with popups and kill switch, agent loop with limits and
+  loop guard, model aliases + swap warnings (llm.py/models.py; local only), GUI with STOP, evals.
+- done 2026-10-14: memory.py, toolbox.py, commands.py (above); reading pages + answers + wiki_eval.py.
+- not done: the model choosing tools by itself in chat (would add a 13-28 s model call to messages;
+  needs measured value first), web search/weather/translation (need a provider: no fake ones),
+  reminders/scheduler, voice (planned: faster-whisper int8 + Kokoro + RVC, push-to-talk first).
+
+## Speed (2026-10-14)
+- No-model steps (config.AGENT_FAST_PATHS, autopilot.forced_step): "go to <the one named site>" as
+  the first browser step, typing the named message into a focused message box, and "done" once it is
+  typed when the request says not to send. A message run now needs ~1 model call instead of ~4.
+- Browser steps: no fixed pause after a step (the controller already waited) and 0.5 s looks
+  (AGENT_BROWSER_SETTLE_*), instead of 0.8-2 s + 1.5 s per step. Desktop windows keep the old waits.
+- "click Edit 'Message...'" (the model copying its list) now finds Message... (intents._LISTED);
+  before, it failed and cost a whole extra model call. "Button" only worked by luck (a stop word).
+- llm.cached_models: the model list is fetched once per 30 s, not twice per model call.
+
+## LM Studio settings (changed 2026-10-14 with Dawid's OK; old values to undo)
+- Gemma (teto) had Inference -> Reasoning -> Enable Thinking ON (budget unrestricted): measured in
+  LM Studio, one control-style question = 607 tokens, 21 s of thinking, 23 s total; with it OFF:
+  52 tokens, ~2 s. That was the "13-28 s per step". Now OFF (it applies to API calls too).
+- Load: context 20806 -> 8192, Max Concurrent Predictions 4 -> 1 (Teto sends one request at a time).
+  Generation speed did not change (28.5 -> 29.2 tok/s): memory was not the bottleneck.
+- Speeds on this PC: reading the prompt ~1200-1400 tok/s, writing ~26-29 tok/s; the shared prompt
+  start is reused (LCP cache), so the long fixed SYSTEM prompt costs little after the first step.
+- Steps now print "thought N chars" when the server returns hidden thinking (llm usage thought_chars).
+- Measured on the PC (run_wiki_baseline.py, 12 Wikipedia questions): thinking OFF 12/12 correct, model
+  3.4 s/question; thinking ON 12/12 correct, model 11.6 s/question (~960 chars of thinking). Same
+  accuracy on this test, 3.4x slower with thinking.
+- First live screen run (run_wiki_live.py, Q1-3, thinking off, 2026-10-14): 0/3. Model ~6.5-9 s per
+  step (server ~4.5 s of it). Causes, all fixed with tests the same day: (1) "go to wikipedia" on a
+  fresh Opera tab said ERR_ABORTED although the page loaded (web._landed_on_same_site now asks
+  until the load timeout, not once); (2) Wikipedia's results page has twin "Search Wikipedia" boxes
+  and twin "Eiffel Tower" links, and "say which one" failed 3 steps in a row
+  (webcontrol.top_twin: same-named links or text boxes -> the top one; buttons never);
+  (3) the model searched the whole question and clicked the red "create this page" link (prompt
+  now says: search the subject in a few words, with an example).
+- Second live run (same day, after those fixes): Q1 RIGHT ('1889', in page text, 37.6 s); Q2 WRONG
+  after 15 steps (157.7 s); Q3 stopped at a console y/N question and was killed. New causes, fixed
+  with tests: (4) the model typed "python ... in Edit 'Search Wikipedia'" and the box name was
+  searched too (autopilot.without_box_name cuts a listed text box's name from the end of a type
+  step); (5) it still typed whole questions (autopilot.types_whole_question: not run, the model is
+  told to type the subject; WHOLE_QUESTION); (6) a box left focused by the previous question had
+  no name, so typing asked "into 'None'?" (webcontrol._type uses the focused box's label).
+  One AI-picker call took 23.6 s; it is now timed as "AI pick" in the slow-action line.
+- Third live run: 1/3 (Q2 RIGHT 'Guido van Rossum', grounded, 74.3 s). The guards from run 2 fired
+  and worked. New causes, fixed with tests: (7) typing into a search box ADDED to the old search
+  ("Eiffel TowerPython programming language"): a search box is now emptied first
+  (web.select_all_in_field; message boxes are never emptied); (8) the model wrote a step with no
+  verb, "Hyperlink 'Marie Curie ...'", three times: parse_decision now reads that as a click.
+- Fourth live run (killed in Q1 at a console y/N): "go to wikipedia" now works on the first try.
+  OPEN, not fixed yet: (a) on the Main Page, type + "click Search" showed "nothing visibly changed"
+  (the search did not run; maybe the Codex search box ignores the inserted text, or the click hit
+  the wrong "Search"); (b) the model then did "go to en.wikipedia.org/wiki/Eiffel_Tower" and the
+  policy ASKED in the console, which blocks unattended evals (a deeper page of a known site counts
+  as unknown; relaxing that is Dawid's call); (c) one AI-picker call took 31 s (another 23.6 s):
+  find out why before relying on the picker; (d) one agent call returned 1236 chars of thinking
+  although Enable Thinking is off.
+  The 4B agent model is the weak point: it needs these guard rails at every step.
+- MIKU as agent + picker (run_wiki_miku.py, all 12 questions, 2026-10-14, thinking off; model
+  "qwen-miku" = Qwen3-VL 8B Instruct Q8_0, 9.9 GB, 18 GPU layers so part runs on the CPU):
+  screen 11/12 right (92%), 4.3 steps per question (4-6), every answer found in the page text,
+  70.5 s per question; baseline (API text + miku) 12/12, 4.5 s model time. The one miss (Q11,
+  largest planet): it clicked a result, read the page twice, and said "the text does not contain
+  the answer" instead of guessing: honest, but it never scrolled (the cut is 3000 characters).
+  Cost: ~15 s per model call (server ~8-9 s for ~35 output tokens) vs ~6.5-9 s for teto; teto needed
+  7-15 steps on Q1-3 and got 1/3. Net: miku is the better browser agent, ~60-90 s per question.
+  Swap cost measured later: miku -> teto about 15 s; teto -> miku roughly 35-40 s (cold load). Not changed: config.AGENT_MODEL
+  stays "teto" until Dawid decides (change AGENT_MODEL and PICKER_MODEL together: a picker on another
+  model swaps on every call). The first 3 calls of the first miku run failed with "connection refused"
+  on localhost:1234 (LM Studio's server only answered after the app was brought forward and the model
+  started loading); LM Studio showed "Reachable at http://169.254.83.107:1234" at that moment.
+- CHAT comparison (chat_compare.py, same Teto prompt, 8 questions, 2026-10-14; one run each, so a hint, not
+  a measurement of quality): teto (Gemma) 3.6 s per reply, ~11 tok/s, short, follows the prompt's rules.
+  miku (Qwen3-VL) 13.4 s per reply, ~5.6 tok/s (prompt reading included), sassier and better code
+  (iterative fibonacci vs teto's exponential recursion) but it broke the persona rules: "Summary:" under
+  5 of 8 replies (rule: only code or >5 sentences), two summaries in Vietnamese (rule: English), answered an
+  English question in mixed Vietnamese, emojis, a markdown link, and roasted code it was never shown
+  (invented). Verdict: keep teto for chat, miku for the browser agent (and /miku code questions).
+  chat_compare.py is the tool to re-run after a prompt change or a new model.
+- DECIDED by Dawid (2026-10-14): browser/agent model = miku, chat = teto. Done in config.py:
+  AGENT_MODEL = "miku", PICKER_MODEL stays "teto" (typed requests and chains from chat). Inside an
+  autopilot run the AI picker uses AGENT_MODEL too (control.ask_picker), so a run never swaps models.
+  TIMEOUT_BY_ALIAS["miku"] = 120 (the first call after teto includes a ~40 s load). The first browser
+  task after chatting costs one swap (~15-40 s), the first chat after a browser task one more.
+- GUI chat test (dry run, 2026-10-14): chat, /remember, "(using memory #1)", /calc, /time, Vietnamese
+  (to/cau style) and the browser-task routing all worked; the Teto browser was not running.
+- The server is reachable on the Tailscale address (100.79.x.x:1234) ON PURPOSE (Dawid, 2026-10-14):
+  his other devices use it. Do not switch it to localhost-only.
+
+## Review 2026-10-14 (old code), fixed with tests
+- spelling-only matches were clicked like exact names ("click play" -> "Pay now"): now guesses.
+- the confirm popup rendered HTML from page element names (Qt auto rich text): now plain text.
+- policy: an ADDRESS typed into a browser's address bar ran with Enter without asking (the bar
+  counts as a search field): now asks (policy.ADDRESS_FIELD / LOOKS_LIKE_ADDRESS).
+- main.py: after Ctrl+Alt+Q every later console request failed until restart: run_line resets.
+- llm.py: calls to the local LM Studio never go through a proxy (llm._open).
+Known, not fixed: desktop typing is ASCII-only (pyautogui; the browser route types any text);
+every model call still asks LM Studio once what is loaded (for the swap warning).
 
 ## Gotchas
 - Chromium browsers expose page content to UI Automation only when started with
   --force-renderer-accessibility (tools/make_opera_shortcut.ps1), and only the active tab.
+  FOUND LIVE (2026-10-11): even with the flag and accessibility fully on (opera://accessibility),
+  Opera's window sometimes shows UI Automation only ~8 empty panes (worked at 20:05, dead after
+  ~20:08, survived restart, tabs, focus, registering UIA event listeners). Cause unknown, so the
+  browser route does NOT rely on UI Automation any more. UIA stays for desktop apps.
+- Chrome 136+ ignores --remote-debugging-port on the DEFAULT profile folder: it needs its own
+  --user-data-dir. Anything that can reach the port controls the browser (and its logins).
 - The terminal is always the active window: use "in <window>, click ..." to scope control.
 - Thinking models (Gemma, Neru) need max_tokens >= 1024-2048 or they return nothing.
 - Control is dry-run unless launched with --live. Abort: mouse to top-left corner, Ctrl+Alt+Q.

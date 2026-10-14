@@ -15,7 +15,7 @@ MODEL_ALIASES = {
 
 # Seconds. Neru is a 38 GB model: the first call may include a cold load.
 TIMEOUT_DEFAULT = 60
-TIMEOUT_BY_ALIAS = {"neru": 300}
+TIMEOUT_BY_ALIAS = {"neru": 300, "miku": 120}  # miku: the first call after teto includes a load of ~40 s
 
 # Short names Teto may open in your browser ("open soundcloud"). Add your own.
 SITES = {
@@ -24,6 +24,8 @@ SITES = {
     "github": "https://github.com",
     "twitch": "https://www.twitch.tv",
     "claude": "https://claude.ai",
+    "instagram": "https://www.instagram.com",
+    "wikipedia": "https://en.wikipedia.org",
 }
 
 # A window whose title ends with one of these is treated as a browser ("go to youtube").
@@ -31,6 +33,8 @@ BROWSER_HINTS = ("Opera", "Google Chrome", "Microsoft Edge", "Mozilla Firefox", 
 
 # Control's second tier: when no element name matches, this model picks one from a list.
 # "teto" is already loaded for chat, so it avoids a 16-24 s model swap.
+# This is the model for what you type in chat (single clicks, chains). It is the chat model, so no swap.
+# Inside an autopilot run the picker uses AGENT_MODEL instead (control.ask_picker): no swap mid-run.
 PICKER_MODEL = "teto"
 # Ask before clicking something the model picked (it is right ~93% of the time, not 100%).
 CONFIRM_AI_PICKS = True
@@ -39,3 +43,77 @@ CONFIRM_AI_PICKS = True
 # until a real swap has been measured (the manager learns from your actual calls).
 SWAP_SECONDS_DEFAULT = 20
 SWAP_SECONDS_BY_ALIAS = {"neru": 90}  # 38 GB model: a guess, the real number replaces it
+
+# Autonomy. Safe actions run by themselves, slightly dangerous ones ask (see policy.py).
+# Set AUTO_APPROVE_SAFE = False to get a confirmation for every type/press/open again.
+AUTO_APPROVE_SAFE = True
+# Sites where you allowed messaging without popups (Dawid, 2026-10-13): clicking and typing a
+# message run by themselves. Only the real address counts (the Teto browser knows it; a desktop
+# window title like "Instagram - Opera" does not), and log-in pages, password fields, long text,
+# Enter in a message box and Send / Post / Call / Follow buttons still ask (see policy.py).
+TRUSTED_SITES = ("instagram.com", "youtube.com")
+CHAIN_MAX_STEPS = 8  # a request may become at most this many steps
+CHAIN_MAX_SECONDS = 120  # a chain stops after this long
+CHAIN_RETRIES = 2  # extra tries for a step whose target is not on screen yet (page loading)
+CHAIN_RETRY_WAIT = 2.0  # seconds between those tries
+PAGE_LOAD_WAIT = 2.0  # pause after opening a site, before the next step
+
+# Autopilot (/agent <goal>): look at the screen, do one step, look again, until done.
+# Miku (Qwen3-VL 8B) browses: 11/12 Wikipedia questions in 4-5 steps; teto (a 4B model) got 1/3 in
+# 7-15 steps (CLAUDE.md, 2026-10-14). Chat stays on teto: it is 3-4x faster and follows the persona.
+# A switch between the two costs ~15-40 s of loading.
+AGENT_MODEL = "miku"
+AGENT_MAX_STEPS = 15
+AGENT_MAX_SECONDS = 240
+AGENT_SETTLE = 0.8  # seconds to let the screen update after each step, before looking again
+AGENT_MAX_ELEMENTS = 150  # element names shown to the model per turn
+AGENT_SHOW_VIEW = bool(os.environ.get("TETO_DEBUG_VIEW"))  # print what the model sees (private!)
+# Steps the request and the screen already decide are taken without asking the model (13-28 s
+# each on this PC): "go to <the one site named>" first, typing the named message into a message
+# box that has focus, and stopping once it is typed when you said not to send. See autopilot.forced_step.
+AGENT_FAST_PATHS = True
+
+# "in opera, <anything>" is a desktop request when the name is one of these (see router.py).
+KNOWN_WINDOWS = (
+    "opera", "opera gx", "chrome", "google chrome", "edge", "microsoft edge", "firefox", "brave",
+    "browser", "my browser", "vs code", "vscode", "visual studio code", "explorer",
+    "file explorer", "settings", "notepad", "spotify", "discord",
+)
+
+# Windows that are Teto herself: keys typed while one of these is in front would go into her.
+OWN_WINDOW_TITLES = ("Teto 2.0",)
+
+# After a step that can change the page (go to, click, Enter...), the autopilot waits until the
+# element list stops growing before it asks the model what to do next.
+AGENT_SETTLE_TRIES = 4  # extra looks at the screen, at most
+AGENT_SETTLE_POLL = 1.5  # seconds between those looks
+# The Teto browser's controller already waits for a click or "go to" to load (web.wait_after_action,
+# web.go_to), so the autopilot adds no fixed pause there and looks again sooner (about 2-3 s per step).
+AGENT_BROWSER_SETTLE_POLL = 0.5
+AGENT_BROWSER_SETTLE_TRIES = 6
+AGENT_MAX_WAITS = 3  # the model may say "wait" this many times in a row
+AGENT_WAIT_SECONDS = 2.5
+AGENT_UIA_TIMEOUT = 6.0  # seconds the autopilot may spend reading one window (web pages are big)
+AGENT_UIA_MAX_NODES = 5000
+
+# The separate "Teto browser": its own Opera profile, started with a debugging port that only
+# this PC can reach (127.0.0.1). Teto reads and drives web pages through it (cdp.py, webpage.py).
+BROWSER_PORT = 9222
+BROWSER_TIMEOUT = 10.0  # seconds to wait for the browser to answer one request
+BROWSER_LOAD_TIMEOUT = 15.0  # seconds to wait for a page to finish loading after "go to"
+# What "in <name>, ..." can mean for the autopilot: the Teto browser (not your everyday Opera).
+BROWSER_WINDOW_NAMES = (
+    "opera", "opera gx", "browser", "my browser", "web browser", "teto browser", "the teto browser",
+)  # fmt: skip
+BROWSER_SETTLE_TIMEOUT = 5.0  # seconds to let a page finish loading after a click or key
+BROWSER_NAV_GRACE = 0.6  # seconds to see whether a click or key starts loading a new page
+
+# Long-term memory (memory.py): a local SQLite file, git-ignored. Only what you ask to keep.
+MEMORY_ENABLED = True
+MEMORY_RECALL = 3  # memories added to a chat message's prompt when its words match (0 = never)
+
+# Tools that run without a model (toolbox.py). Permissions: "none" (calculator, time),
+# "read" (files inside FILE_ROOTS), "memory" (long-term memory). Remove one to switch it off.
+TOOL_PERMISSIONS = ("none", "read", "memory")
+TOOLS_DISABLED = ()  # tool names to switch off, e.g. ("find", "read_file")
+FILE_ROOTS = ()  # folders the file tools may read; empty = the Teto project folder only

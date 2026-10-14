@@ -5,15 +5,18 @@ Run with:  python -m unittest -v   (or: pytest -v)
 import contextlib
 import json
 import logging
+import socket
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.request
+from http.server import BaseHTTPRequestHandler
 from typing import ClassVar
 from unittest import mock
 
 import config
 import llm
+import testbrowser
 
 MODELS = ["neru", "qwen-miku", "google/gemma-4-e4b"]
 
@@ -23,7 +26,8 @@ class Handler(BaseHTTPRequestHandler):
     status: ClassVar[int] = 200
     delay: ClassVar[float] = 0.0
     reply: ClassVar[dict] = {}
-    native: ClassVar[dict] = {}  # path -> (status, body) for LM Studio's own API
+    native: ClassVar[dict] = {}
+    lists: ClassVar[int] = 0  # GET /models calls  # path -> (status, body) for LM Studio's own API
 
     def log_message(self, *args):
         pass
@@ -43,6 +47,7 @@ class Handler(BaseHTTPRequestHandler):
             status, body = type(self).native.get(self.path, (404, {"error": "nope"}))
             self._send(status, body)
             return
+        type(self).lists += 1
         self._send(200, {"data": [{"id": m} for m in MODELS]})
 
     def do_POST(self):
@@ -59,7 +64,7 @@ def answer(content, finish="stop"):
 class LLMTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server = testbrowser.QuietServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.old_url = config.BASE_URL
         config.BASE_URL = f"http://127.0.0.1:{cls.server.server_port}/v1"
@@ -76,11 +81,25 @@ class LLMTests(unittest.TestCase):
 
     def setUp(self):
         llm._warned.clear()
+        llm.forget_models()  # each test starts without a remembered model list
+        Handler.lists = 0
         Handler.seen = []
         Handler.status = 200
         Handler.delay = 0.0
         Handler.reply = answer("hello")
         Handler.native = {}
+
+    def test_the_model_list_is_asked_for_once_not_on_every_call(self):
+        for _ in range(3):
+            llm.chat([{"role": "user", "content": "x"}], model="teto")
+        self.assertEqual(Handler.lists, 1)
+        self.assertEqual(llm.cached_models(max_age=0), MODELS)  # max_age 0: asks again
+        self.assertEqual(Handler.lists, 2)
+
+    def test_an_unknown_name_is_looked_up_fresh_once_before_it_fails(self):
+        llm._listing[config.BASE_URL] = (time.monotonic(), ["old-model"])  # a stale list without teto
+        self.assertEqual(llm.chat([{"role": "user", "content": "x"}], model="teto"), "hello")
+        self.assertEqual(Handler.lists, 1)
 
     def test_list_models(self):
         self.assertEqual(llm.list_models(), MODELS)
@@ -149,6 +168,33 @@ class LLMTests(unittest.TestCase):
         sent = Handler.seen[0]
         self.assertEqual(sent["model"], "google/gemma-4-e4b")
         self.assertEqual(sent["temperature"], 0.2)
+
+    def test_usage_is_reported_when_asked_for(self):
+        Handler.reply = {**answer("hello"), "usage": {"prompt_tokens": 2310, "completion_tokens": 71, "total_tokens": 2381}}
+        usage = {}
+        llm.chat([{"role": "user", "content": "hi"}], model="teto", usage=usage)
+        self.assertEqual((usage["prompt_tokens"], usage["completion_tokens"]), (2310, 71))
+        self.assertGreaterEqual(usage["seconds"], 0.0)
+        self.assertNotIn("total_tokens", usage)
+        self.assertNotIn("usage", Handler.seen[0])  # nothing extra is sent to the server
+
+    def test_hidden_thinking_is_counted_so_a_slow_step_can_be_explained(self):
+        message = {"content": "ok", "reasoning_content": "x" * 1800}
+        Handler.reply = {"choices": [{"message": message, "finish_reason": "stop"}]}
+        usage = {}
+        self.assertEqual(llm.chat([{"role": "user", "content": "hi"}], model="teto", usage=usage), "ok")
+        self.assertEqual(usage["thought_chars"], 1800)
+        Handler.reply = answer("<think>hmm</think>ok")
+        usage = {}
+        self.assertEqual(llm.chat([{"role": "user", "content": "hi"}], model="teto", usage=usage), "ok")
+        self.assertEqual(usage["thought_chars"], len("<think>hmm</think>"))
+
+    def test_a_server_that_reports_no_usage_still_gives_the_request_time(self):
+        for odd in ({}, {"usage": None}, {"usage": {"prompt_tokens": "many", "completion_tokens": True}}):
+            Handler.reply = {**answer("hello"), **odd}
+            usage = {}
+            self.assertEqual(llm.chat([{"role": "user", "content": "hi"}], model="teto", usage=usage), "hello")
+            self.assertEqual(list(usage), ["seconds"])
 
     def test_images_attach_to_last_user_message(self):
         llm.chat([{"role": "user", "content": "look"}], model="miku", images=["QUJD"])
@@ -226,6 +272,33 @@ class LLMTests(unittest.TestCase):
         with self.assertRaises(llm.LLMError):
             llm.chat([{"role": "user", "content": "x"}], model="teto")
 
+    def test_a_server_that_hangs_up_mid_answer_is_an_llmerror_not_a_crash(self):
+        # LM Studio crashing or unloading the model while it answers: urllib does NOT wrap this
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+
+        def hang_up(half_answer):
+            for _ in range(2):
+                conn, _ = listener.accept()
+                with conn:
+                    conn.recv(65536)
+                    if half_answer:  # headers promise 1000 bytes, only a few arrive
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"choi")
+                half_answer = True
+
+        threading.Thread(target=hang_up, args=(False,), daemon=True).start()
+        with mock.patch.object(config, "BASE_URL", f"http://127.0.0.1:{port}/v1"):
+            for case in ("no answer at all", "half an answer"):
+                with self.subTest(case=case), self.assertRaises(llm.LLMError) as ctx:
+                    llm._request("/chat/completions", {"x": 1}, timeout=5)
+                self.assertIn("broke during the answer", str(ctx.exception))
+
+    def test_the_local_server_is_never_reached_through_a_proxy(self):
+        # a VPN or system proxy must not sit between Teto and LM Studio on the same PC
+        dead_proxy = {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}
+        with mock.patch.dict("os.environ", dead_proxy), mock.patch.object(urllib.request, "_opener", None):
+            self.assertEqual(llm.list_models(), MODELS)
 
 if __name__ == "__main__":
     unittest.main()

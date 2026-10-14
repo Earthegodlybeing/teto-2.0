@@ -47,6 +47,21 @@ class ParseTests(unittest.TestCase):
             Intent("click", target="Recycle Bin", button="right"),
         )
 
+    def test_a_step_from_the_autopilot_types_exactly_what_was_written(self):
+        from intents import parse_step
+
+        for written in ("teto worked!", "i love you now", "really?", "wow!!!", "ok.", "see you, please"):
+            with self.subTest(written=written):
+                self.assertEqual(parse_step(f"type {written}"), Intent("type", text=written))
+        self.assertEqual(parse_step('type "quoted!"'), Intent("type", text="quoted!"))
+        self.assertEqual(parse_step("write [a?]"), Intent("type", text="a?"))
+        self.assertEqual(parse_step("TYPE Hello World!"), Intent("type", text="Hello World!"))
+        # a spoken request still loses its sentence punctuation, and other steps are unchanged
+        self.assertEqual(parse("can you type hello now?"), Intent("type", text="hello"))
+        self.assertEqual(parse_step("click the search box!"), parse("click the search box!"))
+        self.assertEqual(parse_step("press enter").kind, "press")
+        self.assertEqual(parse_step("type").kind, "unknown")
+
     def test_type_takes_quotes_and_brackets_or_the_rest(self):
         self.assertEqual(parse("type hello world"), Intent("type", text="hello world"))
         self.assertEqual(
@@ -83,6 +98,20 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(parse("open").kind, "unknown")
 
 
+class ListedNameTests(unittest.TestCase):
+    """The model copies names the way its list shows them: "click Edit 'Message...'"."""
+
+    def test_the_kind_word_and_quotes_are_not_part_of_the_name(self):
+        cases = {
+            "click Edit 'Message...'": "Message...", 'click Button "Send"': "Send",
+            "click Hyperlink 'knoxy :3 You: hi \u00b7 2h'": "knoxy :3 You: hi \u00b7 2h", "click TabItem 'Videos'": "Videos",
+            "click Edit": "Edit", "click the edit button": "edit", "click Edit 'Message": "Edit 'Message",
+        }  # fmt: skip
+        for step, target in cases.items():
+            with self.subTest(step=step):
+                self.assertEqual(parse(step).target, target)
+
+
 class WindowScopeTests(unittest.TestCase):
     def test_in_window_prefix(self):
         self.assertEqual(
@@ -106,6 +135,88 @@ class WindowScopeTests(unittest.TestCase):
     def test_plain_requests_have_no_window(self):
         self.assertEqual(parse("click start").window, "")
         self.assertEqual(parse("in opera click start").kind, "unknown")  # needs the comma
+
+    def test_the_goal_after_the_window_loses_its_greeting(self):
+        # what the router makes of "hey teto, text knoxy on instagram, ...": the model must not read "hey teto,"
+        text = "in teto browser, hey teto, text knoxy on instagram, message teto worked!, but don't press enter"
+        self.assertEqual(
+            intents.leading_window(text),
+            ("teto browser", "text knoxy on instagram, message teto worked!, but don't press enter"),
+        )
+        self.assertEqual(intents.leading_window("in opera, can you please click the search box"), ("opera", "click the search box"))
+        self.assertEqual(intents.leading_window("in notepad, save it"), ("notepad", "save it"))
+        self.assertEqual(intents.leading_window("on my pc, open x"), ("", "open x"))
+        self.assertEqual(intents.leading_window("hey teto, open x"), ("", "open x"))
+
+
+class MessageTextTests(unittest.TestCase):
+    """The exact words of a message are cut out of the request by code, not left to a small model."""
+
+    def test_the_sentence_that_went_wrong(self):
+        for text in (
+            "hey teto, text knoxy on instagram, message teto worked!, but don't press enter",
+            "in teto browser, hey teto, text knoxy on instagram, message teto worked!, but don't press enter",
+            "text knoxy on instagram, message teto worked!,but don't press enter",
+            "text knoxy on instagram, message teto worked! but don't press enter",
+            "hey teto, text knoxy on instagram, message teto worked!",  # the very end: normalize would eat the "!"
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(intents.message_text(text), "teto worked!")
+
+    def test_the_text_ends_where_the_instruction_to_teto_starts(self):
+        cases = {
+            "text sam on instagram, message see you at 5. and do not send it": "see you at 5",
+            "text sam on instagram, message hi, don't press enter": "hi",
+            "text sam on instagram, message hi, please": "hi",
+            "text sam on instagram, message hi but never send it": "hi",
+            "text sam on instagram, message I don't know, but ok": "I don't know, but ok",  # no instruction there
+            "text sam on instagram, message are you free?": "are you free?",  # a "?" belongs to the message
+            "text sam on instagram, message see you at 5.": "see you at 5",  # one full stop ends the sentence
+            "text sam on instagram, message wait for me": "wait for me",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(intents.message_text(text), expected)
+
+    def test_other_ways_to_say_it(self):
+        cases = {
+            "text knoxy on instagram and message hi there": "hi there",
+            "text knoxy on instagram with the message hi there and don't press enter": "hi there",
+            "text knoxy on instagram, message: hello there, how are you": "hello there, how are you",
+            "text knoxy on instagram saying are you free tonight?": "are you free tonight?",
+            "send a text to knoxy on instagram, message hi": "hi",
+            'text knoxy on instagram, message "hello there, friend", but don\'t send it': "hello there, friend",
+            "text knoxy on instagram, message “see you at 5”": "see you at 5",
+            'message "hi" to knoxy on instagram': "hi",
+            # speech-to-text: full stops instead of commas, or no punctuation at all
+            "Text Knoxy on Instagram. Message: Teto worked. But don't press enter.": "Teto worked",
+            "text knoxy on instagram message teto worked but don't press enter": "teto worked",
+            "text knoxy on instagram.com message hi there": "hi there",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(intents.message_text(text), expected)
+
+    def test_a_guess_would_put_wrong_words_in_a_chat_so_there_is_no_guess(self):
+        for text in (
+            "message knoxy on instagram, hi",  # "message" is the verb here: where does the name end?
+            "message hi to knoxy, but don't press enter",
+            "open instagram, message knoxy hi",
+            "open instagram. message knoxy hi",
+            "open instagram on opera message knoxy hi",
+            "in opera, open instagram and message knoxy hi",
+            "search youtube for lo-fi",
+            "text knoxy on instagram",
+            "text knoxy on instagram, messages are closed",
+            "text knoxy on instagram, message ",
+            "text a on instagram, message hi, then message bye",  # two messages
+            'text a on instagram, message "hi" and "bye"',
+            'search youtube for "lo-fi"',  # a quote, but nothing is being sent
+            "text knoxy on instagram, message " + "x" * (intents.MAX_MESSAGE + 1),
+            "",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(intents.message_text(text))
 
 
 class UrlTests(unittest.TestCase):
@@ -141,6 +252,59 @@ class RouterAgreementTests(unittest.TestCase):
         for text in texts:
             with self.subTest(text=text):
                 self.assertEqual(route(text).mode, "chat")
+
+
+class SplitStepsTests(unittest.TestCase):
+    def test_simple_chains(self):
+        cases = {
+            "go to youtube, click the search box, type lo-fi, press enter": [
+                "go to youtube", "click the search box", "type lo-fi", "press enter"],
+            "click the search box and type lo-fi and press enter": [
+                "click the search box", "type lo-fi", "press enter"],
+            "open settings then click wifi": ["open settings", "click wifi"],
+            "scroll down 3; scroll up": ["scroll down 3", "scroll up"],
+            "please open file explorer and then click downloads": [
+                "open file explorer", "click downloads"],
+        }  # fmt: skip
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(intents.split_steps(text), expected)
+
+    def test_window_prefix_goes_on_click_and_open_steps_only(self):
+        self.assertEqual(
+            intents.split_steps("in opera, click the search box, then type lo-fi and press enter"),
+            ["in opera, click the search box", "type lo-fi", "press enter"],
+        )
+
+    def test_my_pc_prefix_is_just_politeness(self):
+        self.assertEqual(
+            intents.split_steps("on my pc, open settings and click wifi"),
+            ["open settings", "click wifi"],
+        )
+
+    def test_quoted_text_is_never_split(self):
+        self.assertEqual(
+            intents.split_steps('click search and type "rock, pop and jazz" then press enter'),
+            ["click search", 'type "rock, pop and jazz"', "press enter"],
+        )
+
+    def test_not_a_chain_returns_none(self):
+        for text in (
+            "click save",                       # one step
+            "click Save and Close",             # 'Close' is not a request: one click
+            "type hello, world",                # the comma belongs to the text
+            "type rock and roll",
+            "click the Terms and Conditions link",
+            "open youtube, soundcloud",
+            "go to youtube and search for lo-fi",  # 'search for' is not understood
+            "hello there",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(intents.split_steps(text))
+
+    def test_every_step_parses(self):
+        for step in intents.split_steps("in opera, click a, click b and press tab"):
+            self.assertNotEqual(intents.parse(step).kind, "unknown")
 
 
 if __name__ == "__main__":

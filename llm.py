@@ -8,12 +8,14 @@ Self-test (talks to your real server):
     python llm.py            # tests teto and miku
     python llm.py neru       # tests neru only (may cold-load 38 GB)
 """
+import http.client
 import json
 import logging
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import config
@@ -24,6 +26,19 @@ _warned = set()  # aliases we already warned about, so chats stay readable
 
 class LLMError(RuntimeError):
     """Raised for any failure talking to the model server."""
+
+
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+# LM Studio runs on this PC: never send its traffic through a proxy (a VPN or system proxy in the
+# environment or the Windows settings would otherwise get it, adding delay or breaking it).
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _open(req, timeout):
+    host = urllib.parse.urlsplit(req.full_url).hostname or ""
+    if host in _LOCAL_HOSTS:
+        return _NO_PROXY.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -48,7 +63,7 @@ def _request(path, payload=None, timeout=30, *, root=None):
         method="GET" if payload is None else "POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open(req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:  # must come before URLError
         with exc:  # closes the connection once the body is read
@@ -62,12 +77,35 @@ def _request(path, payload=None, timeout=30, *, root=None):
         raise LLMError(f"Timed out after {timeout}s calling {url}") from exc
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise LLMError(f"Server returned invalid JSON from {url}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # urllib wraps only CONNECT errors in URLError. A server that drops the connection while
+        # answering (LM Studio crashing or unloading the model mid-reply) raises these instead.
+        raise LLMError(f"The connection to {url} broke during the answer ({type(exc).__name__}: {exc})") from exc
 
 
 def list_models(timeout=5):
     """Return the model ids the server currently offers."""
     data = _request("/models", timeout=timeout)
     return [m["id"] for m in data.get("data", []) if "id" in m]
+
+
+MODEL_LIST_SECONDS = 30.0  # how long the list of downloaded models is reused (it rarely changes)
+_listing = {}  # BASE_URL -> (time it was fetched, model ids)
+
+
+def cached_models(max_age=MODEL_LIST_SECONDS, clock=time.monotonic):
+    """list_models(), reused for max_age seconds: every model call needs it (often twice, see
+    models.ModelManager), and asking LM Studio each time only repeats the same answer."""
+    key = config.BASE_URL
+    fetched = _listing.get(key)
+    if fetched is None or clock() - fetched[0] > max_age:
+        fetched = (clock(), list_models())
+        _listing[key] = fetched
+    return list(fetched[1])
+
+
+def forget_models():
+    _listing.clear()
 
 
 def loaded_models(timeout=5):
@@ -124,6 +162,18 @@ def resolve_model(name, available=None):
     raise LLMError(f"No model matching '{name}'. Server offers: {available}")
 
 
+def _usage_of(data):
+    """{"prompt_tokens": n, "completion_tokens": m} from a response, leaving out what it did not say."""
+    raw = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: raw[key]
+        for key in ("prompt_tokens", "completion_tokens")
+        if isinstance(raw.get(key), int) and not isinstance(raw.get(key), bool)
+    }
+
+
 def _clean(text):
     """Remove reasoning blocks, including unclosed or closing-only ones."""
     text = _THINK_BLOCK.sub("", text)
@@ -141,6 +191,7 @@ def chat(
     max_tokens=512,
     json_schema=None,
     timeout=None,
+    usage=None,
 ):
     """Send a chat request and return the answer text.
 
@@ -148,9 +199,15 @@ def chat(
     model:       persona alias or exact model id
     images:      list of base64 JPEG strings, attached to the last user message
     json_schema: dict; forces structured JSON output (use temperature ~0.2)
+    usage:       an empty dict to fill with what the server reports: prompt_tokens and
+                 completion_tokens (when it says), and seconds = how long the request itself took
     Raises LLMError on any failure; never returns error text as an answer.
     """
-    model_id = resolve_model(model)
+    try:
+        model_id = resolve_model(model, cached_models())
+    except LLMError:  # maybe a model downloaded in the last few seconds: ask once more, fresh
+        forget_models()
+        model_id = resolve_model(model, cached_models())
     if timeout is None:
         timeout = config.TIMEOUT_BY_ALIAS.get(model, config.TIMEOUT_DEFAULT)
 
@@ -179,7 +236,10 @@ def chat(
             "json_schema": {"name": "reply", "strict": True, "schema": json_schema},
         }
 
+    asked = time.perf_counter()
     data = _request("/chat/completions", payload, timeout)
+    if usage is not None:
+        usage.update(_usage_of(data), seconds=time.perf_counter() - asked)
     try:
         choice = data["choices"][0]
         raw = choice["message"].get("content") or ""
@@ -188,6 +248,11 @@ def chat(
         raise LLMError(f"Unexpected response shape: {str(data)[:300]}") from exc
 
     text = _clean(raw)
+    if usage is not None:  # hidden thinking costs time (2026-10-14: ~21 s of a ~23 s step), so say how much
+        thought = choice["message"].get("reasoning_content") or choice["message"].get("reasoning") or ""
+        inline = len(raw) - len(text) if "<think>" in raw or "</think>" in raw else 0
+        if isinstance(thought, str) and len(thought) + inline > 0:
+            usage["thought_chars"] = len(thought) + inline
     if finish == "length":
         _log.warning(
             "reply from %s hit max_tokens=%s and may be cut off", model_id, max_tokens

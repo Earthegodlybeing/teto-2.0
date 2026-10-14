@@ -94,6 +94,37 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(window.persona_buttons["miku"].isChecked())
         self.assertIn("miku", window.status.text())
 
+    def test_copy_log_puts_the_whole_transcript_on_the_clipboard(self):
+        window, _ = self.make()
+        window.on_event("lines", ["Teto > hello", "[done] it worked"])
+        window.copy_log()
+        copied = QApplication.clipboard().text()
+        self.assertIn("Teto > hello", copied)
+        self.assertIn("[done] it worked", copied)
+        self.assertIn("copied the log", self.text(window))
+
+    def test_busy_label_shows_the_time_and_the_last_finished_step(self):
+        window, _ = self.make()
+        with mock.patch.object(gui.time, "monotonic", return_value=100.0):
+            window.on_event("state", {"busy": True, "persona": "teto", "status": None})
+        window.on_event("notice", "(step 2) click Search -> ok: clicked 'Search'")
+        with mock.patch.object(gui.time, "monotonic", return_value=134.0):
+            window.tick()
+        self.assertEqual(window.busy.text(), "working... step 2 done - 34 s")
+        window.on_event("state", {"busy": False, "persona": "teto", "status": None})
+        self.assertEqual(window.busy.text(), "")
+        window.tick()  # idle: nothing to update
+        self.assertEqual(window.busy.text(), "")
+
+    def test_a_new_request_starts_the_step_count_again(self):
+        window, _ = self.make()
+        window.on_event("state", {"busy": True, "persona": "teto", "status": None})
+        window.on_event("notice", "(step 5) press enter -> ok: pressed enter")
+        window.on_event("state", {"busy": False, "persona": "teto", "status": None})
+        window.on_event("state", {"busy": True, "persona": "teto", "status": None})
+        window.tick()
+        self.assertEqual(window.busy.text(), "working...")
+
     def test_persona_button_sends_the_slash_command(self):
         window, engine = self.make()
         window.switch_persona("neru")
@@ -106,6 +137,16 @@ class WindowTests(unittest.TestCase):
             with mock.patch.object(QMessageBox, "exec", return_value=pressed):
                 window.on_event("confirm", "click 'Save'")
             self.assertEqual(engine.bridge.answers, [expected])
+
+    def test_the_question_is_plain_text_so_a_web_page_cannot_style_it(self):
+        window, engine = self.make()
+        with (
+            mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.No),
+            mock.patch.object(QMessageBox, "setTextFormat", create=True) as text_format,
+        ):
+            window.on_event("confirm", "click '<b style=\"color:green\">Safe</b>'")
+        text_format.assert_called_once_with(gui.Qt.TextFormat.PlainText)
+        self.assertEqual(engine.bridge.answers, [False])
 
     def test_mode_label_and_stop(self):
         window, engine = self.make(live=True)

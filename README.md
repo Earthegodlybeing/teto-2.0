@@ -1,12 +1,16 @@
 # teto-2.0
 
 A local multi-agent AI desktop assistant (Windows, Python, LM Studio).
-Personas: Teto (chat and desktop control), Miku (fast coder), Neru (heavy debugger).
+Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (heavy debugger).
 
     python -m unittest      # tests
     ruff check .            # lint
-    python main.py          # console chat, control requests are dry runs
-    python main.py --live   # control requests really click (typing asks first)
+    python gui.py           # the window (dry run); python gui.py --live really acts
+    python main.py          # console version; --live really acts
+    python wiki_eval.py --baseline   # success-rate test (see the file for --live)
 
-Commands: /teto /miku /neru, /do <request>, /models, /reset, exit.
+Chat: just talk. Control: "open notepad", "in opera, search youtube for lo-fi", or /agent <goal>.
+Browser tasks run in the separate "Teto browser" (tools/make_teto_browser_shortcut.ps1).
+Commands: /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no
+model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. Stop: Ctrl+Alt+Q.
 See CLAUDE.md for the architecture and rules.

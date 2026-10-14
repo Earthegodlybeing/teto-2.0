@@ -3,10 +3,13 @@
 Run with:  python -m unittest -v
 """
 import unittest
+from unittest import mock
 
 import control
 import llm
-from main import Session
+import memory
+import toolbox
+from main import MEMORY_NOTE, Session
 
 
 class FakeAgent:
@@ -14,14 +17,16 @@ class FakeAgent:
         self.name = name
         self.said = []
         self.contexts = []
+        self.memories = []
         self.resets = 0
         self.fail = False
 
-    def say(self, text, context=None):
+    def say(self, text, context=None, memory=None):
         if self.fail:
             raise llm.LLMError("server down")
         self.said.append(text)
         self.contexts.append(context)
+        self.memories.append(memory)
         return f"{self.name} heard {text}"
 
     def reset(self):
@@ -33,8 +38,8 @@ class FakeController:
         self.ok = ok
         self.requests = []
 
-    def handle(self, text):
-        self.requests.append(text)
+    def handle(self, text, *, agent=False):
+        self.requests.append(("agent: " if agent else "") + text)
         return control.Report(self.ok, f"did {text}")
 
 
@@ -47,6 +52,53 @@ def make_session(ok=True, dry_run=False):
 
     controller = FakeController(ok)
     return Session(controller, make_agent, dry_run=dry_run), created, controller
+
+
+class PlainEnglishTaskTests(unittest.TestCase):
+    TEXT = "hey teto, text knoxy on instagram, message hi"
+
+    def test_the_note_is_shown_at_once_when_there_is_a_notify(self):
+        shown = []
+        controller = FakeController()
+        session = Session(controller, lambda name: self.fail("no chat"), notify=shown.append)
+        lines = session.handle(self.TEXT)
+        self.assertEqual(len(shown), 1)
+        self.assertTrue(shown[0].startswith("(taking that as a browser task: /agent in teto browser, "))
+        self.assertEqual(len(lines), 1)  # only the result, the note is not repeated
+        self.assertTrue(controller.requests[0].startswith("agent: in teto browser, "))
+
+    def test_without_a_notify_the_note_comes_first_in_the_reply(self):
+        session = Session(FakeController(), lambda name: self.fail("no chat"))
+        lines = session.handle(self.TEXT)
+        self.assertTrue(lines[0].startswith("(taking that as a browser task"))
+        self.assertTrue(lines[1].startswith("[done]"))
+
+    def test_a_normal_agent_command_has_no_note(self):
+        shown = []
+        session = Session(FakeController(), lambda name: self.fail("no chat"), notify=shown.append)
+        session.handle("/agent in opera, play lo-fi")
+        self.assertEqual(shown, [])
+
+
+class AgentCommandTests(unittest.TestCase):
+    def test_agent_goes_to_the_controller_with_the_agent_flag(self):
+        session, created, controller = make_session()
+        lines = session.handle("/agent in opera, play lo-fi")
+        self.assertEqual(controller.requests, ["agent: in opera, play lo-fi"])
+        self.assertEqual(lines, ["[done] did in opera, play lo-fi"])
+        self.assertEqual(created, {})  # no chat model involved
+        self.assertEqual(session.current, "teto")
+
+    def test_agent_without_a_goal_shows_usage(self):
+        session, _, controller = make_session()
+        self.assertIn("usage: /agent", session.handle("/agent")[0])
+        self.assertEqual(controller.requests, [])
+
+    def test_agent_does_not_switch_persona(self):
+        session, _, _ = make_session()
+        session.handle("/miku")
+        session.handle("/agent play something")
+        self.assertEqual(session.current, "miku")
 
 
 class FakeManager:
@@ -145,6 +197,14 @@ class AwarenessTests(unittest.TestCase):
         self.assertIn("not recorded", context)
         self.assertIn("a typing request", context)
 
+    def test_typing_inside_a_chain_is_never_passed_on_either(self):
+        session, created, _ = make_session()
+        session.handle("click search, type hunter2 and press enter")
+        session.handle("did it work?")
+        context = created["teto"].contexts[0]
+        self.assertNotIn("hunter2", context)
+        self.assertIn("a typing request", context)
+
     def test_miku_does_not_get_the_log_but_teto_does_later(self):
         session, created, _ = make_session()
         session.handle("/miku")
@@ -192,6 +252,97 @@ class ControlTests(unittest.TestCase):
         session, _, _ = make_session(ok=False)
         self.assertEqual(session.handle("click start"), ["[not done] did click start"])
 
+
+
+class MemoryAndToolTests(unittest.TestCase):
+    """Long-term memory and the no-model tools, as the chat window uses them."""
+
+    def setUp(self):
+        self.store = memory.MemoryStore(":memory:")
+        self.addCleanup(self.store.close)
+        self.created = {}
+
+        def make_agent(name):
+            self.created[name] = FakeAgent(name)
+            return self.created[name]
+
+        registry = toolbox.build_registry(self.store, roots=[], allowed=("none", "read", "memory"), disabled=())
+        self.controller = FakeController()
+        self.session = Session(self.controller, make_agent, memory=self.store, tools=registry)
+
+    def test_remembering_and_the_time_need_no_model(self):
+        self.assertEqual(self.session.handle("/remember preference: I like techno"), ["[done] remember: remembered as #1"])
+        self.assertEqual(self.session.handle("remember that I like techno"), ["[done] remember: I already had that, as #1"])
+        self.assertEqual(self.session.handle("what is 2^10?"), ["[done] calculator: 1024"])
+        self.assertTrue(self.session.handle("what time is it?")[0].startswith("[done] time: "))
+        self.assertEqual(self.created, {})  # no persona was asked anything
+        self.assertEqual(self.controller.requests, [])
+
+    def test_a_typed_command_shows_its_failure_but_a_sentence_that_fails_is_chat(self):
+        self.assertTrue(self.session.handle("/calc hello")[0].startswith("[not done] calculator: "))
+        self.assertTrue(self.session.handle("/forget 9")[0].startswith("[not done] forget: there is no memory #9"))
+        self.assertIn("password", self.session.handle("/remember my password is x")[0])
+        self.assertEqual(self.store.count(), 0)
+        self.assertEqual(self.session.handle("what is love?"), ["Teto > teto heard what is love?"])
+
+    def test_matching_memories_go_to_the_model_and_you_see_which(self):
+        self.store.add("I like techno", "preference")
+        self.store.add("Teto runs on an RTX 4060")
+        lines = self.session.handle("which techno track should I play?")
+        self.assertEqual(lines, ["(using memory #1)", "Teto > teto heard which techno track should I play?"])
+        teto = self.created["teto"]
+        self.assertTrue(teto.memories[0].startswith(MEMORY_NOTE))
+        self.assertIn("- #1 I like techno (preference, saved", teto.memories[0])
+        self.assertNotIn("RTX", teto.memories[0])
+        self.assertEqual(teto.said, ["which techno track should I play?"])  # the message itself is untouched
+
+    def test_no_match_means_no_memory_and_no_note(self):
+        self.store.add("I like techno")
+        self.assertEqual(self.session.handle("tell me a joke"), ["Teto > teto heard tell me a joke"])
+        self.assertEqual(self.created["teto"].memories, [None])
+
+    def test_lists_corrections_and_forgetting(self):
+        self.store.add("Teto runs on an RTX 3060")
+        self.assertEqual(self.session.handle("/fix 1 Teto runs on an RTX 4060")[0][:30], "[done] fix: corrected: #1 Teto")
+        self.assertIn("RTX 4060", self.session.handle("/memories")[0])
+        self.assertIn("RTX 4060", self.session.handle("/recall rtx")[0])
+        self.assertEqual(self.session.handle("/forget #1"), ["[done] forget: forgot #1: Teto runs on an RTX 4060"])
+        self.assertEqual(self.session.handle("/memories"), ["[done] memories: my memory is empty"])
+        listing = self.session.handle("/tools")
+        self.assertEqual(listing[0], "Tools that run without a model:")
+        self.assertTrue(any(line.startswith("calculator(expression)") for line in listing))
+
+    def test_control_and_persona_commands_still_work(self):
+        self.assertEqual(self.session.handle("open notepad"), ["[done] did open notepad"])
+        self.assertIn("(now talking to Miku", self.session.handle("/miku")[0])
+
+    def test_a_broken_memory_file_does_not_stop_the_chat(self):
+        with mock.patch.object(self.store, "search", side_effect=memory.sqlite3.OperationalError("disk I/O error")):
+            self.assertEqual(self.session.handle("techno?"), ["Teto > teto heard techno?"])
+
+    def test_without_tools_and_memory_everything_is_as_before(self):
+        session, _, _ = make_session()
+        self.assertEqual(session.handle("/calc 1+1"), ["Teto > teto heard /calc 1+1"])
+        self.assertEqual(session.handle("/reset"), ["(history cleared)"])
+
+
+
+class ConsoleLineTests(unittest.TestCase):
+    def test_a_stop_ends_one_request_not_every_later_one(self):
+        import hands
+        import main
+
+        manager = hands.Hands(backend=object(), abort_hotkey=None, dry_run=True)
+        seen = []
+
+        class Recorder:
+            def handle(self, line):
+                seen.append((line, manager.aborted))
+                return ["ok"]
+
+        manager.abort()  # Ctrl+Alt+Q during an earlier request
+        self.assertEqual(main.run_line(Recorder(), manager, "open notepad"), ["ok"])
+        self.assertEqual(seen, [("open notepad", False)])  # the new request is not blocked
 
 if __name__ == "__main__":
     unittest.main()

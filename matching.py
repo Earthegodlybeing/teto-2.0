@@ -22,6 +22,7 @@ STOP_WORDS = ("the", "a", "an", "my", "button", "icon", "tab", "app", "applicati
 class Match:
     element: object
     score: float
+    fuzzy: bool = False  # only a spelling-like match ("play" ~ "Pay now"): a guess, not the name asked for
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,17 @@ def normalize_name(text):
     text = re.sub(r"\bpinned\b", " ", text)
     text = re.sub(r"[^\w\s]", " ", text)
     return " ".join(text.split())
+
+
+_LIST_ENTRY = re.compile(r"[·•]\s*\d+\s*(?:s|m|min|h|d|w|y)\s*$", re.IGNORECASE)
+
+
+def is_list_entry(name):
+    """A chat / notification row that ends in its age ("knoxy :3 You: send me the link · 2h").
+
+    Its words are somebody's message, not what clicking it does: clicking only opens the entry.
+    """
+    return bool(name) and _LIST_ENTRY.search(name) is not None
 
 
 def normalize_query(text):
@@ -68,6 +80,14 @@ def score(query, name):
     return 0.9 * closest  # typo tolerance
 
 
+def spelled_alike_only(query, name):
+    """True when the name does not contain the query's words or text: only the typo tolerance
+    of score() matched it ("send" ~ "Spend 100 coins", "play" ~ "Pay now")."""
+    if not query or not name or query == name:
+        return False
+    return not (set(query.split()) <= set(name.split()) or query in name)
+
+
 def rank(query, elements, kinds=None, limit=5):
     full = normalize_name(query)  # "new tab" as typed, for exact matches
     query = normalize_query(query)  # "new": the filler word "tab" is dropped
@@ -78,7 +98,8 @@ def rank(query, elements, kinds=None, limit=5):
         name = normalize_name(element.name)
         value = max(score(query, name), score(full, name))
         if value >= SHOW:
-            matches.append(Match(element, value))
+            fuzzy = spelled_alike_only(query, name) and spelled_alike_only(full, name)
+            matches.append(Match(element, value, fuzzy))
     matches.sort(key=lambda m: (-m.score, len(m.element.name), m.element.id))
     return matches[:limit]
 

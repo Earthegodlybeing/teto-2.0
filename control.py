@@ -18,19 +18,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import actions
+import chain
 import config
 import hands
 import intents
 import llm
 import matching
 import picker
+import policy
 import screen
 
 OPEN_KINDS = ("Button", "SplitButton", "ListItem", "MenuItem", "Hyperlink")
 HELP = (
     "I can open or click something by name, go to a site, type text, press a key, "
     "or scroll up/down. Try: open file explorer. To work inside another window: "
-    "in opera, click the search box."
+    "in opera, click the search box. Chains work too: click the search box, type lo-fi, "
+    "press enter."
 )
 # What people call a window -> a regex for its title. "browser" means any known browser.
 WINDOW_ALIASES = {
@@ -61,6 +64,20 @@ class Report:
     message: str
     choices: tuple = ()  # candidate names when the request matched several things
     changed: bool | None = None  # did the screen visibly change? None = not checked
+    retry: bool = False  # nothing was done and the target may simply not be on screen yet
+    refused: bool = False  # the safety rules (or you, in a popup) said no: the same step must not be retried
+    answer: str = ""  # the autopilot's answer to a question goal ("1889"), read from the page
+
+
+@dataclass(frozen=True)
+class View:
+    """What the last observe() looked at."""
+
+    title: str
+    truncated: bool = False  # the UI walk ran out of time or nodes before reaching everything
+    nodes: int = 0  # how many UI nodes the walk read
+    errors: int = 0  # reads that failed and were skipped
+    first_error: str = ""
 
 
 class Trace:
@@ -85,16 +102,66 @@ def is_browser(title, hints=None):
 
 
 def _is_risky(name):
+    if matching.is_list_entry(name):  # a chat row: "delete" in a message preview deletes nothing
+        return False
     return RISKY_NAME.search(matching.normalize_name(name)) is not None
+
+
+def action_refusal(name, word):
+    """The report for a click on something that sounds like an action the request never mentioned."""
+    return Report(
+        False,
+        f"'{name}' sounds like an action ('{word}') and your request doesn't mention it, "
+        "so I won't click it on a guess. Say it in your request if you mean it.",
+        refused=True,
+    )
+
+
+# normalize_name turns "don't" into "don t", so a lone "t" is what is left of n't
+_NEGATIONS = frozenset({"not", "never", "without", "no", "nor", "avoid", "stop", "neither", "cannot", "dont", "t"})
+
+
+def asked_for(word, text):
+    """Does the person's own text ask for this action? "send it" does; "but don't send it",
+    "without sending" and "stop sending" do not (a negation within the 3 words before it).
+    When unsure the answer is no: the step is refused, and they can say it again plainly."""
+    normalized = matching.normalize_name(text)
+    stem = word.removesuffix("e")  # delete -> delet: also deleting, deleted
+    for found in re.finditer(rf"\b{re.escape(stem)}\w*", normalized):
+        if not _NEGATIONS.intersection(normalized[: found.start()].split()[-3:]):
+            return True
+    return False
 
 
 def ai_blocked_word(name, target):
     """The action word that makes an AI-picked element too risky to click, else None."""
-    asked = matching.normalize_name(target)
+    if matching.is_list_entry(name):  # "knoxy: send me the link · 2h" opens a chat, it sends nothing
+        return None
     for word in AI_ACTION_WORDS.findall(matching.normalize_name(name)):
-        if word not in asked:
+        if not asked_for(word, target):
             return word
     return None
+
+
+_NEXT_STEP = re.compile(
+    r"(?:,|;|\bthen\b|\band\b)\s*(?:click|type|press|open|go to|scroll|pick|select|choose"
+    r"|text|message|send|search|find|play|watch|write|look up|check|download)\b",
+    re.IGNORECASE,
+)
+
+
+def looks_compound(intent):
+    """A click/open whose "target" swallowed a second instruction ("..., type lo-fi then pick")."""
+    return intent.kind in ("click", "open", "goto") and _NEXT_STEP.search(intent.target) is not None
+
+
+def _is_type(step):
+    return intents.parse(step).kind == "type"
+
+
+def public_step(step):
+    """A step as it may be shown in summaries and logs: typed text is never repeated."""
+    return "type (text hidden)" if _is_type(step) else step
 
 
 def _trace_fields(intent):
@@ -112,6 +179,13 @@ def _trace_fields(intent):
     return fields
 
 
+def ask_picker(pick, target, elements, agent_run):
+    """Call the picker. Inside an autopilot run it uses the agent's model, so the run never swaps models."""
+    if agent_run and config.AGENT_MODEL != config.PICKER_MODEL:
+        return pick(target, elements, model=config.AGENT_MODEL)
+    return pick(target, elements)
+
+
 class Controller:
     def __init__(
         self,
@@ -127,6 +201,9 @@ class Controller:
         min_change=0.002,
         pick=None,
         window_at=screen.window_at,
+        planner=None,
+        notify=None,
+        clock=time.monotonic,
     ):
         self.hands = manager
         self._snapshot = snapshot
@@ -139,9 +216,91 @@ class Controller:
         self.min_change = min_change
         self._window_at = window_at
         self._pick = pick  # callable(target, elements) -> Element or None, or None
+        self._planner = planner  # callable(request) -> list of step strings, or None
+        self._notify = notify or (lambda text: None)
+        self._clock = clock
+        self.autopilot = None  # autopilot.Autopilot, set by the program that builds us
+        self._agent_goal = None  # the goal while a model-chosen step is running
+        self._field = None  # name of the thing we clicked last (where typing would go)
+        self._searched = False  # did we just type into a search box by ourselves?
+        self.last_view = View("")
 
-    def handle(self, text):
-        intent = intents.parse(text)
+    def handle(self, text, *, agent=False):
+        """Do a request. agent=True (/agent) hands the whole goal to the autopilot."""
+        if agent:
+            if self.autopilot is None:
+                return Report(False, "The autopilot is not available here.")
+            return self.autopilot.run(text)
+        steps = intents.split_steps(text)
+        first = intents.parse(text)
+        unclear = first.kind == "unknown" or looks_compound(first)
+        if steps is None and self.autopilot is not None and unclear:
+            return self.autopilot.run(text)
+        if steps is None and self._planner is not None and unclear:
+            planned = self._plan(text)
+            if isinstance(planned, Report):
+                return planned
+            steps = planned
+        if steps:
+            return self._run_chain(steps)
+        return self._handle_one(text)
+
+    def observe(self, window=""):
+        """(title of the window in front, its elements) for the autopilot. Raises ScreenError.
+
+        Web pages are big, so this reads with a larger budget than a one-off click does.
+        self.last_view says whether even that budget ran out.
+        """
+        stats = {}
+        budget = {
+            "timeout": config.AGENT_UIA_TIMEOUT,
+            "max_nodes": config.AGENT_UIA_MAX_NODES,
+            "stats": stats,
+        }
+        if window:
+            scope = self._resolve_window(window)
+            if isinstance(scope, Report):
+                raise screen.ScreenError(scope.message)
+            title, snap = scope[1], self._snapshot(hwnds=[scope[0]], **budget)
+        else:
+            title, snap = self._foreground_title(), self._snapshot(**budget)
+        self.last_view = View(
+            title,
+            bool(getattr(snap, "truncated", False)),
+            stats.get("nodes", 0),
+            stats.get("errors", 0),
+            stats.get("first_error", ""),
+        )
+        return title, snap.elements
+
+    def begin_agent(self):
+        """A fresh autopilot run: forget which field was clicked in an earlier request."""
+        self._field = None
+        self._searched = False
+
+    def act(self, step, goal):
+        """Run one model-chosen step. Same rules as a typed request, plus: nothing that sounds
+        like an action (send, buy, delete...) is clicked unless the goal itself says so."""
+        if intents.parse(step).kind == "type" and self._field is None:
+            return Report(False, "Nothing is focused yet: click a text field first, then type.")
+        self._agent_goal = goal
+        try:
+            return self._handle_one(step)
+        finally:
+            self._agent_goal = None
+
+    def _plan(self, text):
+        """Steps from the planner model, [] if it says no, or a failure Report."""
+        try:
+            steps = self._planner(text)
+        except (chain.PlanError, llm.LLMError) as exc:
+            return Report(False, f"I couldn't turn that into steps: {exc}")
+        if steps:
+            self._notify(f"(plan: {' -> '.join(steps)})")
+        return steps
+
+    def _handle_one(self, text):
+        intent = intents.parse_step(text) if self._agent_goal is not None else intents.parse(text)
         try:
             report = self._dispatch(intent)
         except (actions.ActionError, hands.HandsError, screen.ScreenError) as exc:
@@ -149,6 +308,56 @@ class Controller:
         # Typed text can be a password, so the trace keeps only its length and the outcome.
         message = "(typed text not logged)" if intent.kind == "type" else report.message
         self.trace.log(**_trace_fields(intent), ok=report.ok, message=message)
+        return report
+
+    def _run_chain(self, steps):
+        """Run the steps in order. Stops at the first failure, on STOP, or when done."""
+        total = len(steps)
+        if total > config.CHAIN_MAX_STEPS:
+            return Report(False, f"That is {total} steps; I do at most {config.CHAIN_MAX_STEPS} in one go.")
+        started = self._clock()
+        shown = [public_step(step) for step in steps]
+        for number, step in enumerate(steps, 1):
+            stop = self._should_stop(started)
+            if stop:
+                return self._chain_report(False, number - 1, total, shown, stop)
+            report = self._run_step(step)
+            self._notify(f"({number}/{total}) {'ok' if report.ok else 'FAILED'}: {report.message}")
+            if not report.ok:
+                reason = "typing was not done" if _is_type(step) else report.message
+                return self._chain_report(False, number - 1, total, shown, reason)
+            if intents.parse(step).kind == "goto" and not self.hands.dry_run:
+                self._sleep(config.PAGE_LOAD_WAIT)  # let the page load before the next step
+        return self._chain_report(True, total, total, shown, "")
+
+    def _should_stop(self, started):
+        if self.hands.aborted:
+            return "stopped"
+        if self._clock() - started > config.CHAIN_MAX_SECONDS:
+            return f"it took longer than {config.CHAIN_MAX_SECONDS} s"
+        return None
+
+    def _chain_report(self, ok, done, total, shown, reason):
+        if ok:
+            message = f"Chain done ({total}/{total}): " + "; ".join(shown)
+        else:
+            so_far = "; ".join(shown[:done]) or "nothing"
+            message = (
+                f"Stopped after {done}/{total} steps at '{shown[done] if done < total else '-'}': "
+                f"{reason}. Done so far: {so_far}."
+            )
+        self.trace.log(intent="chain", steps=total, done=done, ok=ok)
+        return Report(ok, message)
+
+    def _run_step(self, step):
+        """One step, retried a couple of times if its target may not be on screen yet."""
+        report = self._handle_one(step)
+        tries = 0
+        while not report.ok and report.retry and tries < config.CHAIN_RETRIES and not self.hands.aborted:
+            tries += 1
+            self._notify("(not on screen yet, waiting a moment...)")
+            self._sleep(config.CHAIN_RETRY_WAIT)
+            report = self._handle_one(step)
         return report
 
     def _dispatch(self, intent):
@@ -171,8 +380,37 @@ class Controller:
 
     def _simple(self, data):
         action = actions.parse_action(data, self.hands.screen_size())
-        result = self.hands.execute(action)
+        if action.kind in ("type", "press") and not self.hands.dry_run:
+            title = self._foreground_title()
+            if any(own.lower() in title.lower() for own in config.OWN_WINDOW_TITLES):
+                return Report(
+                    False,
+                    "My own window is in front, so keys would go into me. "
+                    "Click the field you mean in the other window first.",
+                )
+        decision = self._decide(action)
+        if not decision.auto and not self.hands.dry_run and actions.needs_confirmation(action):
+            description = actions.describe(action)
+            question = f"{description} ({'; '.join(decision.reasons)})" if decision.reasons else description
+            if not self.hands.confirm(question):  # the popup says WHY it is asking
+                return Report(False, f"denied: {description}", refused=True)
+        result = self.hands.execute(action, confirmed=True)
+        self._searched = (
+            action.kind == "type" and decision.auto and result.ok and policy.is_search_field(self._field)
+        )  # Enter after typing a message is never automatic
+        if action.kind == "press":
+            self._field = None  # whatever we clicked before has moved on
         return Report(result.ok, result.message)
+
+    def _decide(self, action):
+        """Policy for typing and key presses (the only actions that normally ask)."""
+        if action.kind == "type":
+            return policy.type_risk(action.text, self._field, self._foreground_title())
+        if action.kind == "press":
+            return policy.press_risk(
+                "+".join(action.keys), after_search_type=self._searched, window_title=self._foreground_title()
+            )
+        return policy.Decision(policy.AUTO)
 
     def _resolve_window(self, name):
         """(handle, title) of the window the user named, or a failure Report."""
@@ -183,7 +421,12 @@ class Controller:
             pattern = re.escape(WINDOW_ALIASES.get(key, name.strip()))
         found = self._find_windows(pattern)
         if not found:
-            return Report(False, f"I couldn't find a window called '{name}'.")
+            return Report(False, f"I couldn't find a window called '{name}'.", retry=True)
+        if len(found) > 1:  # several matches (popups, other windows): prefer the one in front
+            front = self._foreground_title()
+            for match in found:
+                if match[1] == front:
+                    return match
         return found[0]
 
     def _find_and_click(self, intent):
@@ -201,7 +444,7 @@ class Controller:
             names = tuple(m.element.name for m in found.matches)
             listed = "; ".join(names[:5])
             return Report(False, f"That matches several things: {listed}. Which one?", names)
-        ai_pick = False
+        ai_pick, fuzzy = False, False
         if found.status == "none":
             url = intents.to_url(intent.target, self.sites) if intent.kind == "open" else None
             if url:
@@ -214,27 +457,29 @@ class Controller:
             if element is None:
                 close = ", ".join(m.element.name for m in found.matches)
                 hint = f" Closest: {close}." if close else ""
-                return Report(False, f"I couldn't find '{intent.target}' on screen.{hint}")
+                message = f"I couldn't find '{intent.target}' on screen.{hint}"
+                return Report(False, message, retry=True)
             ai_pick = True
         else:
             element = found.best.element
-        return self._click_element(element, intent, before, ai_pick, scope)
+            fuzzy = found.best.fuzzy  # "play" matched "Pay now" only by spelling: a guess, same rules as AI picks
+        return self._click_element(element, intent, before, ai_pick, scope, fuzzy)
 
     def _ask_picker(self, target, elements, kinds):
         if self._pick is None:
             return None
         allowed = [e for e in elements if kinds is None or e.kind in kinds]
-        return self._pick(target, allowed)
+        return ask_picker(self._pick, target, allowed, self._agent_goal is not None)
 
-    def _click_element(self, element, intent, before, ai_pick, scope=None):
-        if ai_pick:
-            word = ai_blocked_word(element.name, intent.target)
+    def _click_element(self, element, intent, before, ai_pick, scope=None, fuzzy=False):
+        guess = " [AI pick]" if ai_pick else " [close spelling, not the name you said]" if fuzzy else ""
+        ai_pick = ai_pick or fuzzy  # a guess either way: confirmation and the action-word check apply
+        if ai_pick or self._agent_goal is not None:
+            # In agent mode the target was written by the model, so only the USER's goal counts.
+            asked = intent.target if self._agent_goal is None else self._agent_goal
+            word = ai_blocked_word(element.name, asked)
             if word:
-                message = (
-                    f"The AI picked '{element.name}', but that sounds like an action "
-                    f"('{word}'), so I won't click it on a guess. Say its name if you mean it."
-                )
-                return Report(False, message)
+                return action_refusal(element.name, word)
         x, y = element.center
         if scope is not None and self._window_at(x, y) != scope[0]:
             message = (
@@ -242,15 +487,17 @@ class Controller:
                 "spot, so I won't click there. Bring that window to the front and try again."
             )
             return Report(False, message)
-        reasons = []
-        if _is_risky(element.name):
-            reasons.append("this can close or delete things")
-        if ai_pick and config.CONFIRM_AI_PICKS:
-            reasons.append(f"picked by the AI, not an exact match for '{intent.target}'")
-        if reasons and not self.hands.dry_run:
-            question = f"click '{element.name}' ({'; '.join(reasons)})"
+        title = scope[1] if scope else self._foreground_title()
+        decision = policy.click_risk(
+            risky=_is_risky(element.name), ai_pick=ai_pick, kind=element.kind, window_title=title,
+            name=element.name,
+        )
+        if not decision.auto and not self.hands.dry_run:
+            question = f"click '{element.name}' ({'; '.join(decision.reasons)})"
             if not self.hands.confirm(question):
-                return Report(False, f"Cancelled: {question}")
+                return Report(False, f"Cancelled: {question}", refused=True)
+        self._field = element.name  # typing right after this goes into it
+        self._searched = False
         click = {
             "action": "click",
             "x": x,
@@ -262,7 +509,7 @@ class Controller:
         result = self.hands.execute(action)
         label = f"{result.message} -> '{element.name}'"
         label += f" in '{scope[1]}'" if scope else ""
-        label += " [AI pick]" if ai_pick else ""
+        label += guess
         if not result.ok or self.hands.dry_run:
             return Report(result.ok, label)
         self._sleep(self.settle)
@@ -319,8 +566,11 @@ class Controller:
         first = "bring the browser forward, " if need_focus else ""
         steps = "Ctrl+T, type the address, Enter"
         description = f"open {url} in a new browser tab ({first}{steps})"
-        if not self.hands.dry_run and not self.hands.confirm(description):
-            return Report(False, f"Cancelled: {description}")
+        decision = policy.url_risk(url, set(self.sites.values()))
+        if not decision.auto and not self.hands.dry_run and not self.hands.confirm(description):
+            return Report(False, f"Cancelled: {description}", refused=True)
+        self._field = None
+        self._searched = False
         messages = []
         if need_focus:
             focus = self._bring_browser_forward()

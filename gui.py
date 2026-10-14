@@ -11,8 +11,9 @@ Note: this window is itself on screen, so say "in opera, click ..." to aim contr
 import functools
 import html
 import sys
+import time
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -28,12 +29,16 @@ from PySide6.QtWidgets import (
 )
 
 import agents
+import autopilot
+import chain
 import control
 import gui_core
 import hands
 import models
 import picker
-from main import Session
+import toolbox
+import webcontrol
+from main import Session, _open_memory
 
 PERSONAS = ("teto", "miku", "neru")
 COLORS = {
@@ -100,6 +105,10 @@ class MainWindow(QMainWindow):
             "LIVE: control really clicks and types. DRY RUN: it only describes."
         )
         top.addWidget(self.mode)
+        self.copy_button = QPushButton("Copy log")
+        self.copy_button.setToolTip("Copy the whole conversation as text (for pasting into a bug report)")
+        self.copy_button.clicked.connect(self.copy_log)
+        top.addWidget(self.copy_button)
         self.stop_button = QPushButton("STOP control")
         self.stop_button.setObjectName("stop")
         self.stop_button.clicked.connect(self.engine.stop)
@@ -134,15 +143,35 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.setStyleSheet(STYLE)
 
+        self._busy_since = None  # when the running request started (None while idle)
+        self._last_step = None  # the last "(step N)" line seen during this request
+        self.clock = QTimer(self)
+        self.clock.setInterval(1000)
+        self.clock.timeout.connect(self.tick)
+
         self.persona_buttons["teto"].setChecked(True)
         signals.event.connect(self.on_event)
-        self.add_line("(Enter sends. /models shows the loaded model. STOP aborts control.)")
+        self.add_line("(Enter sends. /agent <goal> works step by step. /models shows the model. STOP aborts.)")
 
     # -- output ---------------------------------------------------------------------
     def add_line(self, line, kind=None):
+        step = gui_core.step_number(line)
+        if step is not None:
+            self._last_step = step
         kind = kind or gui_core.classify(line)
         body = html.escape(line).replace("\n", "<br>")
         self.transcript.append(f'<span style="color:{COLORS[kind]}">{body}</span>')
+
+    def copy_log(self):
+        """Put the whole transcript on the clipboard (the person pastes it somewhere)."""
+        text = self.transcript.toPlainText()
+        QApplication.clipboard().setText(text)
+        self.add_line(f"(copied the log: {len(text.splitlines())} lines)", "note")
+
+    def tick(self):
+        """Once a second while busy: how long it has been working and the last finished step."""
+        if self._busy_since is not None:
+            self.busy.setText(gui_core.busy_text(time.monotonic() - self._busy_since, self._last_step))
 
     # -- input ----------------------------------------------------------------------
     def send(self):
@@ -175,7 +204,13 @@ class MainWindow(QMainWindow):
         busy = state["busy"]
         for widget in (self.prompt, self.send_button, *self.persona_buttons.values()):
             widget.setEnabled(not busy)
-        self.busy.setText("working..." if busy else "")
+        if busy and self._busy_since is None:
+            self._busy_since, self._last_step = time.monotonic(), None
+            self.clock.start()
+        elif not busy:
+            self._busy_since = None
+            self.clock.stop()
+        self.busy.setText(gui_core.busy_text(0) if busy else "")
         button = self.persona_buttons.get(state["persona"])
         if button is not None:
             button.setChecked(True)
@@ -188,6 +223,9 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("Teto asks")
+        # Plain text: Qt shows text with HTML tags as HTML, and element names come from web pages,
+        # so a page could otherwise draw its own wording into the question you answer.
+        box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(f"Allow Teto to {description}?")
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         box.setDefaultButton(QMessageBox.StandardButton.No)  # Enter means no
@@ -209,12 +247,30 @@ def build_engine(emit, *, live):
         desk,
         trace=control.Trace(control.DEFAULT_TRACE),
         pick=functools.partial(picker.pick, chat=model_manager.chat),
+        planner=functools.partial(chain.plan, chat=model_manager.chat),
+        notify=lambda text: emit("notice", text),  # step-by-step progress of a chain
     )
+    browser = webcontrol.WebController(  # the separate "Teto browser" (see cdp.py)
+        desk,
+        trace=controller.trace,
+        pick=functools.partial(picker.pick, chat=model_manager.chat),
+        notify=lambda text: emit("notice", text),
+    )
+    controller.autopilot = autopilot.Autopilot(
+        controller,
+        browser=browser,
+        chat=model_manager.chat,
+        notify=lambda text: emit("notice", text),
+    )
+    store = _open_memory()  # long-term memory (memory.py), or None if it is off or broken
     session = Session(
         controller,
         lambda name: agents.get_agent(name, chat=model_manager.chat),
         dry_run=not live,
         manager=model_manager,
+        notify=lambda text: emit("notice", text),  # e.g. "(taking that as a browser task...)", at once
+        memory=store,
+        tools=toolbox.build_registry(store),
     )
     engine = gui_core.Engine(
         session, desk, bridge, emit, status=model_manager.loaded_summary

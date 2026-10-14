@@ -1,0 +1,17 @@
+{
+  "about": "Questions for wiki_eval.py. Each has accepted answers (any one counts; case, accents and punctuation are ignored) and the English Wikipedia article that answers it (used by the API baseline). Add your own: keep the answers stable facts, and do not reuse a question that appears in autopilot.py's prompt examples.",
+  "questions": [
+    {"question": "In which year was the Eiffel Tower completed?", "answers": ["1889"], "article": "Eiffel Tower"},
+    {"question": "Who created the Python programming language?", "answers": ["Guido van Rossum", "van Rossum"], "article": "Python (programming language)"},
+    {"question": "In which city was Marie Curie born?", "answers": ["Warsaw", "Warszawa"], "article": "Marie Curie"},
+    {"question": "What is the longest river in Poland?", "answers": ["Vistula", "Wisła", "Wisla"], "article": "Vistula"},
+    {"question": "In which year was Frédéric Chopin born?", "answers": ["1810"], "article": "Frédéric Chopin"},
+    {"question": "Which company developed Hatsune Miku?", "answers": ["Crypton Future Media", "Crypton"], "article": "Hatsune Miku"},
+    {"question": "In which year was Hatsune Miku first released?", "answers": ["2007"], "article": "Hatsune Miku"},
+    {"question": "What is the capital of Vietnam?", "answers": ["Hanoi", "Ha Noi", "Hà Nội"], "article": "Vietnam"},
+    {"question": "How tall is Mount Everest in metres?", "answers": ["8849", "8848"], "article": "Mount Everest"},
+    {"question": "Who painted the Mona Lisa?", "answers": ["Leonardo da Vinci", "Leonardo"], "article": "Mona Lisa"},
+    {"question": "Which is the largest planet in the Solar System?", "answers": ["Jupiter"], "article": "Jupiter"},
+    {"question": "In which year was Kasane Teto created?", "answers": ["2008"], "article": "Kasane Teto"}
+  ]
+}

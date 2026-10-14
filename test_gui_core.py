@@ -173,6 +173,23 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(rec.events[-1][1]["persona"], "miku")
 
 
+class BusyTextTests(unittest.TestCase):
+    def test_step_number_reads_progress_lines_only(self):
+        self.assertEqual(gui_core.step_number("(step 3) click Search -> ok: clicked"), 3)
+        self.assertEqual(gui_core.step_number("(step 12) waiting for the page: x"), 12)
+        self.assertIsNone(gui_core.step_number("(looking at 'Instagram': 71 named elements)"))
+        self.assertIsNone(gui_core.step_number("You > (step 3) is what it says"))
+
+    def test_busy_text(self):
+        self.assertEqual(gui_core.busy_text(0), "working...")
+        self.assertEqual(gui_core.busy_text(0.9), "working...")
+        self.assertEqual(gui_core.busy_text(34.7), "working... 34 s")
+        self.assertEqual(gui_core.busy_text(34, 3), "working... step 3 done - 34 s")
+        self.assertEqual(gui_core.busy_text(0, 1), "working... step 1 done")
+        self.assertEqual(gui_core.busy_text(125, 8), "working... step 8 done - 2 min 05 s")
+        self.assertEqual(gui_core.busy_text(-5), "working...")
+
+
 class ClassifyTests(unittest.TestCase):
     def test_lines(self):
         cases = {

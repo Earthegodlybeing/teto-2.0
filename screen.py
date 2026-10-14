@@ -303,14 +303,22 @@ def foreground_title():
     return buffer.value
 
 
-def collect_uia(hwnds, timeout=3.0, max_nodes=1500):
-    """Walk each window's UI Automation tree. Returns (raw tuples, truncated)."""
+def collect_uia(hwnds, timeout=3.0, max_nodes=1500, stats=None):
+    """Walk each window's UI Automation tree. Returns (raw tuples, truncated).
+
+    stats (a dict, optional) is filled with what the walk saw: nodes read, errors skipped,
+    the first error's text and how long it took. An empty result means little without it:
+    "the window has no elements" and "every read failed" look the same otherwise.
+    """
     if UIAElementInfo is None:
         raise ScreenError("pywinauto is not available (pip install pywinauto, Windows only)")
     raw = []
     visited = 0
+    errors = 0
+    first_error = ""
     truncated = False
-    deadline = time.monotonic() + timeout
+    began = time.monotonic()
+    deadline = began + timeout
     for hwnd in hwnds:
         queue = deque([UIAElementInfo(hwnd)])
         while queue:
@@ -333,7 +341,54 @@ def collect_uia(hwnds, timeout=3.0, max_nodes=1500):
                     queue.extend(info.children())
             except (COMError, OSError, AttributeError) as exc:
                 _log.debug("skipping UIA element: %s", exc)
+                errors += 1
+                first_error = first_error or f"{type(exc).__name__}: {exc}"[:120]
+    if stats is not None:
+        stats.update(
+            nodes=visited,
+            errors=errors,
+            first_error=first_error,
+            seconds=round(time.monotonic() - began, 1),
+        )
     return raw, truncated
+
+
+def dump_tree(hwnd, max_depth=6, max_lines=250, *, factory=None):
+    """Text lines showing the raw UI tree under a window, hidden branches included.
+
+    The normal walk skips what reports itself as not visible. If a browser reports its main
+    pane that way, the walk sees only the window frame; this dump shows what is really there
+    and marks the parts a normal walk would never enter.
+    """
+    factory = factory or UIAElementInfo
+    if factory is None:
+        raise ScreenError("pywinauto is not available (pip install pywinauto, Windows only)")
+    lines = []
+    hidden_below = 0  # nodes that sit under a not-visible parent (a normal walk misses them)
+    stack = [(factory(hwnd), 0, False)]
+    total = 0
+    while stack:
+        info, depth, under_hidden = stack.pop()
+        total += 1
+        try:
+            visible = bool(info.visible)
+            label = (
+                f"{info.control_type or '?'} {clean_name(info.name or '')[:40]!r} "
+                f"visible={visible} enabled={bool(info.enabled)}"
+            )
+            kids = info.children() if depth < max_depth else []
+        except (COMError, OSError, AttributeError) as exc:
+            visible, kids = True, []
+            label = f"<unreadable: {type(exc).__name__}: {exc}>"
+        if under_hidden:
+            hidden_below += 1
+        if len(lines) < max_lines:
+            lines.append("  " * depth + label + ("  <-- children skipped by the normal walk" if kids and not visible else ""))
+        stack.extend((kid, depth + 1, under_hidden or not visible) for kid in reversed(kids))
+    lines.append(f"-- {total} nodes down to depth {max_depth}; {hidden_below} of them sit under a not-visible parent")
+    if total > max_lines:
+        lines.append(f"-- only the first {max_lines} lines are shown")
+    return lines
 
 
 def _top_level_windows():
@@ -364,7 +419,7 @@ def find_windows(pattern, limit=5):
     return [(h, t) for h, t in _top_level_windows() if wanted.search(t)][:limit]
 
 
-def snapshot(max_elements=300, use_uia=True, timeout=3.0, hwnds=None):
+def snapshot(max_elements=300, use_uia=True, timeout=3.0, hwnds=None, max_nodes=1500, stats=None):
     """Screenshot plus numbered elements.
 
     By default reads the active window and the taskbar; pass hwnds to read specific
@@ -375,7 +430,7 @@ def snapshot(max_elements=300, use_uia=True, timeout=3.0, hwnds=None):
         return Snapshot(image, [])
     if hwnds is None:
         hwnds = [h for h in (_foreground_hwnd(), _taskbar_hwnd()) if h]
-    raw, truncated = collect_uia(hwnds, timeout=timeout)
+    raw, truncated = collect_uia(hwnds, timeout=timeout, max_nodes=max_nodes, stats=stats)
     return Snapshot(image, filter_elements(raw, image.size, max_elements), truncated)
 
 
@@ -385,7 +440,43 @@ def _build_parser():
     parser.add_argument("--title", help="read the window whose title matches this regex")
     parser.add_argument("--list", action="store_true", help="list visible window titles")
     parser.add_argument("--delay", type=float, default=0.0, help="seconds to wait first")
+    parser.add_argument(
+        "--watch", type=float, default=0.0, metavar="SECONDS",
+        help="with --title: read the window again and again for this long and print node counts",
+    )  # fmt: skip
+    parser.add_argument("--every", type=float, default=2.0, help="seconds between --watch reads")
+    parser.add_argument("--dump", action="store_true", help="with --title: print the raw UI tree")
+    parser.add_argument("--depth", type=int, default=6, help="how deep --dump goes")
     return parser
+
+
+def watch(
+    pattern, seconds, every, *, out=print, sleep=time.sleep, clock=time.monotonic, foreground=None
+):
+    """Read a window repeatedly and print how many UI nodes each read saw.
+
+    Tells "this window never exposes its elements" (the count stays tiny) from "it wakes up
+    after being asked" (the count grows). Chromium browsers can hide their page and toolbars
+    from Windows until accessibility is switched on.
+    """
+    foreground = foreground or foreground_title
+    began = clock()
+    out(f"Reading windows matching {pattern!r} every {every:g}s for {seconds:g}s. Leave them alone.")
+    while True:
+        elapsed = clock() - began
+        found = find_windows(pattern)
+        if found:
+            stats = {}
+            snap = snapshot(hwnds=[handle for handle, _ in found], stats=stats)
+            out(
+                f"t={elapsed:4.1f}s  {found[0][1]!r}: {stats['nodes']} nodes, "
+                f"{stats['errors']} errors, {len(snap.elements)} elements   [in front: {foreground()!r}]"
+            )
+        else:
+            out(f"t={elapsed:4.1f}s  no window matches {pattern!r}")
+        if elapsed >= seconds:
+            return
+        sleep(every)
 
 
 def _main(argv):
@@ -397,6 +488,23 @@ def _main(argv):
         if args.list:
             print("\n".join(list_windows()))
             return 0
+        if args.dump:
+            if not args.title:
+                print("[error] --dump needs --title, for example --title opera")
+                return 1
+            found = find_windows(args.title)
+            if not found:
+                print(f"[error] no visible window matches {args.title!r}; try --list")
+                return 1
+            print("Window:", found[0][1])
+            print("\n".join(dump_tree(found[0][0], max_depth=args.depth)))
+            return 0
+        if args.watch:
+            if not args.title:
+                print("[error] --watch needs --title, for example --title opera")
+                return 1
+            watch(args.title, args.watch, args.every)
+            return 0
         hwnds = None
         if args.title:
             found = find_windows(args.title)
@@ -405,7 +513,8 @@ def _main(argv):
                 return 1
             print("Window:", " | ".join(title for _, title in found))
             hwnds = [handle for handle, _ in found]
-        snap = snapshot(use_uia=not args.no_uia, hwnds=hwnds)
+        stats = {}
+        snap = snapshot(use_uia=not args.no_uia, hwnds=hwnds, stats=stats)
     except ScreenError as exc:
         print(f"[error] {exc}")
         return 1
@@ -413,6 +522,11 @@ def _main(argv):
     width, height = snap.size
     print(f"Screen: {width}x{height}, {len(snap.elements)} elements, "
           f"{time.perf_counter() - started:.1f}s{note}")
+    if stats:
+        print(
+            f"UIA walk: {stats['nodes']} nodes read, {stats['errors']} errors, {stats['seconds']}s"
+            + (f" (first error: {stats['first_error']})" if stats["errors"] else "")
+        )
     print(snap.describe())
     snap.overlay().save("overlay.png")
     print("Saved overlay.png")

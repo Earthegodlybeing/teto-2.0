@@ -51,6 +51,17 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(sent, "[Desktop control log: opened x]\ndid it work?")
         self.assertEqual(self.agent.history[0]["content"], sent)
 
+    def test_long_term_memory_goes_into_one_call_but_never_into_the_history(self):
+        with mock.patch("llm.chat", return_value="ok") as chat:
+            self.agent.say("what music do I like?", memory="Long-term memory:\n- #1 I like zebra-step")
+            first = chat.call_args.args[0]
+            self.agent.say("thanks")
+            second = chat.call_args.args[0]
+        self.assertEqual([m["role"] for m in first], ["system", "user"])  # still ONE system message
+        self.assertTrue(first[0]["content"].endswith("Long-term memory:\n- #1 I like zebra-step"))
+        self.assertNotIn("zebra-step", second[0]["content"])
+        self.assertNotIn("zebra-step", " ".join(m["content"] for m in self.agent.history))
+
     def test_failed_call_leaves_history_untouched(self):
         with (
             mock.patch("llm.chat", side_effect=llm.LLMError("boom")),

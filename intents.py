@@ -43,6 +43,17 @@ _NOT_A_WINDOW = ("my pc", "my computer", "my screen", "the screen", "screen", "p
 _DOMAIN = re.compile(r"^(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?$", re.IGNORECASE)
 
 
+# Quoted or bracketed text is protected while a request is split into steps.
+_PROTECTED = re.compile(
+    r"""\"[^\"]*\"|“[^”]*”|(?<!\w)'[^']*'(?!\w)|\([^)]*\)|\[[^\]]*\]"""
+)
+_STEP_SEP = re.compile(
+    r"\s*(?:;|,\s*and\s+then\b|,\s*then\b|\band\s+then\b|\bthen\b|\bafter\s+that\b"
+    r"|\bafterwards\b|,\s*and\b|\band\b|,)\s*",
+    re.IGNORECASE,
+)
+
+
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open, click, type, press, scroll, goto or unknown
@@ -73,7 +84,39 @@ def _payload(text):
     return text
 
 
+_TYPE_STEP = re.compile(r"^(?:type|write)\s+(?P<text>.+)$", re.IGNORECASE | re.DOTALL)
+
+
+def parse_step(step):
+    """parse() for ONE step the autopilot's model wrote.
+
+    What it asks to type is typed exactly. In a spoken request ("can you type hello now?") the
+    "now" and the "?" are not part of the text, but "type teto worked!" or "type i love you now"
+    is a message and must arrive as written.
+    """
+    intent = parse(step)
+    found = _TYPE_STEP.match(step.strip())
+    if intent.kind == "type" and found:
+        return replace(intent, text=_payload(found["text"]))
+    return intent
+
+
+# The autopilot shows the model its elements as "- Edit 'Message...'" and the model copies that:
+# "click Edit 'Message...'" means the element named Message... (the kind word is not part of the name).
+_LISTED = re.compile(
+    r"^(?:button|edit|hyperlink|link|combobox|checkbox|radiobutton|tabitem|menuitem|listitem|splitbutton"
+    r"|slider|treeitem|dataitem|text|image|document|group|pane)\s+(?P<q>['\"])(?P<name>.+)(?P=q)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+LISTED = _LISTED  # "Hyperlink 'Marie Curie'": an element as the autopilot's list shows it
+
+
 def _target(text):
+    listed = _LISTED.match(text.strip())
+    if listed:
+        return listed["name"].strip()
     text = _TARGET_LEAD.sub("", text.strip(), count=1)
     text = _TARGET_TAIL.sub("", text).strip()
     return _payload(text) if _QUOTED.match(text) else text
@@ -129,6 +172,105 @@ def parse(text):
             button="right" if verb == "right click" else "left",
         )
     return Intent("click", target=_target(rest))  # click, tap, select, press/hit a thing
+
+
+def leading_window(text):
+    """("opera", "click ...") for "in opera, click ..."; ("", request) when there is no window.
+
+    What follows the window loses its greeting too ("in opera, hey teto, can you open x" gives
+    "open x"): the autopilot's model reads this as its goal, and a "hey teto," in it is noise to a
+    small model (and, in a message that says "teto worked", a second "teto" to be confused by).
+    """
+    request = normalize(text)
+    scoped = _WINDOW.match(request)
+    if not scoped:
+        return "", request
+    name = scoped["window"].strip()
+    goal = _LEAD.sub("", scoped["rest"].strip(), count=1)
+    return ("" if name.lower() in _NOT_A_WINDOW else name), goal
+
+
+def split_steps(text):
+    """Split "click the search box, then type lo-fi and press enter" into step strings.
+
+    Returns None unless the request has at least two parts and EVERY part is a request we
+    understand (so "click Save and Close" stays one request). A window prefix ("in opera,")
+    is added to the click/open steps; typing and keys act on whatever is in front.
+    """
+    request = normalize(text)
+    window = ""
+    scoped = _WINDOW.match(request)
+    if scoped:
+        name = scoped["window"].strip()
+        request = scoped["rest"]
+        if name.lower() not in _NOT_A_WINDOW:
+            window = name
+    saved = []
+
+    def protect(found):
+        saved.append(found.group(0))
+        return f"\x00{len(saved) - 1}\x00"
+
+    masked = _PROTECTED.sub(protect, request)
+    parts = [p.strip() for p in _STEP_SEP.split(masked) if p and p.strip()]
+    steps = []
+    for part in parts:
+        part = re.sub(r"\x00(\d+)\x00", lambda m: saved[int(m.group(1))], part)
+        intent = parse(part)
+        if intent.kind == "unknown":
+            return None
+        steps.append(f"in {window}, {part}" if window and intent.kind in ("open", "click") else part)
+    return steps if len(steps) >= 2 else None
+
+
+MAX_MESSAGE = 500  # a longer "message" is more likely a misread sentence than a chat message
+_DOUBLE_QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”')
+_MESSAGING_VERB = re.compile(r"\b(?:text|dm|message|msg|send|write|tell|ping|chat)\b", re.IGNORECASE)
+_MESSAGE_LABELS = (  # words that introduce the text; "message" as the VERB ("message knoxy hi") is not one
+    re.compile(  # ", message X", "... and message X", "... on instagram message X" (dictation has no commas)
+        r"(?:[,;:.]\s*|\b(?:and|then)\s+|\bon\s+[\w.-]+\s+)(?:the\s+)?message\s*[:,]?\s+(?=\S)", re.IGNORECASE
+    ),
+    re.compile(r"\bwith\s+(?:the\s+)?message\s*[:,]?\s+(?=\S)", re.IGNORECASE),
+    re.compile(r"\b(?:saying|that\s+says)\s+(?=\S)", re.IGNORECASE),
+)
+_MESSAGE_END = re.compile(  # ", but don't press enter" or " and do not send it" are for Teto, not the chat
+    r"(?:\s*[,;]\s*(?:(?:but|and|then|just|also)\s+)*|\s+(?:but|and|then)\s+(?:(?:just|also)\s+)*)"
+    r"(?:don'?t|do\s+not|dont|never|without|no\s+need|stop|leave\s+it|please)\b.*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def message_text(request):
+    """The exact text a request wants typed as a message, or None when it does not say so clearly.
+
+    "text knoxy on instagram, message teto worked!, but don't press enter" gives "teto worked!".
+    Read: a "double quoted" text after a messaging word (text, dm, message, send, write, tell),
+    ", message X", "with the message X" and "saying X". The text ends where an instruction to Teto
+    starts (", but don't ...", " and do not ..."); one trailing full stop is the end of the sentence.
+    Not read: "message knoxy hi" (message as the verb: where the name ends is a guess), two
+    possible texts, a text over MAX_MESSAGE. A wrong guess puts the wrong words in somebody's chat,
+    so None is the safe answer and the model has to work it out from the screen.
+    """
+    text = " ".join(request.split())
+    quoted = list(_DOUBLE_QUOTED.finditer(text))
+    if quoted:
+        first = quoted[0]
+        if len(quoted) > 1 or not _MESSAGING_VERB.search(text[: first.start()]):
+            return None
+        found = next(group for group in first.groups() if group).strip()
+        return found if 0 < len(found) <= MAX_MESSAGE else None
+    labels = [
+        label
+        for position, pattern in enumerate(_MESSAGE_LABELS)
+        for label in pattern.finditer(text)
+        if position > 0 or _MESSAGING_VERB.search(text[: label.start()])  # ", message" needs "text knoxy" first
+    ]
+    if len(labels) != 1:
+        return None
+    rest = _MESSAGE_END.sub("", text[labels[0].end() :], count=1).strip().rstrip(",;").strip()
+    if rest.endswith(".") and not rest.endswith(".."):
+        rest = rest[:-1].rstrip()
+    return rest if 0 < len(rest) <= MAX_MESSAGE else None
 
 
 def to_url(target, sites):

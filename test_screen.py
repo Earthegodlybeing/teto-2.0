@@ -231,6 +231,19 @@ class UiaTraversalTests(unittest.TestCase):
         self.assertEqual(len(rows), 5)
         self.assertTrue(truncated)
 
+    def test_stats_count_nodes_and_failed_reads(self):
+        tree = FakeInfo("root", kids=[FakeInfo("bad", broken=True), FakeInfo("fine")])
+        stats = {}
+        self.collect(tree, stats=stats)
+        self.assertEqual(stats["nodes"], 3)
+        self.assertEqual(stats["errors"], 1)
+        self.assertTrue(stats["first_error"])
+
+    def test_stats_for_a_clean_walk_have_no_errors(self):
+        stats = {}
+        self.collect(FakeInfo("root"), stats=stats)
+        self.assertEqual((stats["nodes"], stats["errors"], stats["first_error"]), (1, 0, ""))
+
     def test_broken_elements_are_skipped(self):
         tree = FakeInfo("root", kids=[FakeInfo("bad", broken=True), FakeInfo("fine")])
         rows, _ = self.collect(tree)
@@ -319,10 +332,92 @@ class SnapshotFlowTests(unittest.TestCase):
         _, collect = self.run_snapshot(hwnds=[42])
         self.assertEqual(collect.call_args.args[0], [42])
 
+    def test_a_bigger_node_budget_reaches_the_walk(self):
+        _, collect = self.run_snapshot(hwnds=[42], max_nodes=5000, timeout=6.0)
+        self.assertEqual(collect.call_args.kwargs["timeout"], 6.0)
+        self.assertEqual(collect.call_args.kwargs["max_nodes"], 5000)
+
     def test_no_uia_skips_the_walk(self):
         snap, collect = self.run_snapshot(use_uia=False)
         collect.assert_not_called()
         self.assertEqual(snap.elements, [])
+
+
+class DumpTests(unittest.TestCase):
+    def dump(self, root, **kwargs):
+        return screen.dump_tree(1, factory=lambda hwnd: root, **kwargs)
+
+    def test_shows_the_tree_with_indentation_in_order(self):
+        tree = FakeInfo("root", "Window", kids=[FakeInfo("a", kids=[FakeInfo("deep")]), FakeInfo("b")])
+        lines = self.dump(tree)
+        self.assertEqual([line.strip().split()[0] for line in lines[:4]], ["Window"] + ["Button"] * 3)
+        self.assertIn("'a'", lines[1])
+        self.assertTrue(lines[2].startswith("    "))  # 'deep' is two levels down
+        self.assertIn("'b'", lines[3])
+
+    def test_a_hidden_branch_is_entered_and_counted(self):
+        hidden = FakeInfo("pane", "Pane", visible=False, kids=[FakeInfo("Search"), FakeInfo("Home")])
+        lines = self.dump(FakeInfo("root", "Window", kids=[hidden, FakeInfo("Close")]))
+        self.assertTrue(any("'pane'" in line and "skipped by the normal walk" in line for line in lines))
+        self.assertTrue(any("'Search'" in line for line in lines))
+        self.assertIn("2 of them sit under a not-visible parent", lines[-1])
+
+    def test_depth_and_line_limits(self):
+        tree = FakeInfo("root", kids=[FakeInfo("a", kids=[FakeInfo("deep")])])
+        self.assertFalse(any("'deep'" in line for line in self.dump(tree, max_depth=1)))
+        wide = FakeInfo("root", kids=[FakeInfo(f"k{i}") for i in range(30)])
+        lines = self.dump(wide, max_lines=5)
+        self.assertEqual(len([line for line in lines if not line.startswith("--")]), 5)
+        self.assertIn("only the first 5 lines", lines[-1])
+
+    def test_a_broken_element_is_reported_not_fatal(self):
+        lines = self.dump(FakeInfo("root", kids=[FakeInfo("bad", broken=True)]))
+        self.assertTrue(any("unreadable" in line for line in lines))
+
+    def test_dump_without_a_title_is_an_error(self):
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(screen._main(["--dump"]), 1)
+        self.assertIn("--dump needs --title", printed.call_args.args[0])
+
+
+class WatchTests(unittest.TestCase):
+    def run_watch(self, found, nodes, seconds=4, every=2):
+        lines, now = [], [0.0]
+
+        def sleep(delay):
+            now[0] += delay
+
+        def fake_snapshot(**kwargs):
+            kwargs["stats"].update(nodes=nodes.pop(0), errors=0, first_error="", seconds=0.0)
+            return screen.Snapshot(Image.new("RGB", SIZE), [])
+
+        with (
+            mock.patch.object(screen, "find_windows", return_value=found),
+            mock.patch.object(screen, "snapshot", side_effect=fake_snapshot),
+        ):
+            screen.watch(
+                "opera", seconds, every, out=lines.append, sleep=sleep, clock=lambda: now[0],
+                foreground=lambda: "Visual Studio Code",
+            )
+        return lines
+
+    def test_prints_one_line_per_read_until_the_time_is_up(self):
+        lines = self.run_watch([(1, "YouTube - Opera")], [13, 13, 400])
+        self.assertEqual(len(lines), 4)  # the header + reads at t=0, 2 and 4
+        self.assertIn("13 nodes", lines[1])
+        self.assertIn("[in front: 'Visual Studio Code']", lines[1])
+        self.assertIn("t= 4.0s", lines[3])
+        self.assertIn("400 nodes", lines[3])
+
+    def test_a_missing_window_is_reported_not_fatal(self):
+        lines = self.run_watch([], [], seconds=0)
+        self.assertIn("no window matches", lines[1])
+
+    def test_watch_without_a_title_is_an_error(self):
+        with mock.patch("builtins.print") as printed:
+            code = screen._main(["--watch", "5"])
+        self.assertEqual(code, 1)
+        self.assertIn("--watch needs --title", printed.call_args.args[0])
 
 
 if __name__ == "__main__":
