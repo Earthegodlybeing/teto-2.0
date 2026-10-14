@@ -47,18 +47,19 @@ def host_of(address):
     return _site(address)
 
 
-def on_chatgpt(host):
-    return any(host == h or host.endswith("." + h) for h in HOSTS)
+def on_chatgpt(host, hosts=HOSTS):
+    return any(host == h or host.endswith("." + h) for h in hosts)
 
 
 class ChatGate:
     """The "Allow Teto to ...?" answers for this one test. Every answer is printed."""
 
-    def __init__(self, current_host, message=MESSAGE, say=print, *, max_chars=None, max_sends=None):
+    def __init__(self, current_host, message=MESSAGE, say=print, *, max_chars=None, max_sends=None, hosts=HOSTS):
         self.current_host = current_host  # () -> host of the tab in front ("" when unknown)
         self.limit = max_chars if max_chars is not None else len(message) + SLACK
         self.max_sends = MAX_SENDS if max_sends is None else max_sends
         self.say = say
+        self.hosts = hosts  # the sites this gate says yes on
         self.sends = 0
 
     def __call__(self, description):
@@ -75,8 +76,8 @@ class ChatGate:
     def _judge(self, description):
         opened = _OPEN.match(description)
         if opened:
-            return on_chatgpt(host_of(opened[1]))
-        if not on_chatgpt(self._front()):
+            return on_chatgpt(host_of(opened[1]), self.hosts)
+        if not on_chatgpt(self._front(), self.hosts):
             return False  # anything but opening chatgpt.com, with another site in front
         typed = _TYPE.match(description)
         if typed:

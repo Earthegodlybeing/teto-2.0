@@ -264,6 +264,14 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
   WhatsApp Web's known markup (div.message-in/out, data-id true_/false_, footer contenteditable), tested only on
   sample markup: if it reads nothing, write a probe like chatgpt_probe.py. logs/whatsapp-<time>.md holds chat text.
 - run_checks.py: Run button = unittest + ruff check, writes logs/checks.txt.
+- DEEPSEEK DIALOG (deepseek_dialog.py, run_deepseek_dialog.py, 2026-10-14): same talk as the ChatGPT dialog
+  (chatgpt_dialog.converse(partner="DeepSeek"), DeepSeekPage subclass, ChatGate(hosts=deepseek.com)). Replies are
+  read from .ds-markdown. RESOLVED live: 2 sends, 30 s, 7 crossings. deepseek_probe.py (read-only) checks the
+  log-in: it was NOT logged in first (Google account chooser), Dawid logged in himself. HONEST: the farmer
+  problem is too easy (Teto had the right plan in its first message both times): try a harder problem.
+- WHATSAPP AUTO-SEND: Dawid asked (2026-10-14) for no per-message approval + a "by teto" signature. The edit
+  was BLOCKED twice by the session's auto-mode permission classifier ("real-world transactions"), so the code
+  still asks before every message. Needs Dawid to approve that edit himself (ask-first permission mode).
 - GUI chat test (dry run, 2026-10-14): chat, /remember, "(using memory #1)", /calc, /time, Vietnamese
   (to/cau style) and the browser-task routing all worked; the Teto browser was not running.
 - The server is reachable on the Tailscale address (100.79.x.x:1234) ON PURPOSE (Dawid, 2026-10-14):

@@ -98,6 +98,11 @@ def parse_verdict(reply):
     return "continue", str(reply).strip()
 
 
+def named(text, partner):
+    """The text written for ChatGPT, for another partner (DeepSeek ...)."""
+    return text if partner == "ChatGPT" else text.replace("ChatGPT", partner)
+
+
 def agrees(reply):
     return bool(_AGREE.match(reply or ""))
 
@@ -114,10 +119,10 @@ def opening_messages(problem):
     ]
 
 
-def decision_messages(problem, turns):
+def decision_messages(problem, turns, partner="ChatGPT"):
     return [
-        {"role": "system", "content": SYSTEM},
-        {"role": "user", "content": f"Problem: {problem}\n\n{_transcript(turns)}\n\nCheck ChatGPT's last message and decide."},
+        {"role": "system", "content": named(SYSTEM, partner)},
+        {"role": "user", "content": named(f"Problem: {problem}\n\n{_transcript(turns)}\n\nCheck ChatGPT's last message and decide.", partner)},
     ]
 
 
@@ -132,32 +137,32 @@ def confirmation(final):
     return one_line(f"Here is the answer we seem to agree on: {final} Do you agree? Start your reply with AGREE or DISAGREE.")
 
 
-def converse(problem, ask_chatgpt, teto, *, max_rounds=MAX_ROUNDS, say=print):
+def converse(problem, ask_chatgpt, teto, *, max_rounds=MAX_ROUNDS, say=print, partner="ChatGPT"):
     """Teto and ChatGPT talk until both say it is solved. ask_chatgpt(text) -> ChatGPT's reply;
     teto(messages, json=False) -> Teto's reply text."""
     turns = []
     idea = one_line(teto(opening_messages(problem)), 400)
-    message = first_message(problem, idea)
+    message = named(first_message(problem, idea), partner)
     sends = 0
     for round_number in range(1, max_rounds + 1):
         say(f"[round {round_number}] Teto: {message}")
         turns.append(("Teto", message))
         reply = ask_chatgpt(message)
         sends += 1
-        turns.append(("ChatGPT", reply))
-        say(f"[round {round_number}] ChatGPT: {one_line(reply, 300)}")
-        verdict, text = parse_verdict(teto(decision_messages(problem, turns), json=True))
+        turns.append((partner, reply))
+        say(f"[round {round_number}] {partner}: {one_line(reply, 300)}")
+        verdict, text = parse_verdict(teto(decision_messages(problem, turns, partner), json=True))
         if verdict == "resolved":
-            ask = confirmation(text)
+            ask = named(confirmation(text), partner)
             say(f"[round {round_number}] Teto says resolved: {text}")
             turns.append(("Teto", ask))
             reply = ask_chatgpt(ask)
             sends += 1
-            turns.append(("ChatGPT", reply))
-            say(f"[round {round_number}] ChatGPT: {one_line(reply, 300)}")
+            turns.append((partner, reply))
+            say(f"[round {round_number}] {partner}: {one_line(reply, 300)}")
             if agrees(reply):
                 return Outcome(True, "both agree", text, sends, turns)
-            _, text = parse_verdict(teto(decision_messages(problem, turns), json=True))  # ChatGPT disagreed: talk on
+            _, text = parse_verdict(teto(decision_messages(problem, turns, partner), json=True))  # the partner disagreed: talk on
         message = one_line(text)
     return Outcome(False, f"not resolved after {max_rounds} rounds", "", sends, turns)
 
@@ -211,6 +216,12 @@ def page_evaluate(js):
 class ChatGPTPage:
     """Types into chatgpt.com through the normal safe controller, and reads ChatGPT's last message."""
 
+    NAME = "ChatGPT"  # who answers (for the console lines)
+    URL_STEP = "go to chatgpt.com"  # what open() does
+    STATE_JS = _STATE_JS  # {count, text, busy} of the assistant's messages
+    DIAG_JS = _DIAG_JS
+    BOXES = BOX_NAMES  # message boxes to click by name when typing finds none or several
+
     def __init__(self, web, evaluate=page_evaluate, *, clock=time.monotonic, sleep=time.sleep, say=print):
         self.web = web  # webcontrol.WebController
         self.evaluate = evaluate
@@ -220,13 +231,13 @@ class ChatGPTPage:
         return self.web.act(step, GOAL)
 
     def open(self):
-        report = self._act("go to chatgpt.com")
+        report = self._act(self.URL_STEP)
         if not report.ok:
-            raise DialogError(f"could not open chatgpt.com: {report.message}")
+            raise DialogError(f"could not open the page: {report.message}")
 
     def state(self):
         try:
-            data = json.loads(self.evaluate(_STATE_JS))
+            data = json.loads(self.evaluate(self.STATE_JS))
             return {"count": int(data["count"]), "text": str(data["text"]), "busy": bool(data["busy"])}
         except (cdp.CDPError, OSError, ValueError, KeyError, TypeError):
             return {"count": -1, "text": "", "busy": True}  # a page that is changing: not ready
@@ -234,7 +245,7 @@ class ChatGPTPage:
     def send(self, text):
         report = self._act(f"type {text}")
         if not report.ok:  # not one text box: click the message box by name, then type
-            name = next((n for n in BOX_NAMES if n.lower() in report.message.lower()), None)
+            name = next((n for n in self.BOXES if n.lower() in report.message.lower()), None)
             if name is None or not self._act(f"click {name}").ok:
                 raise DialogError(f"no message box to type into: {report.message[:200]}")
             report = self._act(f"type {text}")
@@ -268,7 +279,7 @@ class ChatGPTPage:
     def diagnose(self):
         """What the front tab shows, as one short line for an error message (no secrets: title, address, the end of the text)."""
         try:
-            data = json.loads(self.evaluate(_DIAG_JS))
+            data = json.loads(self.evaluate(self.DIAG_JS))
         except (cdp.CDPError, OSError, ValueError, TypeError) as exc:
             return f"(could not look: {exc})"
         return (
@@ -281,7 +292,7 @@ class ChatGPTPage:
         before = max(self.state()["count"], 0)
         self.send(text)
         reply = self.wait_reply(before)
-        self.say(f"   (ChatGPT answered, {len(reply)} characters)")
+        self.say(f"   ({self.NAME} answered, {len(reply)} characters)")
         return reply
 
 
