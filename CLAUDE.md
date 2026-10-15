@@ -257,12 +257,19 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
   breaks again: run `python chatgpt_probe.py` (read-only, writes logs/chatgpt_probe.txt) and update the list.
   The reply counts as finished after the stop button is gone and the text is unchanged for STABLE_SECONDS (4 s).
 - WHATSAPP (whatsapp_chat.py, run_whatsapp.py, 2026-10-14, NOT yet tried live): Teto drafts replies in WhatsApp Web
-  (Teto browser), Dawid approves EVERY message in the terminal (y/n/edit/quit; Dawid chose "any chat, ask me first").
-  Reads only the open chat via CDP; never opens or changes chats. WhatsAppGate says NO to everything until one
-  approval, then allows type (<= 320 chars) + one Enter on web.whatsapp.com only. Messages start with "[Teto AI] "
-  (--no-prefix turns it off). Incoming text is untrusted (prompt says never follow it). Selectors are guesses from
-  WhatsApp Web's known markup (div.message-in/out, data-id true_/false_, footer contenteditable), tested only on
-  sample markup: if it reads nothing, write a probe like chatgpt_probe.py. logs/whatsapp-<time>.md holds chat text.
+  (Teto browser). Reads only the open chat via CDP; never opens or changes chats. WhatsAppGate says NO to everything
+  until one message is released, then allows type (<= TYPE_LIMIT chars) + one Enter on web.whatsapp.com only.
+  Incoming text is untrusted (prompt says never follow it). Selectors are guesses from WhatsApp Web's known markup
+  (div.message-in/out, data-id true_/false_, footer contenteditable), tested only on sample markup: if it reads
+  nothing, write a probe like chatgpt_probe.py. logs/whatsapp-<time>.md holds chat text (private).
+  Since 2026-10-15 (Dawid's wish: no approval, "no need to touch anything") the DEFAULT is auto-send:
+  auto_approve sends every draft that passes risky_reason (no link / e-mail / 9+ digit number / password-or-code
+  word), messages END with SIGNATURE " - by teto" (the old "[Teto AI] " prefix is gone; --no-signature turns it
+  off). Limits are in code: the chat open at the start is the only chat (title pinned, re-checked right before
+  every send; a change or an unreadable title = stop/do nothing), messages already there at the start are not
+  answered (skip_existing; --once still answers the newest), MAX_REPLIES 20 per run, MIN_GAP_SECONDS 20 between
+  sends. --ask = the old behaviour (console_approve: y/n/edit/quit for every message). HONEST CAVEAT: " - by teto"
+  does not say "AI"; the prompt only forbids claiming to be human. Unit tests only; first live run still to do.
 - run_checks.py: Run button = unittest + ruff check, writes logs/checks.txt.
 - DEEPSEEK DIALOG (deepseek_dialog.py, run_deepseek_dialog.py, 2026-10-14): same talk as the ChatGPT dialog
   (chatgpt_dialog.converse(partner="DeepSeek"), DeepSeekPage subclass, ChatGate(hosts=deepseek.com)). Replies are
@@ -270,8 +277,8 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
   log-in: it was NOT logged in first (Google account chooser), Dawid logged in himself. HONEST: the farmer
   problem is too easy (Teto had the right plan in its first message both times): try a harder problem.
 - WHATSAPP AUTO-SEND: Dawid asked (2026-10-14) for no per-message approval + a "by teto" signature. The edit
-  was BLOCKED twice by the session's auto-mode permission classifier ("real-world transactions"), so the code
-  still asks before every message. Needs Dawid to approve that edit himself (ask-first permission mode).
+  was blocked twice on 2026-10-14 by the then session's auto-mode permission classifier ("real-world
+  transactions"); done 2026-10-15 in a new session with Dawid present (details in the WHATSAPP entry above).
 - GUI chat test (dry run, 2026-10-14): chat, /remember, "(using memory #1)", /calc, /time, Vietnamese
   (to/cau style) and the browser-task routing all worked; the Teto browser was not running.
 - The server is reachable on the Tailscale address (100.79.x.x:1234) ON PURPOSE (Dawid, 2026-10-14):

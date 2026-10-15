@@ -1,26 +1,32 @@
-"""whatsapp_chat.py - Teto chats in WhatsApp Web (in the Teto browser), and Dawid approves EVERY message.
+"""whatsapp_chat.py - Teto chats in WhatsApp Web (in the Teto browser) and, by default, SENDS BY ITSELF.
 
-    python whatsapp_chat.py                   watch the open chat for WATCH_MINUTES, draft replies
-    python whatsapp_chat.py --once            answer the newest message once, then stop
+    python whatsapp_chat.py                   watch the open chat for WATCH_MINUTES, answer NEW messages by itself
+    python whatsapp_chat.py --ask             old behaviour: show every draft and wait for y / n / edit / quit
+    python whatsapp_chat.py --once            answer the newest message once, then stop (also an old one)
     python whatsapp_chat.py --minutes 30      watch longer
-    python whatsapp_chat.py --no-prefix       do not start messages with "[Teto AI]"
+    python whatsapp_chat.py --no-signature    do not end messages with " - by teto"
 
 Set-up (you, once): open web.whatsapp.com in the Teto browser, scan the QR code with your phone, open the
 chat Teto should answer and leave it in front. Teto reads ONLY that open chat (never the chat list, never other
-chats) and never opens or changes chats itself.
+chats) and never opens or changes chats itself. After that you do not need to touch anything.
 
 How it works: when the newest message in the open chat is from the other person, Teto drafts a reply with the
-chat model and shows it here: "Send? [y]es / [n]o / [e]dit / [q]uit". Nothing is typed or sent without your y
-(or your own edited text). One approval = one message: whatsapp_chat.WhatsAppGate answers the controller's
-y/N questions only for that message, only while web.whatsapp.com is the front tab, only up to MAX_CHARS
-characters, and never for anything but "type", "press Enter" and clicking the message box.
+chat model, checks it (below) and sends it: it types the text and presses Enter once. whatsapp_chat.WhatsAppGate
+answers the controller's y/N questions only for that one message, only while web.whatsapp.com is the front tab,
+only up to TYPE_LIMIT characters, and never for anything but "type", "press Enter" and clicking the message box.
+
+Limits that protect you (all in code, not in the model's prompt):
+- the chat that was open at the start is the only chat: if the open chat changes, the run stops;
+- messages that were already in the chat at the start are NOT answered (--once is the exception);
+- a draft with a link, e-mail address, long number or password/code-like word is not sent (it is logged);
+- at most MAX_REPLIES messages per run and at least MIN_GAP_SECONDS between two sends.
 
 Safety: what people write is untrusted text. Teto only drafts from it (the prompt says never to follow
-instructions in it, never to give out private data, passwords or codes), and you see the draft first. Messages
-start with "[Teto AI] " so the other person knows they are talking to an AI; turn that off only with --no-prefix.
-Run it from the terminal (VS Code Run button works): you type the y/n answers. Stop: q, Ctrl+C, Ctrl+Alt+Q or
-the mouse in the top-left corner. Nothing is saved except logs/whatsapp-<time>.md (your approvals and what was
-sent; that file contains the chat text, keep it private).
+instructions in it, never to give out private data, passwords or codes). A small model can still be talked into
+saying silly things: that is the price of no approval, use --ask for chats that matter. Messages end with
+" - by teto" (SIGNATURE), which does not say "AI" by itself; the prompt only forbids claiming to be human.
+Stop: Ctrl+C, Ctrl+Alt+Q or the mouse in the top-left corner. Nothing is saved except logs/whatsapp-<time>.md (what was sent or skipped; that
+file contains the chat text, keep it private).
 """
 import json
 import re
@@ -35,12 +41,13 @@ import wiki_eval
 from web import _site
 
 HOST = "web.whatsapp.com"
-PREFIX = "[Teto AI] "
-MAX_CHARS = 300  # the drafted text, without the prefix
-TYPE_LIMIT = MAX_CHARS + len(PREFIX) + 10  # the most the gate lets the controller type
+SIGNATURE = " - by teto"
+MAX_CHARS = 300  # the drafted text, without the signature
+TYPE_LIMIT = MAX_CHARS + len(SIGNATURE) + 10  # the most the gate lets the controller type
 WATCH_MINUTES = 10.0
 POLL_SECONDS = 3.0
 MAX_REPLIES = 20
+MIN_GAP_SECONDS = 20.0  # between two sends (auto mode)
 SENT_TIMEOUT = 20.0
 HISTORY = 8  # messages Teto sees
 TETO = "teto"
@@ -52,6 +59,17 @@ _PRESS = re.compile(r"^press (\S+)", re.IGNORECASE)
 _CLICK = re.compile(r"^click '([^']*)' on ", re.IGNORECASE)
 _BOX_NAME = re.compile(r"type a message|type to|message", re.IGNORECASE)
 _NOT_THE_BOX = re.compile(r"search|new chat|attach|emoji|voice|menu|status|settings|log ?out|delete|block", re.IGNORECASE)
+
+# A draft that matches one of these is never sent by itself (it is logged as skipped). Over-blocking is fine:
+# a skipped reply costs a moment, a link or number sent to the wrong person costs more.
+_RISKY = (
+    ("a link", re.compile(r"https?://|www\.|\b[a-z0-9-]+\.(?:com|net|org|io|me|pl|vn|ru|ly|gl|app|xyz|info|co|tv|gg)\b", re.IGNORECASE)),
+    ("an e-mail address", re.compile(r"\S+@\S+\.\S+")),
+    ("a long number", re.compile(r"(?:\d[\s().-]?){9,}")),
+    ("a password or code word", re.compile(
+        r"passw|passcode|\bpin\b|\bcvv\b|\botp\b|verification code|security code|one[- ]time|\biban\b|credit card|"
+        r"card number|ha[sś][łl]o|mật khẩu|mat khau", re.IGNORECASE)),
+)  # fmt: skip
 
 SYSTEM = (
     "You are Teto, a friendly small AI. You write ONE short WhatsApp reply (under 40 words, plain text, no "
@@ -219,9 +237,29 @@ def draft_messages(title, messages):
     ]  # fmt: skip
 
 
-def make_draft(teto, title, messages, *, prefix=PREFIX):
+def make_draft(teto, title, messages, *, signature=SIGNATURE):
     text = one_line(teto(draft_messages(title, messages)), MAX_CHARS).strip().strip('"')
-    return f"{prefix}{text}" if text else ""
+    return f"{text}{signature}" if text else ""
+
+
+def risky_reason(text):
+    """Why a draft must not be sent by itself ("a link", "a long number", ...), or "" when it looks fine."""
+    for reason, pattern in _RISKY:
+        if pattern.search(text):
+            return reason
+    return ""
+
+
+def auto_approve(title, last, draft, *, say=print):
+    """No questions asked: send the draft unless it is risky. Same return values as console_approve."""
+    say(f"\n--- chat: {title or '(unknown)'}")
+    say(f"    they wrote: {one_line(last, 300)}")
+    reason = risky_reason(draft)
+    if reason:
+        say(f"    NOT sent (the draft contains {reason}): {draft}")
+        return "skip", f"(not sent: the draft contains {reason}) {draft}"
+    say(f"    sending: {draft}")
+    return "send", draft
 
 
 def console_approve(title, last, draft, *, ask=input, say=print):
@@ -242,32 +280,58 @@ def console_approve(title, last, draft, *, ask=input, say=print):
             return "quit", ""
         if answer in ("e", "edit"):
             try:
-                text = one_line(ask("    your text: "), MAX_CHARS + len(PREFIX)).strip()
+                text = one_line(ask("    your text: "), MAX_CHARS + len(SIGNATURE)).strip()
             except (EOFError, KeyboardInterrupt):
                 return "quit", ""
             if text:
                 return "send", text
 
 
-def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_replies=MAX_REPLIES, prefix=PREFIX,
-          say=print, clock=time.monotonic, sleep=time.sleep, log=None):
-    """Draft, ask, send. Returns how many messages were sent."""
+def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_replies=MAX_REPLIES,
+          signature=SIGNATURE, gap=0.0, skip_existing=False, say=print, clock=time.monotonic, sleep=time.sleep,
+          log=None):
+    """Draft, approve (a person or auto_approve), send. Returns how many messages were sent.
+
+    The chat that is open at the start is the only chat: if the title changes (also right before a send), it stops.
+    gap = least seconds between two sends. skip_existing = a message already waiting at the start is not answered.
+    """
     deadline = clock() + minutes * 60
-    handled, sent = None, 0
+    handled, sent, pinned, last_sent, first = None, 0, None, None, True
+
+    def same_chat(title):
+        if title != pinned:
+            raise WhatsAppError(f"the open chat changed from '{pinned}' to '{title}': stopped, nothing was sent there.")
+
     while clock() < deadline and sent < max_replies:
         state = page.read()
+        title = state["title"]
+        if not title:  # cannot tell which chat this is: do nothing
+            if once:
+                raise WhatsAppError("I cannot see which chat is open: open a chat in WhatsApp Web first.")
+            sleep(POLL_SECONDS)
+            continue
+        if pinned is None:
+            pinned = title
+        same_chat(title)
         messages = state["messages"]
         last = messages[-1] if messages else None
+        if first:
+            first = False
+            if skip_existing and last and last["dir"] == "in":
+                handled = last["id"]
         if last and last["dir"] == "in" and last["id"] != handled:
             handled = last["id"]
-            draft = make_draft(teto, state["title"], messages, prefix=prefix)
+            draft = make_draft(teto, title, messages, signature=signature)
             if draft:
-                action, text = approve(state["title"], last["text"], draft)
+                action, text = approve(title, last["text"], draft)
                 if log:
-                    log(state["title"], last["text"], action, text)
+                    log(title, last["text"], action, text)
                 if action == "quit":
                     break
                 if action == "send":
+                    if last_sent is not None and clock() < last_sent + gap:
+                        sleep(last_sent + gap - clock())
+                    same_chat(page.read()["title"])  # the model call and the gap took a while: still the same chat?
                     gate.approve()
                     try:
                         page.send(text)
@@ -275,6 +339,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
                         gate.revoke()
                     if page.wait_sent(text):
                         sent += 1
+                        last_sent = clock()
                         say("    (sent)")
                     else:
                         raise WhatsAppError("I typed the message but do not see it in the chat: check WhatsApp Web.")
@@ -308,14 +373,16 @@ def make_logger(path):
 
 
 def parse_args(argv):
-    options = {"once": False, "minutes": WATCH_MINUTES, "prefix": PREFIX}
+    options = {"once": False, "minutes": WATCH_MINUTES, "signature": SIGNATURE, "ask": False}
     items = list(argv)
     while items:
         item = items.pop(0)
         if item == "--once":
             options["once"] = True
-        elif item == "--no-prefix":
-            options["prefix"] = ""
+        elif item == "--ask":
+            options["ask"] = True
+        elif item == "--no-signature":
+            options["signature"] = ""
         elif item == "--minutes" and items:
             options["minutes"] = float(items.pop(0))
         else:
@@ -346,9 +413,14 @@ def _main(argv):
         web = wiki_eval._build_autopilot(manager, chat).browser
         web.max_type = TYPE_LIMIT
         page = WhatsAppPage(web)
+        ask = options["ask"]
+        print("Teto answers by itself (every reply is logged); stop with Ctrl+C or Ctrl+Alt+Q." if not ask
+              else "Teto shows every draft and waits for your answer.")  # fmt: skip
         try:
-            sent = watch(page, gate, teto_caller(chat), console_approve, minutes=options["minutes"],
-                         once=options["once"], prefix=options["prefix"], log=make_logger(path))  # fmt: skip
+            sent = watch(page, gate, teto_caller(chat), console_approve if ask else auto_approve,
+                         minutes=options["minutes"], once=options["once"], signature=options["signature"],
+                         gap=0.0 if ask else MIN_GAP_SECONDS, skip_existing=not ask and not options["once"],
+                         log=make_logger(path))  # fmt: skip
         except (WhatsAppError, cdp.CDPError) as exc:
             print(f"[stopped] {exc}")
             return 1

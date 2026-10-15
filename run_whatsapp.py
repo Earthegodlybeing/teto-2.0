@@ -1,7 +1,8 @@
 """run_whatsapp.py - Teto in WhatsApp Web, for VS Code's Run button. Read whatsapp_chat.py first.
 
 Needs: web.whatsapp.com open and logged in (QR code) in the Teto browser, the chat to answer open and in front.
-You approve every message in the terminal. Options: --once, --minutes N, --no-prefix.
+Teto answers NEW messages by itself and signs them " - by teto" (limits: see whatsapp_chat.py).
+Options: --ask (show every draft and wait for y/n), --once, --minutes N, --no-signature.
 """
 import sys
 
