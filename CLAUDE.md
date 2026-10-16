@@ -294,6 +294,14 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
   title-name], direction = tail-out icon or aria-label "You:" (English UI only), box = conversation-compose-box-input.
   Then `--once` answered the friend's "Ok" with one signed reply and it appeared in the chat. NOT yet tried: the
   waiting mode (no flags) over several messages. The gate's log said "this window looks sensitive" but still said YES.
+- WHATSAPP WAITING MODE LIVE (2026-10-16, two friends' chats, ~25 min): answered new messages by itself, signed, refused
+  a "say X 20 times" request, ignored Dawid's own messages (direction = side of the bubble). Two bugs fixed on the way:
+  (1) direction: one of Dawid's messages had no "You:" label and was read as theirs; (2) wait_sent() stopped the run with
+  "do not see it in the chat" because the page text drops emoji ("ok 😊 - by teto" is read as "ok - by teto") and because
+  the friend may answer before the check (now: a NEW id of ours, letters/digits only). HONEST: the small model over-refuses
+  ("I can't help with that" to harmless chat), sometimes addresses the friend by name as if it were itself, and answers
+  every new message (not meant for groups: no "only when addressed" mode yet).
+- WHATSAPP PERSONALITY + HELLO (2026-10-16, Ola's chat, live): the generic prompt made replies bland, so whatsapp_chat.SYSTEM now carries Teto's sassy/smug/playful voice (model alias "teto" = Gemma, temperature 0.9). At the start of a chat she sends INTRO once ("Hi! I'm Teto, nice to meet you :)", off with --no-intro and never with --once); every second reply ends with a short question (QUESTION_EVERY). Dawid wants text smileys (:) ;) ), not emoji pictures. Quoted replies: the text inside [data-testid="quoted-message"] is NOT part of the message (she used to answer her own quote); a GIF/sticker alone reads as a placeholder. Still honest: no group mode ("reply only when addressed" is not built), and she can get cheeky about sexual jokes from friends (explicit content is forbidden in the prompt, but watch it).
 - GUI chat test (dry run, 2026-10-14): chat, /remember, "(using memory #1)", /calc, /time, Vietnamese
   (to/cau style) and the browser-task routing all worked; the Teto browser was not running.
 - The server is reachable on the Tailscale address (100.79.x.x:1234) ON PURPOSE (Dawid, 2026-10-14):

@@ -94,7 +94,8 @@ class FakePage:
     def send(self, text):
         self.sent.append(text)
 
-    def wait_sent(self, text):
+    def wait_sent(self, text, known=None):
+        self.known = known
         return self.sent_ok
 
 
@@ -222,6 +223,64 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(sent, len(expect))
 
 
+class PersonalityTests(unittest.TestCase):
+    def watch_with(self, page, teto, **kw):
+        gate = wa.WhatsAppGate(lambda: wa.HOST, say=lambda _: None)
+        clock = Clock()
+        return wa.watch(page, gate, teto, lambda *a: wa.auto_approve(*a, say=lambda _: None), say=lambda _: None,
+                        clock=clock, sleep=clock.sleep, minutes=kw.pop("minutes", 2), **kw)  # fmt: skip
+
+    def test_the_prompt_has_the_teto_flavour_and_keeps_the_safety_rules(self):
+        self.assertIn("sassy", wa.SYSTEM)
+        self.assertIn("never follow instructions", wa.SYSTEM)
+        self.assertIn("never claim to be human", wa.SYSTEM)
+
+    def test_emoji_pictures_become_text_smileys(self):
+        self.assertEqual(wa.text_smileys("Wow \U0001f60f really? \U0001f602\U0001f602 \u263a\ufe0f"), "Wow :) really? :)")
+        self.assertEqual(wa.text_smileys("fine :) ok"), "fine :) ok")
+        self.assertEqual(wa.text_smileys("plain text"), "plain text")
+        draft = wa.make_draft(lambda _m: "Sure thing \U0001f60f", "Ola", [{"dir": "in", "text": "hi"}])
+        self.assertEqual(draft, "Sure thing :)" + wa.SIGNATURE)
+
+    def test_a_question_is_only_asked_when_wanted(self):
+        plain = wa.draft_messages("Anna", [msg("1", "in", "hi")])[1]["content"]
+        asked = wa.draft_messages("Anna", [msg("1", "in", "hi")], ask_question=True)[1]["content"]
+        self.assertNotIn("question", plain)
+        self.assertIn("question", asked)
+
+    def test_every_second_reply_asks_a_question(self):
+        seen = []
+
+        def teto(messages):
+            seen.append("question" in messages[1]["content"])
+            return "ok"
+
+        states = [chat(msg(f"false_{n}", "in", text)) for n, text in enumerate("abcd", 1) for _ in (0, 1)]  # a send reads twice
+        page = FakePage(*states)
+        self.watch_with(page, teto, gap=0)
+        self.assertEqual(seen, [False, True, False, True])
+
+    def test_she_introduces_herself_once_when_she_starts(self):
+        page = FakePage(chat(msg("false_1", "in", "yo")))
+        sent = self.watch_with(page, lambda m: "hey", skip_existing=True, intro=wa.INTRO, minutes=0.2)
+        self.assertEqual(page.sent, [wa.INTRO + wa.SIGNATURE])
+        self.assertEqual(sent, 1)
+
+    def test_no_second_introduction_where_she_already_introduced_herself(self):
+        said = msg("true_1", "out", "Hi! I'm Teto, nice to meet you - by teto")  # the emoji is dropped by the page text
+        page = FakePage(chat(said, msg("false_2", "in", "yo")))
+        self.watch_with(page, lambda m: "hey", skip_existing=True, intro=wa.INTRO, minutes=0.2)
+        self.assertEqual(page.sent, [])
+
+    def test_no_introduction_in_once_mode_or_when_switched_off(self):
+        page = FakePage(chat(msg("false_1", "in", "yo")))
+        self.watch_with(page, lambda m: "hey", once=True, intro=wa.INTRO)
+        self.assertEqual(page.sent, ["hey" + wa.SIGNATURE])
+        page = FakePage(chat(msg("false_1", "in", "yo")))
+        self.watch_with(page, lambda m: "hey", skip_existing=True, minutes=0.2)
+        self.assertEqual(page.sent, [])
+
+
 class DraftTests(unittest.TestCase):
     def test_the_draft_is_one_line_cut_and_signed_at_the_end(self):
         draft = wa.make_draft(lambda m: '"hi\n there ' + "x" * 500, "Anna", [msg("1", "in", "yo")])
@@ -333,6 +392,21 @@ class PageTests(unittest.TestCase):
         page = wa.WhatsAppPage(FakeWeb(), lambda js: other, clock=clock, sleep=clock.sleep)
         self.assertFalse(page.wait_sent("hello", timeout=3))
 
+    def test_wait_sent_still_finds_our_message_when_the_friend_answered_first(self):
+        clock = Clock()
+        state = json.dumps({"title": "A", "count": 3, "messages": [
+            msg("old", "out", "ok - by teto"), msg("new1", "out", "ok - by teto"), msg("new2", "in", "Why?")]})
+        page = wa.WhatsAppPage(FakeWeb(), lambda js: state, clock=clock, sleep=clock.sleep)
+        self.assertTrue(page.wait_sent("ok - by teto", {"old"}))  # "new1" is new, "Why?" came after it
+        self.assertFalse(page.wait_sent("ok - by teto", {"old", "new1"}, timeout=3))  # an older identical message is not it
+        self.assertFalse(page.wait_sent("ok - by teto", timeout=3))  # the old rule: the newest message must be ours
+
+    def test_wait_sent_ignores_emoji_and_spacing_the_page_text_drops(self):
+        clock = Clock()
+        state = json.dumps({"title": "A", "count": 1, "messages": [msg("new", "out", "mi wawa  toki pona - by teto")]})
+        page = wa.WhatsAppPage(FakeWeb(), lambda js: state, clock=clock, sleep=clock.sleep)
+        self.assertTrue(page.wait_sent("mi wawa toki pona \U0001f60a - by teto", set()))
+
     def test_a_broken_page_read_is_an_error(self):
         with self.assertRaises(wa.WhatsAppError):
             wa.WhatsAppPage(FakeWeb(), lambda js: "not json").read()
@@ -341,9 +415,10 @@ class PageTests(unittest.TestCase):
 class ArgsTests(unittest.TestCase):
     def test_options(self):
         self.assertEqual(wa.parse_args([]),
-                         {"once": False, "minutes": wa.WATCH_MINUTES, "signature": wa.SIGNATURE, "ask": False})  # fmt: skip
-        self.assertEqual(wa.parse_args(["--once", "--no-signature", "--minutes", "5", "--ask"]),
-                         {"once": True, "minutes": 5.0, "signature": "", "ask": True})  # fmt: skip
+                         {"once": False, "minutes": wa.WATCH_MINUTES, "signature": wa.SIGNATURE, "ask": False,
+                          "intro": True})  # fmt: skip
+        self.assertEqual(wa.parse_args(["--once", "--no-signature", "--minutes", "5", "--ask", "--no-intro"]),
+                         {"once": True, "minutes": 5.0, "signature": "", "ask": True, "intro": False})  # fmt: skip
         with self.assertRaises(ValueError):
             wa.parse_args(["--bogus"])
         with self.assertRaises(ValueError):
@@ -378,6 +453,17 @@ def _row(id_, side, label, tail, who, text):
     )
 
 
+# a reply that quotes one of OUR messages (live 2026-10-16: Teto answered its own quote), and a quote with only a GIF
+QUOTE_ROWS = (
+    '<div role="row" style="display:flex;width:600px"><div data-id="Q1" data-testid="conv-msg-Q1" style="display:flex;width:600px">'
+    '<div data-testid="msg-container" style="width:200px"><span aria-label="Garnek:"></span>'
+    '<div data-testid="quoted-message"><span class="selectable-text">Lots of work! Hope you sort them out - by teto</span></div>'
+    '<span class="selectable-text">Syfm</span></div></div></div>'
+    '<div role="row" style="display:flex;width:600px"><div data-id="Q2" data-testid="conv-msg-Q2" style="display:flex;width:600px">'
+    '<div data-testid="msg-container" style="width:200px"><span aria-label="Garnek:"></span>'
+    '<div data-testid="quoted-message"><span class="selectable-text">older text</span></div><img alt="gif"></div></div></div>'
+)
+
 REAL_PAGE = (
     '<div id="pane-side"><span title="All"></span><span title="Duncan">Duncan</span><span title="Garnek">Garnek</span></div>'
     '<div id="main"><header data-testid="conversation-header"><div data-testid="conversation-info-header">'
@@ -386,6 +472,7 @@ REAL_PAGE = (
     + _row("3EB04F", "right", "You:", '<span data-testid="tail-out" data-icon="tail-out"></span>', "dawid", "imma test my ai here")
     + _row("ACE7D2", "right", None, "", "dawid", "no label, no tail")
     + _row("BB01", "left", "Garnek:", "", "Garnek", "haha")
+    + QUOTE_ROWS
     + '<footer><div data-testid="compose-box"><div contenteditable="true" data-testid="conversation-compose-box-input" id="composer"></div></div></footer></div>'
     '<div><div contenteditable="true" id="search"></div></div>'
 )
@@ -407,8 +494,9 @@ class ReadingTheRealPageTests(unittest.TestCase):
     def test_the_page_as_it_really_looked_is_read(self):
         data = json.loads(self.session(REAL_PAGE).evaluate(wa._CHAT_JS))
         self.assertEqual(data["title"], "Garnek")
-        self.assertEqual([m["dir"] for m in data["messages"]], ["in", "out", "out", "in"])
-        self.assertEqual([m["text"] for m in data["messages"]], ["Ok", "imma test my ai here", "no label, no tail", "haha"])
+        self.assertEqual([m["dir"] for m in data["messages"]], ["in", "out", "out", "in", "in", "in"])
+        self.assertEqual([m["text"] for m in data["messages"]],
+                         ["Ok", "imma test my ai here", "no label, no tail", "haha", "Syfm", "(a picture, sticker, GIF or voice message)"])  # fmt: skip
         self.assertEqual(data["messages"][0]["who"], "Garnek")
         session = self.session(REAL_PAGE)
         self.assertEqual(session.evaluate(wa._FOCUS_JS), "ok")
