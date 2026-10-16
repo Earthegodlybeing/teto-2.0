@@ -272,7 +272,7 @@ class ChatGPTPage:
                 last = None
             self.sleep(POLL_SECONDS)
         raise DialogError(
-            f"no finished reply from ChatGPT within {timeout:.0f} s (a usage limit, a log-in or cookie "
+            f"no finished reply from {self.NAME} within {timeout:.0f} s (a usage limit, a log-in or cookie "
             f"screen, or the page changed?). The page: {self.diagnose()}"
         )
 
