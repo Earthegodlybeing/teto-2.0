@@ -167,8 +167,15 @@ _CHAT_JS = """(() => {
   const out = nodes.slice(-HISTORY).map((n, i) => {
     const holder = n.matches('[data-id]') ? n : (n.querySelector('[data-id]') || n.closest('[data-id]'));
     const id = (holder && holder.getAttribute('data-id')) || ('n' + (nodes.length - HISTORY + i));
-    const label = n.querySelector('span[aria-label$=":"]');  // "You:" on our messages, "<name>:" on theirs
-    const outgoing = n.classList.contains('message-out') || id.startsWith('true_') || !!n.querySelector('[data-icon="tail-out"]') || (!!label && /^you:?$/i.test(label.getAttribute('aria-label').trim()));
+    const label = n.querySelector('span[aria-label$=":"]');  // "You:" on our messages, "<name>:" on theirs (missing on some)
+    const row = n.getBoundingClientRect();
+    const box = n.querySelector('[data-testid="msg-container"]');
+    const bubble = box ? box.getBoundingClientRect() : null;
+    // what you SEE decides: our bubbles are on the right of the chat, theirs on the left (seen live 2026-10-16: a
+    // message of ours had no "You:" label, so labels and icons alone took it for theirs)
+    const outgoing = (bubble && bubble.width > 0 && row.width > 0)
+      ? (bubble.left + bubble.right) / 2 > (row.left + row.right) / 2
+      : (n.classList.contains('message-out') || id.startsWith('true_') || !!n.querySelector('[data-icon="tail-out"]') || (!!label && /^you:?$/i.test(label.getAttribute('aria-label').trim())));
     const pre = n.querySelector('[data-pre-plain-text]');
     const who = pre ? ((pre.getAttribute('data-pre-plain-text').match(/\\]\\s*(.*?):\\s*$/) || [])[1] || '') : '';
     const spans = Array.from(n.querySelectorAll('span.selectable-text'));
