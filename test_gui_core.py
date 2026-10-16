@@ -208,5 +208,169 @@ class ClassifyTests(unittest.TestCase):
                 self.assertEqual(gui_core.classify(line), expected)
 
 
+COLORS = {"teto": "#e", "miku": "#m", "neru": "#n", "you": "#y", "ok": "#o", "fail": "#f", "note": "#d",
+          "plain": "#p", "bg": "#b"}  # fmt: skip
+
+
+class RenderTests(unittest.TestCase):
+    def test_a_persona_line_gets_a_name_chip_and_escaped_text(self):
+        out = gui_core.render_line("Teto > <b>hi</b> & bye", "teto", COLORS, "Bahnschrift")
+        self.assertIn("background-color:#e", out)
+        self.assertIn("&nbsp;Teto&nbsp;", out)
+        self.assertIn("&lt;b&gt;hi&lt;/b&gt; &amp; bye", out)
+        self.assertNotIn("<b>hi", out)
+
+    def test_done_and_not_done_become_words(self):
+        self.assertIn(">Done</span>", gui_core.render_line("[done] opened notepad", "ok", COLORS))
+        self.assertIn(">Not done</span>", gui_core.render_line("[not done] no such button", "fail", COLORS))
+        self.assertIn("color:#d", gui_core.render_line("(a note)", "note", COLORS))
+        self.assertIn("line one<br>line two", gui_core.render_line("line one\nline two", "plain", COLORS))
+
+
+class JobTests(unittest.TestCase):
+    def test_every_job_has_a_script_that_exists_and_unique_ids(self):
+        self.assertEqual(len({job.id for job in gui_core.JOBS}), len(gui_core.JOBS))
+        for job in gui_core.JOBS:
+            self.assertTrue((gui_core.HERE / job.script).is_file(), job.script)
+
+    def test_chat_job_arguments(self):
+        job = gui_core.JOB_BY_ID["whatsapp"]
+        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--minutes", "10"])
+        values = {"ask": True, "minutes": "30", "no_signature": True}
+        self.assertEqual(gui_core.job_argv(job, values), ["--ask", "--minutes", "30", "--no-signature"])
+
+    def test_numbers_are_clamped_and_bad_numbers_fall_back(self):
+        job = gui_core.JOB_BY_ID["whatsapp"]
+        self.assertEqual(gui_core.job_argv(job, {"minutes": 99999})[-2:], ["--minutes", "240"])
+        self.assertEqual(gui_core.job_argv(job, {"minutes": "lots"})[-2:], ["--minutes", "10"])
+
+    def test_problem_text_is_one_argument_and_empty_means_the_default(self):
+        job = gui_core.JOB_BY_ID["code"]
+        self.assertEqual(gui_core.job_argv(job, {"problem": "  write\n fizzbuzz  "}), ["write fizzbuzz"])
+        self.assertEqual(gui_core.job_argv(job, {"problem": "   "}), [])
+        self.assertEqual(gui_core.job_argv(gui_core.JOB_BY_ID["wiki"], {}), ["--only", "1,2,3"])
+
+    def test_the_start_question_says_what_happens_by_itself(self):
+        job = gui_core.JOB_BY_ID["whatsapp"]
+        self.assertIn("by herself", gui_core.start_question(job, {}))
+        self.assertIn("waits for your answer", gui_core.start_question(job, {"ask": True}))
+        self.assertEqual(gui_core.start_question(gui_core.JOB_BY_ID["checks"], {}), "")
+
+    def test_only_one_browser_job_at_a_time(self):
+        job = gui_core.JOB_BY_ID["code"]
+        self.assertEqual(gui_core.browser_conflict(job, ["whatsapp"]), "WhatsApp chat")
+        self.assertEqual(gui_core.browser_conflict(job, ["checks"]), "")
+        self.assertEqual(gui_core.browser_conflict(gui_core.JOB_BY_ID["checks"], ["whatsapp"]), "")
+
+    def test_latest_log_is_the_newest_file(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            logs = Path(folder)
+            job = gui_core.JOB_BY_ID["code"]
+            self.assertIsNone(gui_core.latest_log(job, logs))
+            old, new = logs / "code_challenge-1.md", logs / "code_challenge-2.md"
+            old.write_text("a")
+            new.write_text("b")
+            os.utime(old, (1, 1))
+            self.assertEqual(gui_core.latest_log(job, logs), new)
+            (logs / "checks.txt").write_text("x")
+            self.assertEqual(gui_core.latest_log(gui_core.JOB_BY_ID["checks"], logs).name, "checks.txt")
+
+    def test_elapsed_text_and_pick_font(self):
+        self.assertEqual(gui_core.elapsed_text(9), "9 s")
+        self.assertEqual(gui_core.elapsed_text(184), "3 min 04 s")
+        self.assertEqual(gui_core.elapsed_text(3900), "1 h 05 min")
+        self.assertEqual(gui_core.pick_font(["Bahnschrift", "Segoe UI"], ["segoe ui", "Arial"]), "segoe ui")
+        self.assertEqual(gui_core.pick_font(["Nope", "Fallback"], []), "Fallback")
+
+
+class JobRunnerTests(unittest.TestCase):
+    """Real child processes (a tiny script), so reading, answering and stopping are tested for real."""
+
+    SCRIPT = (
+        "import sys, time\n"
+        "print('hello from the job')\n"
+        "sys.stdout.write('Send? [y/n]: ')\n"
+        "sys.stdout.flush()\n"
+        "answer = sys.stdin.readline().strip()\n"
+        "print('got ' + answer + ' \u00e9')\n"
+        "if answer == 'wait':\n"
+        "    time.sleep(60)\n"
+    )
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        Path(self.folder.name, "job.py").write_text(self.SCRIPT, encoding="utf-8")
+        self.events = []
+        self.done = threading.Event()
+
+        def emit(kind, payload):
+            self.events.append((kind, payload))
+            if "exit" in payload:
+                self.done.set()
+
+        self.runner = gui_core.JobRunner(emit, root=self.folder.name)
+        self.job = gui_core.Job("t", "Test job", "Checks", "job.py", "about", "", browser=False)
+
+    def text(self):
+        return "".join(p.get("text", "") for _, p in self.events)
+
+    def wait_for(self, words, seconds=10.0):
+        import time
+
+        end = time.monotonic() + seconds
+        while words not in self.text() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertIn(words, self.text())
+
+    def test_output_streams_a_question_without_newline_is_shown_and_answered(self):
+        self.assertTrue(self.runner.start(self.job, []))
+        self.assertFalse(self.runner.start(self.job, []))  # already running
+        self.wait_for("Send? [y/n]: ")  # shown before the line ends
+        self.assertTrue(self.runner.answer("t", "y"))
+        self.assertTrue(self.done.wait(10))
+        self.assertIn("got y \u00e9", self.text())
+        self.assertEqual(self.events[-1], ("job", {"id": "t", "exit": 0}))
+        self.assertEqual(self.runner.running(), [])
+        self.assertFalse(self.runner.answer("t", "y"))
+
+    def test_stop_ends_the_process(self):
+        self.runner.start(self.job, [])
+        self.wait_for("Send?")
+        self.runner.answer("t", "wait")
+        self.wait_for("got wait")
+        self.assertEqual(self.runner.stop_all(), ["t"])
+        self.assertTrue(self.done.wait(10))
+        self.assertNotEqual(self.events[-1][1]["exit"], 0)
+        self.assertFalse(self.runner.stop("t"))
+
+
+class BackgroundTests(unittest.TestCase):
+    def test_result_or_error_is_emitted(self):
+        got, done = [], threading.Event()
+
+        def emit(kind, payload):
+            got.append((kind, payload))
+            done.set()
+
+        gui_core.in_background(lambda: ["teto LOADED"], emit, "models")
+        self.assertTrue(done.wait(5))
+        done.clear()
+
+        def broken():
+            raise RuntimeError("offline")
+
+        gui_core.in_background(broken, emit, "models")
+        self.assertTrue(done.wait(5))
+        self.assertEqual(got, [("models", ["teto LOADED"]), ("models", ["[error] offline"])])
+
+
 if __name__ == "__main__":
     unittest.main()

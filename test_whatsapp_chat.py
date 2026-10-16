@@ -283,11 +283,26 @@ class PersonalityTests(unittest.TestCase):
 
 class DraftTests(unittest.TestCase):
     def test_the_draft_is_one_line_cut_and_signed_at_the_end(self):
-        draft = wa.make_draft(lambda m: '"hi\n there ' + "x" * 500, "Anna", [msg("1", "in", "yo")])
+        draft = wa.make_draft(lambda m: '"hi\n there ' + "x" * 1500, "Anna", [msg("1", "in", "yo")])
         self.assertTrue(draft.startswith("hi there"))
         self.assertTrue(draft.endswith(" - by teto"))
         self.assertNotIn("\n", draft)
         self.assertLessEqual(len(draft), wa.MAX_CHARS + len(wa.SIGNATURE))
+
+    def test_a_human_length_reply_is_not_cut(self):
+        text = " ".join(["word"] * 75) + "."  # about 75 words, like a real longer text
+        self.assertEqual(wa.make_draft(lambda m: text, "A", [], signature=""), text)
+
+    def test_a_too_long_reply_stops_after_its_last_full_sentence(self):
+        first = "Okay so " + "really " * 60 + "that is wild."
+        draft = wa.fit(first + " And then " + "more " * 200, wa.MAX_CHARS)
+        self.assertEqual(draft, first)
+        self.assertTrue(wa.fit("x" * 2000, 100).endswith("…"))  # no sentence end: cut with an ellipsis
+        self.assertLessEqual(len(wa.fit("Hi. " + "y" * 2000, 100)), 100)
+
+    def test_the_prompt_asks_for_human_length(self):
+        self.assertIn("never over 80 words", wa.SYSTEM)
+        self.assertNotIn("under 40 words", wa.SYSTEM)
 
     def test_no_signature_and_empty_draft(self):
         self.assertEqual(wa.make_draft(lambda m: "ok", "A", [], signature=""), "ok")

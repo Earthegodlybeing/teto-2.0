@@ -9,12 +9,26 @@
                    "confirm" description of an action waiting for yes/no
   classify       decides how a line of output should look
   step_number / busy_text   the "working... step 3 done - 34 s" label while a request runs
+  JOBS / job_argv / start_question / latest_log   the scripts the Jobs page can start
+  JobRunner      runs those scripts as separate processes and streams their output:
+                   emit("job", {"id", "text"}) for output, {"id", "exit"} when one ends
+  in_background  runs one slow call (for example the model list) off the window's thread
 Limit: stop() halts desktop actions and denies a pending question, but a model reply that
 is already being generated cannot be interrupted (the HTTP call just finishes).
 """
+import codecs
+import html
+import os
 import queue
 import re
+import subprocess
+import sys
 import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LOGS = HERE / "logs"
 
 
 class ConfirmBridge:
@@ -118,6 +132,32 @@ def classify(line):
     return "plain"
 
 
+_TAGS = (("[done]", "Done", "ok"), ("[not done]", "Not done", "fail"), ("[error]", "Error", "fail"))
+
+
+def _escape(text):
+    return html.escape(text).replace("\n", "<br>")
+
+
+def render_line(line, kind, colors, display="sans-serif"):
+    """One transcript entry as Qt rich text. Everything from outside is escaped (web pages name the elements
+    Teto talks about, so their text must never become markup)."""
+    if kind in ("teto", "miku", "neru", "you") and ">" in line:
+        name, body = line.split(">", 1)
+        chip = (f'<span style="background-color:{colors[kind]}; color:{colors["bg"]}; font-family:\'{display}\'; '
+                f'font-weight:600;">&nbsp;{_escape(name.strip())}&nbsp;</span>')  # fmt: skip
+        return (f'<p style="margin-top:18px; margin-bottom:2px; line-height:135%;">{chip}<br>'
+                f'<span style="color:{colors["plain"]};">{_escape(body.strip())}</span></p>')  # fmt: skip
+    for prefix, label, tag in _TAGS:
+        if line.startswith(prefix):
+            return (f'<p style="margin-top:8px; margin-bottom:0px;"><span style="color:{colors[tag]}; font-weight:600;">'
+                    f'{label}</span>&nbsp;&nbsp;<span style="color:{colors["plain"]};">{_escape(line[len(prefix):].strip())}'
+                    "</span></p>")  # fmt: skip
+    if kind == "note":
+        return f'<p style="margin-top:6px; margin-bottom:0px; color:{colors["note"]}; font-size:12px;">{_escape(line)}</p>'
+    return f'<p style="margin-top:6px; margin-bottom:0px; color:{colors.get(kind, colors["plain"])};">{_escape(line)}</p>'
+
+
 _STEP = re.compile(r"\(step (\d+)\)")
 
 
@@ -138,3 +178,253 @@ def busy_text(seconds, step=None):
     elif seconds >= 1:
         parts.append(f"{seconds} s")
     return "working..." + (" " + " - ".join(parts) if parts else "")
+
+
+def elapsed_text(seconds):
+    """'12 s', '3 min 04 s', '1 h 05 min' for how long a job has been running."""
+    seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"
+    if seconds >= 60:
+        return f"{seconds // 60} min {seconds % 60:02d} s"
+    return f"{seconds} s"
+
+
+# -- jobs: the scripts that run on their own -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Option:
+    key: str
+    label: str
+    kind: str  # "flag" (a switch), "number" (flag + whole number), "value" (flag + text), "text" (the free argument)
+    flag: str = ""
+    default: object = None
+    tip: str = ""
+    low: int = 1
+    high: int = 600
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    title: str
+    group: str
+    script: str
+    about: str  # what it does, in plain words
+    acts: str  # what it does by itself once started (shown before it starts)
+    options: tuple = ()
+    browser: bool = True  # needs the Teto browser's front tab (only one such job at a time)
+    log_prefix: str = ""  # logs/<prefix>-<time>.md, or a fixed file name
+    answers: bool = False  # it may ask questions in its output (y / n / quit buttons)
+
+
+_CHAT_OPTIONS = (
+    Option("ask", "Ask me before every send", "flag", "--ask", False,
+           "Teto shows each draft here and waits for y (send), n (skip), e (edit) or q (quit)."),
+    Option("minutes", "Watch for (minutes)", "number", "--minutes", 10, "How long Teto keeps watching the chat.", 1, 240),
+    Option("once", "Answer the newest message once, then stop", "flag", "--once", False),
+    Option("no_signature", "No \" - by teto\" at the end", "flag", "--no-signature", False),
+    Option("no_intro", "No \"Hi! I'm Teto\" first", "flag", "--no-intro", False),
+)  # fmt: skip
+
+
+def _problem(tip):
+    return Option("problem", "Problem (empty = the built-in one)", "text", "", "", tip)
+
+
+JOBS = (
+    Job("whatsapp", "WhatsApp chat", "Chat apps", "run_whatsapp.py",
+        "Teto answers new messages in the WhatsApp chat that is open in the Teto browser, in her own voice.",
+        "Teto will answer new messages by herself in the WhatsApp chat that is open and in front in the Teto browser "
+        "(at most 20 replies, 20 s apart, links and numbers are never sent).",
+        _CHAT_OPTIONS, log_prefix="whatsapp", answers=True),
+    Job("instagram", "Instagram chat", "Chat apps", "run_instagram.py",
+        "The same as WhatsApp, in the Instagram DM that is open in the Teto browser. Not tried live yet.",
+        "Teto will answer new messages by herself in the Instagram chat that is open and in front in the Teto browser "
+        "(at most 20 replies, 20 s apart, links and numbers are never sent).",
+        _CHAT_OPTIONS, log_prefix="instagram", answers=True),
+    Job("trio", "ChatGPT and DeepSeek", "AI meetups", "run_trio_dialog.py",
+        "Teto hosts ChatGPT and DeepSeek in two tabs and passes their answers back and forth until both agree.",
+        "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in).",
+        (_problem("A maths or logic problem with one right answer works best."),), log_prefix="trio_dialog"),
+    Job("code", "Code duel", "AI meetups", "run_code_challenge.py",
+        "Teto, ChatGPT and DeepSeek each write code, hunt for bugs in the others' code, then vote for the best.",
+        "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in). "
+        "Stopping early loses the talk log.",
+        (_problem("A small Python function to write, with examples."),), log_prefix="code_challenge"),
+    Job("chatgpt", "Teto and ChatGPT", "AI meetups", "run_chatgpt_dialog.py",
+        "Teto and ChatGPT solve one problem together, round by round.",
+        "Teto will type into chatgpt.com in the Teto browser by herself (ChatGPT must be logged in).",
+        (_problem("Any problem with a checkable answer."),), log_prefix="chatgpt_dialog"),
+    Job("deepseek", "Teto and DeepSeek", "AI meetups", "run_deepseek_dialog.py",
+        "Teto and DeepSeek solve one problem together, round by round.",
+        "Teto will type into chat.deepseek.com in the Teto browser by herself (DeepSeek must be logged in).",
+        (_problem("Any problem with a checkable answer."),), log_prefix="deepseek_dialog"),
+    Job("checks", "Tests and lint", "Checks", "run_checks.py",
+        "Runs every unit test, then ruff. Nothing is clicked or typed.",
+        "", browser=False, log_prefix="checks.txt"),
+    Job("wiki", "Wikipedia browsing test", "Checks", "run_wiki_live.py",
+        "Teto answers quiz questions by browsing Wikipedia in the Teto browser, to measure how well she browses.",
+        "Teto will click and type in the Teto browser by herself (Wikipedia only).",
+        (Option("only", "Questions", "value", "--only", "1,2,3", "Question numbers from evals/wiki_questions.json."),),
+        log_prefix="wiki_eval"),
+)  # fmt: skip
+JOB_BY_ID = {job.id: job for job in JOBS}
+
+
+def defaults(job):
+    return {option.key: option.default for option in job.options}
+
+
+def job_argv(job, values):
+    """The command-line arguments for the script, from the values on the page (missing = default)."""
+    args, free = [], []
+    for option in job.options:
+        value = values.get(option.key, option.default)
+        if option.kind == "flag":
+            if value:
+                args.append(option.flag)
+        elif option.kind == "number":
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                number = int(option.default)
+            args += [option.flag, str(min(max(number, option.low), option.high))]
+        elif option.kind == "value":
+            text = " ".join(str(value or "").split())
+            if text:
+                args += [option.flag, text]
+        elif option.kind == "text":
+            text = " ".join(str(value or "").split())
+            if text:
+                free.append(text)
+    return args + free
+
+
+def start_question(job, values):
+    """The yes/no question before a job starts, or "" for a job that does nothing by itself."""
+    if not job.acts:
+        return ""
+    if values.get("ask"):
+        return f"Start {job.title}? Teto drafts every reply and waits for your answer on this page before sending."
+    return f"Start {job.title}? {job.acts}"
+
+
+def latest_log(job, logs=LOGS):
+    """The newest log file this job wrote, or None."""
+    if not job.log_prefix:
+        return None
+    if "." in job.log_prefix:
+        path = logs / job.log_prefix
+        return path if path.is_file() else None
+    found = sorted(logs.glob(f"{job.log_prefix}-*.md"), key=lambda p: p.stat().st_mtime)
+    return found[-1] if found else None
+
+
+def browser_conflict(job, running):
+    """The title of a running job that needs the Teto browser too ("" when this one may start)."""
+    if not job.browser:
+        return ""
+    for other in running:
+        if other != job.id and JOB_BY_ID[other].browser:
+            return JOB_BY_ID[other].title
+    return ""
+
+
+class JobRunner:
+    """Starts job scripts as separate processes (their own safety gates stay in charge) and streams their
+    output back through emit("job", ...). One process per job id."""
+
+    def __init__(self, emit, *, popen=subprocess.Popen, python=sys.executable, root=HERE):
+        self._emit = emit
+        self._popen = popen
+        self._python = python
+        self._root = Path(root)
+        self._procs = {}
+        self._lock = threading.Lock()
+
+    def running(self):
+        with self._lock:
+            return [job_id for job_id, proc in self._procs.items() if proc.poll() is None]
+
+    def is_running(self, job_id):
+        return job_id in self.running()
+
+    def start(self, job, argv):
+        """False when this job is already running."""
+        with self._lock:
+            old = self._procs.get(job.id)
+            if old is not None and old.poll() is None:
+                return False
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            proc = self._popen(
+                [self._python, "-u", str(self._root / job.script), *argv], cwd=str(self._root), env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags,
+            )  # fmt: skip
+            self._procs[job.id] = proc
+        threading.Thread(target=self._read, args=(job.id, proc), daemon=True).start()
+        return True
+
+    def _read(self, job_id, proc):
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        stream = proc.stdout
+        while True:
+            chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+            if not chunk:
+                break
+            text = decoder.decode(chunk)
+            if text:
+                self._emit("job", {"id": job_id, "text": text.replace("\r\n", "\n")})
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            self._emit("job", {"id": job_id, "text": tail})
+        self._emit("job", {"id": job_id, "exit": proc.wait()})
+
+    def answer(self, job_id, text):
+        """Type a line into the job (for its y / n questions). False when it is not running."""
+        with self._lock:
+            proc = self._procs.get(job_id)
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            return False
+        try:
+            proc.stdin.write((text + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except OSError:
+            return False
+        return True
+
+    def stop(self, job_id):
+        """End the job's process at once. False when it was not running."""
+        with self._lock:
+            proc = self._procs.get(job_id)
+        if proc is None or proc.poll() is not None:
+            return False
+        proc.kill()
+        return True
+
+    def stop_all(self):
+        return [job_id for job_id in self.running() if self.stop(job_id)]
+
+
+def in_background(call, emit, kind):
+    """Run call() in a thread; emit(kind, result) afterwards, or emit(kind, ["[error] ..."]) if it raised."""
+
+    def run():
+        try:
+            result = call()
+        except Exception as exc:  # noqa: BLE001 - a status check must never break the window
+            result = [f"[error] {exc}"]
+        emit(kind, result)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def pick_font(candidates, available):
+    """The first family in candidates that this PC has (case does not matter), else the last candidate."""
+    have = {name.casefold(): name for name in available}
+    for name in candidates:
+        if name.casefold() in have:
+            return have[name.casefold()]
+    return candidates[-1]

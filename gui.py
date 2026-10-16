@@ -1,28 +1,49 @@
-"""gui.py - the Teto window (PySide6). All logic lives in gui_core.py; this is only widgets.
+"""gui.py - the Teto window (PySide6). Logic that can be tested without Qt lives in gui_core.py.
 
     pip install PySide6
-    python gui.py           # control requests are dry runs
-    python gui.py --live    # control requests really click and type (typing asks first)
+    python gui.py           # desktop and browser requests from the chat are dry runs
+    python gui.py --live    # they really click and type (typing asks first)
 
-Requests run in a background thread, so the window never freezes during a model swap.
-STOP halts desktop actions; a reply the model is already writing cannot be interrupted.
-Note: this window is itself on screen, so say "in opera, click ..." to aim control.
+Pages (the rail on the left):
+  Chat    Teto, Miku and Neru, plus every command (/agent, /do, /remember, /calc, /models ...)
+  Jobs    the scripts that run on their own: WhatsApp, Instagram, the ChatGPT/DeepSeek meetups, the code duel,
+          tests. Each runs as its own process with its own safety gates; its output streams onto the page and
+          questions it asks (WhatsApp --ask) are answered there. Only one browser job runs at a time.
+  Memory  what Teto keeps long-term: search, add, change, forget
+  Models  which LM Studio model each voice uses and what is loaded
+"Stop everything" (bottom left, always visible) halts the chat's desktop actions AND ends every running job.
+Chat requests run in a background thread, so the window never freezes during a model swap; a reply the model
+is already writing cannot be interrupted. This window is on screen too, so say "in opera, click ..." to aim.
 """
 import functools
-import html
 import sys
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -34,6 +55,7 @@ import chain
 import control
 import gui_core
 import hands
+import memory as memory_module
 import models
 import picker
 import toolbox
@@ -41,28 +63,101 @@ import webcontrol
 from main import Session, _open_memory
 
 PERSONAS = ("teto", "miku", "neru")
-COLORS = {
-    "teto": "#ff6b8b", "miku": "#39c5bb", "neru": "#e0b84c",
-    "ok": "#6fcf97", "fail": "#eb5757", "note": "#7d8590", "plain": "#d0d4da",
-    "you": "#8ab4ff",
+VOICES = {
+    "teto": "Chat, desktop and browser control",
+    "miku": "Fast coder",
+    "neru": "Heavy debugger (a big model: the first answer takes a while)",
+}
+# Warm graphite like a vocal-synth editor at night; each voice keeps its own track colour.
+THEME = {
+    "bg": "#1c1a1f", "rail": "#17151a", "panel": "#242128", "raised": "#2e2a33", "line": "#3b3642",
+    "text": "#ece6ea", "dim": "#a39aa6", "faint": "#6f6874",
+    "teto": "#e2445c", "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#9db4ff",
+    "ok": "#64c98b", "fail": "#f08a5b", "stop": "#d63a3a",
 }  # fmt: skip
-STYLE = """
-QMainWindow, QWidget { background: #14161a; color: #d0d4da; font-size: 14px; }
-QTextBrowser, QPlainTextEdit { background: #1b1e24; border: 1px solid #2a2e36;
-    border-radius: 6px; padding: 6px; }
-QPushButton { background: #232830; border: 1px solid #2f3540; border-radius: 6px;
-    padding: 6px 14px; }
-QPushButton:hover { background: #2b313b; }
-QPushButton:checked { background: #34405a; border-color: #8ab4ff; }
-QPushButton:disabled { color: #5b616b; }
-QPushButton#stop { background: #8b1e2d; border-color: #c0392b; color: white;
-    font-weight: bold; }
-QLabel#mode { font-weight: bold; padding: 0 8px; }
+COLORS = {**THEME, "note": THEME["dim"], "plain": THEME["text"]}  # the transcript's colours (gui_core.classify kinds)
+TINT = {"teto": "rgba(226, 68, 92, 0.16)", "miku": "rgba(60, 196, 184, 0.14)", "neru": "rgba(230, 186, 69, 0.14)"}
+FONTS = {
+    "ui": ("Segoe UI Variable Text", "Segoe UI", "Noto Sans", "DejaVu Sans"),
+    "display": ("Bahnschrift", "Segoe UI Variable Display", "Segoe UI Semibold", "DejaVu Sans"),
+    "mono": ("Cascadia Mono", "Cascadia Code", "Consolas", "DejaVu Sans Mono"),
+}
+COMMANDS = (  # chips under the message box: they put the command into the box, Enter sends it
+    ("/agent ", "Browser or desktop goal, step by step: /agent in opera, search youtube for lo-fi"),
+    ("/do ", "One desktop action right now: /do open notepad"),
+    ("/remember ", "Keep something long-term: /remember I like techno"),
+    ("/calc ", "Instant maths without a model: /calc 2*(3+4)"),
+    ("/time", "The date and time on this PC"),
+    ("/memories", "Everything Teto keeps, with numbers"),
+    ("/models", "Which model each voice uses and what is loaded"),
+    ("/tools", "The instant tools and whether they are on"),
+    ("/reset", "Clear this voice's chat history (long-term memories stay)"),
+)
+PAGES = ("Chat", "Jobs", "Memory", "Models")
+
+
+def make_style(fonts):
+    t = THEME
+    voices = "".join(
+        f"""
+QPushButton#voice_{n} {{ border-left: 4px solid {t[n]}; }}
+QPushButton#voice_{n}:checked {{ background: {TINT[n]}; color: {t['text']}; }}"""
+        for n in PERSONAS
+    )
+    return f"""
+QMainWindow, QWidget {{ background: {t['bg']}; color: {t['text']}; font-family: "{fonts['ui']}"; font-size: 14px; }}
+QFrame#rail, QFrame#rail QLabel {{ background: {t['rail']}; }}
+QLabel#brand {{ font-family: "{fonts['display']}"; font-size: 24px; font-weight: 600; color: {t['text']};
+    padding: 18px 16px 2px 16px; }}
+QLabel#brandsub {{ color: {t['faint']}; font-size: 12px; padding: 0 16px 14px 16px; }}
+QPushButton#nav {{ text-align: left; padding: 10px 16px; border: none; border-left: 3px solid transparent;
+    border-radius: 0; background: transparent; color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 16px; }}
+QPushButton#nav:hover {{ color: {t['text']}; background: {t['panel']}; }}
+QPushButton#nav:checked {{ color: {t['text']}; border-left-color: {t['teto']}; background: {t['panel']}; }}
+QLabel#modeDry {{ color: {t['ok']}; font-weight: 600; padding: 0 16px; }}
+QLabel#modeLive {{ color: {t['fail']}; font-weight: 600; padding: 0 16px; }}
+QLabel#railNote {{ color: {t['faint']}; font-size: 12px; padding: 2px 16px 0 16px; }}
+QPushButton#stop {{ background: {t['stop']}; border: 1px solid #f0605a; color: white; font-weight: 600;
+    font-size: 15px; padding: 11px; margin: 14px; border-radius: 6px; }}
+QPushButton#stop:hover {{ background: #e84a46; }}
+QLabel#title {{ font-family: "{fonts['display']}"; font-size: 26px; font-weight: 600; }}
+QLabel#about {{ color: {t['dim']}; }}
+QLabel#acts {{ color: {t['fail']}; }}
+QLabel#small, QLabel#busy {{ color: {t['dim']}; font-size: 12px; }}
+QTextBrowser {{ padding: 10px 16px; }}
+QPlainTextEdit, QLineEdit, QSpinBox, QComboBox, QListWidget, QTableWidget {{ padding: 6px; }}
+QTextBrowser, QPlainTextEdit, QLineEdit, QSpinBox, QComboBox, QListWidget, QTableWidget {{
+    background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 6px;
+    selection-background-color: #4a3a52; }}
+QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{ border-color: {t['dim']}; }}
+QPlainTextEdit#console {{ font-family: "{fonts['mono']}"; font-size: 13px; background: {t['rail']}; }}
+QPushButton {{ background: {t['raised']}; border: 1px solid {t['line']}; border-radius: 6px; padding: 7px 14px; }}
+QPushButton:hover {{ border-color: {t['dim']}; }}
+QPushButton:disabled {{ color: {t['faint']}; border-color: {t['panel']}; }}
+QPushButton#primary {{ background: {t['teto']}; border-color: {t['teto']}; color: white; font-weight: 600; }}
+QPushButton#primary:disabled {{ background: {t['raised']}; border-color: {t['line']}; color: {t['faint']}; }}
+QPushButton#chip {{ background: transparent; border: 1px solid {t['line']}; border-radius: 13px; padding: 3px 11px;
+    color: {t['dim']}; font-size: 13px; }}
+QPushButton#chip:hover {{ color: {t['text']}; border-color: {t['dim']}; }}
+QPushButton[voice="true"] {{ text-align: left; padding: 8px 14px; border-radius: 4px; background: {t['panel']};
+    color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 16px; }}{voices}
+QListWidget {{ padding: 4px; }}
+QListWidget::item {{ padding: 7px 8px; border-radius: 4px; }}
+QListWidget::item:selected {{ background: {t['raised']}; color: {t['text']}; }}
+QHeaderView::section {{ background: {t['rail']}; color: {t['dim']}; border: none; padding: 6px; }}
+QTableWidget {{ gridline-color: {t['line']}; }}
+QCheckBox {{ spacing: 8px; }}
+QToolTip {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['line']}; }}
 """
 
 
+def choose_fonts():
+    families = QFontDatabase.families()
+    return {role: gui_core.pick_font(names, families) for role, names in FONTS.items()}
+
+
 class Signals(QObject):
-    """One thread-safe channel: the worker thread emits, the window slot runs on the UI."""
+    """One thread-safe channel: worker threads emit, the window slot runs on the UI thread."""
 
     event = Signal(str, object)
 
@@ -80,100 +175,252 @@ class PromptBox(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+def _label(text, name=None, wrap=False):
+    label = QLabel(text)
+    if name:
+        label.setObjectName(name)
+    label.setWordWrap(wrap)
+    return label
+
+
+def ask_yes_no(parent, title, text):
+    """A yes/no question in plain text (web pages name things, so no markup), No by default."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle(title)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    box.setDefaultButton(QMessageBox.StandardButton.No)  # Enter means no
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    return box.exec() == QMessageBox.StandardButton.Yes
+
+
+class JobView:
+    """The widgets of one job on the Jobs page (one per job, so each keeps its own output)."""
+
+    def __init__(self, job):
+        self.job = job
+        self.inputs = {}
+        self.page = QWidget()
+        self.state = _label("Not running", "small")
+        self.start_button = QPushButton("Start")
+        self.start_button.setObjectName("primary")
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setEnabled(False)
+        self.log_button = QPushButton("Open newest log")
+        self.console = QPlainTextEdit()
+        self.console.setObjectName("console")
+        self.console.setReadOnly(True)
+        self.console.setMaximumBlockCount(5000)
+        self.console.setPlaceholderText("Output appears here once it runs.")
+        self.answer = QLineEdit()
+        self.answer.setPlaceholderText("Answer the job here and press Enter")
+        self.answer_buttons = {}
+        self.started = None
+        self.stopped_by_you = False
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, engine, signals, *, live):
+    def __init__(self, engine, signals, *, live, runner=None):
         super().__init__()
         self.engine = engine
+        self.signals = signals
+        self.live = live
+        self.runner = runner or gui_core.JobRunner(signals.event.emit)
+        session = getattr(engine, "session", None)
+        self.store = getattr(session, "memory", None)  # memory.MemoryStore or None
+        self.manager = getattr(session, "manager", None)  # models.ModelManager or None
+        self.fonts = choose_fonts()
+        self.log_lines = []  # the transcript as plain text (Copy log)
         self.setWindowTitle("Teto 2.0")
-        self.resize(760, 640)
+        self.resize(1180, 760)
+        self.setMinimumSize(920, 600)
 
-        self.persona_buttons = {}
-        group = QButtonGroup(self)
-        top = QHBoxLayout()
-        for name in PERSONAS:
-            button = QPushButton(name.capitalize())
-            button.setCheckable(True)
-            button.clicked.connect(functools.partial(self.switch_persona, name))
-            group.addButton(button)
-            self.persona_buttons[name] = button
-            top.addWidget(button)
-        top.addStretch(1)
-        self.mode = QLabel("LIVE" if live else "DRY RUN")
-        self.mode.setObjectName("mode")
-        self.mode.setStyleSheet(f"color: {'#eb5757' if live else '#6fcf97'};")
-        self.mode.setToolTip(
-            "LIVE: control really clicks and types. DRY RUN: it only describes."
-        )
-        top.addWidget(self.mode)
-        self.copy_button = QPushButton("Copy log")
-        self.copy_button.setToolTip("Copy the whole conversation as text (for pasting into a bug report)")
-        self.copy_button.clicked.connect(self.copy_log)
-        top.addWidget(self.copy_button)
-        self.stop_button = QPushButton("STOP control")
-        self.stop_button.setObjectName("stop")
-        self.stop_button.clicked.connect(self.engine.stop)
-        top.addWidget(self.stop_button)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._chat_page())
+        self.pages.addWidget(self._jobs_page())
+        self.pages.addWidget(self._memory_page())
+        self.pages.addWidget(self._models_page())
 
-        self.transcript = QTextBrowser()
-        self.transcript.setOpenLinks(False)
-        self.prompt = PromptBox()
-        self.prompt.setFixedHeight(76)
-        self.prompt.setPlaceholderText("Message Teto... (Enter sends, Shift+Enter new line)")
-        self.prompt.submitted.connect(self.send)
-        self.send_button = QPushButton("Send")
-        self.send_button.clicked.connect(self.send)
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.prompt, 1)
-        bottom.addWidget(self.send_button)
-
-        self.status = QLabel("Loaded model: ...")
-        self.busy = QLabel("")
-        status_row = QHBoxLayout()
-        status_row.addWidget(self.status)
-        status_row.addStretch(1)
-        status_row.addWidget(self.busy)
-
-        layout = QVBoxLayout()
-        layout.addLayout(top)
-        layout.addWidget(self.transcript, 1)
-        layout.addLayout(bottom)
-        layout.addLayout(status_row)
+        root = QHBoxLayout()
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._rail())
+        root.addWidget(self.pages, 1)
         central = QWidget()
-        central.setLayout(layout)
+        central.setLayout(root)
         self.setCentralWidget(central)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(make_style(self.fonts))
 
-        self._busy_since = None  # when the running request started (None while idle)
+        self._busy_since = None  # when the running chat request started (None while idle)
         self._last_step = None  # the last "(step N)" line seen during this request
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.tick)
 
         self.persona_buttons["teto"].setChecked(True)
+        self._show_voice("teto")
+        self.show_page("Chat")
         signals.event.connect(self.on_event)
-        self.add_line("(Enter sends. /agent <goal> works step by step. /models shows the model. STOP aborts.)")
+        self.add_line("(Enter sends, Shift+Enter makes a new line. The chips below put a command in the box.)")
 
-    # -- output ---------------------------------------------------------------------
+    # -- the rail ------------------------------------------------------------------------------------
+    def _rail(self):
+        rail = QFrame()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(216)
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(_label("Teto 2.0", "brand"))
+        layout.addWidget(_label("on Dawid's PC", "brandsub"))
+        self.nav = {}
+        group = QButtonGroup(rail)
+        for name in PAGES:
+            button = QPushButton(name)
+            button.setObjectName("nav")
+            button.setCheckable(True)
+            button.clicked.connect(functools.partial(self.show_page, name))
+            group.addButton(button)
+            self.nav[name] = button
+            layout.addWidget(button)
+        layout.addStretch(1)
+        self.mode = _label("Live" if self.live else "Dry run", "modeLive" if self.live else "modeDry")
+        self.mode.setToolTip("Live: chat requests really click and type. Dry run: they only describe. "
+                             "Jobs always act for real.")  # fmt: skip
+        layout.addWidget(self.mode)
+        layout.addWidget(_label("Chat requests really click and type." if self.live
+                                else "Chat requests only describe what they would do.", "railNote", wrap=True))  # fmt: skip
+        self.status = _label("Loaded model: ...", "railNote", wrap=True)
+        layout.addWidget(self.status)
+        self.stop_button = QPushButton("■  Stop everything")
+        self.stop_button.setObjectName("stop")
+        self.stop_button.setToolTip("Stops the chat's desktop actions and ends every running job. "
+                                    "Ctrl+Alt+Q or the mouse in the top-left corner work too.")  # fmt: skip
+        self.stop_button.clicked.connect(self.stop_everything)
+        layout.addWidget(self.stop_button)
+        return rail
+
+    def show_page(self, name):
+        self.pages.setCurrentIndex(PAGES.index(name))
+        self.nav[name].setChecked(True)
+        if name == "Memory":
+            self.refresh_memories()
+        elif name == "Models" and not self._models_loaded:
+            self.refresh_models()
+
+    def stop_everything(self):
+        self.engine.stop()
+        stopped = self.runner.stop_all()
+        for job_id in stopped:
+            self.job_views[job_id].stopped_by_you = True
+        if stopped:
+            titles = ", ".join(gui_core.JOB_BY_ID[j].title for j in stopped)
+            self.add_line(f"(stopped the jobs: {titles})", "note")
+
+    # -- chat page -----------------------------------------------------------------------------------
+    def _chat_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.persona_buttons = {}
+        group = QButtonGroup(page)
+        for name in PERSONAS:
+            button = QPushButton(name.capitalize())
+            button.setObjectName(f"voice_{name}")
+            button.setProperty("voice", True)
+            button.setCheckable(True)
+            button.setMinimumWidth(110)
+            button.setToolTip(VOICES[name])
+            button.clicked.connect(functools.partial(self.switch_persona, name))
+            group.addButton(button)
+            self.persona_buttons[name] = button
+            top.addWidget(button)
+        self.voice_about = _label("", "small")
+        top.addSpacing(10)
+        top.addWidget(self.voice_about, 1)
+        self.copy_button = QPushButton("Copy log")
+        self.copy_button.setToolTip("Copy the whole conversation as text (for a bug report)")
+        self.copy_button.clicked.connect(self.copy_log)
+        top.addWidget(self.copy_button)
+        layout.addLayout(top)
+
+        self.transcript = QTextBrowser()
+        self.transcript.setOpenLinks(False)
+        layout.addWidget(self.transcript, 1)
+
+        self.busy = _label("", "busy")
+        layout.addWidget(self.busy)
+
+        bottom = QHBoxLayout()
+        self.prompt = PromptBox()
+        self.prompt.setFixedHeight(80)
+        self.prompt.submitted.connect(self.send)
+        self.send_button = QPushButton("Send")
+        self.send_button.setObjectName("primary")
+        self.send_button.setFixedHeight(80)
+        self.send_button.setMinimumWidth(96)
+        self.send_button.clicked.connect(self.send)
+        bottom.addWidget(self.prompt, 1)
+        bottom.addWidget(self.send_button)
+        layout.addLayout(bottom)
+
+        chips = QHBoxLayout()
+        chips.setSpacing(6)
+        self.chips = {}
+        for text, tip in COMMANDS:
+            chip = QPushButton(text.strip())
+            chip.setObjectName("chip")
+            chip.setToolTip(tip)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.clicked.connect(functools.partial(self.put_command, text))
+            self.chips[text.strip()] = chip
+            chips.addWidget(chip)
+        chips.addStretch(1)
+        layout.addLayout(chips)
+        return page
+
+    def _show_voice(self, name):
+        self.voice_about.setText(VOICES.get(name, ""))
+        self.prompt.setPlaceholderText(f"Message {name.capitalize()}...")
+
+    def put_command(self, text):
+        """Put a command at the start of the message box (what was typed stays after it)."""
+        typed = self.prompt.toPlainText().strip()
+        self.prompt.setPlainText(text + typed if text.endswith(" ") else text)
+        self.prompt.moveCursor(QTextCursor.MoveOperation.End)
+        self.prompt.setFocus()
+
     def add_line(self, line, kind=None):
         step = gui_core.step_number(line)
         if step is not None:
             self._last_step = step
         kind = kind or gui_core.classify(line)
-        body = html.escape(line).replace("\n", "<br>")
-        self.transcript.append(f'<span style="color:{COLORS[kind]}">{body}</span>')
+        self.log_lines.append(line)
+        self.transcript.append(gui_core.render_line(line, kind, COLORS, self.fonts["display"]))
+
+    def log_text(self):
+        return "\n".join(self.log_lines)
 
     def copy_log(self):
         """Put the whole transcript on the clipboard (the person pastes it somewhere)."""
-        text = self.transcript.toPlainText()
+        text = self.log_text()
         QApplication.clipboard().setText(text)
         self.add_line(f"(copied the log: {len(text.splitlines())} lines)", "note")
 
     def tick(self):
-        """Once a second while busy: how long it has been working and the last finished step."""
+        """Once a second: how long the chat request has been working, and how long each job runs."""
         if self._busy_since is not None:
             self.busy.setText(gui_core.busy_text(time.monotonic() - self._busy_since, self._last_step))
+        for view in self.job_views.values():
+            if view.started is not None:
+                view.state.setText(f"Running for {gui_core.elapsed_text(time.monotonic() - view.started)}")
 
-    # -- input ----------------------------------------------------------------------
     def send(self):
         text = self.prompt.toPlainText().strip()
         if not text:
@@ -188,7 +435,392 @@ class MainWindow(QMainWindow):
         if not self.engine.submit(f"/{name}"):
             self.add_line("(wait for the current request before switching)", "note")
 
-    # -- events from the worker thread ----------------------------------------------
+    # -- jobs page -----------------------------------------------------------------------------------
+    def _jobs_page(self):
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(18)
+
+        self.job_list = QListWidget()
+        self.job_list.setFixedWidth(230)
+        self.job_items = {}
+        group = None
+        for job in gui_core.JOBS:
+            if job.group != group:
+                group = job.group
+                header = QListWidgetItem(group)
+                header.setFlags(Qt.ItemFlag.NoItemFlags)
+                header.setForeground(QColor(THEME["faint"]))
+                self.job_list.addItem(header)
+            item = QListWidgetItem(job.title)
+            item.setData(Qt.ItemDataRole.UserRole, job.id)
+            self.job_list.addItem(item)
+            self.job_items[job.id] = item
+        layout.addWidget(self.job_list)
+
+        self.job_stack = QStackedWidget()
+        self.job_views = {}
+        for job in gui_core.JOBS:
+            view = self._job_view(job)
+            self.job_views[job.id] = view
+            self.job_stack.addWidget(view.page)
+        layout.addWidget(self.job_stack, 1)
+        self.job_clock = QTimer(self)
+        self.job_clock.setInterval(1000)
+        self.job_clock.timeout.connect(self.tick)
+        self.job_list.currentItemChanged.connect(self._job_selected)
+        self.job_list.setCurrentItem(self.job_items[gui_core.JOBS[0].id])
+        return page
+
+    def _job_view(self, job):
+        view = JobView(job)
+        layout = QVBoxLayout(view.page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(_label(job.title, "title"))
+        layout.addWidget(_label(job.about, "about", wrap=True))
+        if job.acts:
+            layout.addWidget(_label(f"Acts for real: {job.acts}", "acts", wrap=True))
+
+        if job.options:
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(14)
+            grid.setVerticalSpacing(6)
+            for row, option in enumerate(job.options):
+                if option.kind == "flag":
+                    widget = QCheckBox(option.label)
+                    widget.setChecked(bool(option.default))
+                    grid.addWidget(widget, row, 0, 1, 2)
+                else:
+                    if option.kind == "number":
+                        widget = QSpinBox()
+                        widget.setRange(option.low, option.high)
+                        widget.setValue(int(option.default))
+                        widget.setFixedWidth(110)
+                    else:
+                        widget = QLineEdit()
+                        if option.kind == "value":
+                            widget.setText(str(option.default or ""))
+                        else:
+                            widget.setPlaceholderText("the built-in problem")
+                    grid.addWidget(_label(option.label), row, 0)
+                    if option.kind == "number":
+                        grid.addWidget(widget, row, 1, Qt.AlignmentFlag.AlignLeft)
+                    else:
+                        grid.addWidget(widget, row, 1)
+                widget.setToolTip(option.tip)
+                view.inputs[option.key] = widget
+            grid.setColumnStretch(1, 1)
+            layout.addSpacing(6)
+            layout.addLayout(grid)
+
+        buttons = QHBoxLayout()
+        view.start_button.clicked.connect(functools.partial(self.start_job, job.id))
+        view.stop_button.clicked.connect(functools.partial(self.stop_job, job.id))
+        view.log_button.clicked.connect(functools.partial(self.open_log, job.id))
+        buttons.addWidget(view.start_button)
+        buttons.addWidget(view.stop_button)
+        buttons.addSpacing(10)
+        buttons.addWidget(view.state)
+        buttons.addStretch(1)
+        buttons.addWidget(view.log_button)
+        layout.addSpacing(6)
+        layout.addLayout(buttons)
+        layout.addWidget(view.console, 1)
+
+        if job.answers:  # only the chat jobs ask questions (with "Ask me before every send")
+            answer = QHBoxLayout()
+            view.answer.returnPressed.connect(functools.partial(self.answer_job, job.id))
+            answer.addWidget(view.answer, 1)
+            for key, label in (("y", "Send (y)"), ("n", "Skip (n)"), ("e", "Edit (e)"), ("q", "Quit (q)")):
+                button = QPushButton(label)
+                button.setToolTip("Answers Teto's question when \"Ask me before every send\" is on")
+                button.clicked.connect(functools.partial(self.answer_job, job.id, key))
+                view.answer_buttons[key] = button
+                answer.addWidget(button)
+            layout.addLayout(answer)
+            self._answers_enabled(view, False)
+        return view
+
+    @staticmethod
+    def _answers_enabled(view, enabled):
+        for widget in (view.answer, *view.answer_buttons.values()):
+            widget.setEnabled(enabled)
+
+    def _job_selected(self, item, _previous=None):
+        job_id = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if job_id in self.job_views:
+            self.job_stack.setCurrentWidget(self.job_views[job_id].page)
+
+    def select_job(self, job_id):
+        self.show_page("Jobs")
+        self.job_list.setCurrentItem(self.job_items[job_id])
+
+    def job_values(self, job_id):
+        values = {}
+        for key, widget in self.job_views[job_id].inputs.items():
+            if isinstance(widget, QCheckBox):
+                values[key] = widget.isChecked()
+            elif isinstance(widget, QSpinBox):
+                values[key] = widget.value()
+            else:
+                values[key] = widget.text()
+        return values
+
+    def _console(self, job_id, text):
+        console = self.job_views[job_id].console
+        console.moveCursor(QTextCursor.MoveOperation.End)
+        console.insertPlainText(text)
+        console.moveCursor(QTextCursor.MoveOperation.End)
+
+    def start_job(self, job_id, *, confirm=None):
+        """Start one job after the yes/no question (the question is skipped for jobs that do nothing by themselves)."""
+        job, view = gui_core.JOB_BY_ID[job_id], self.job_views[job_id]
+        confirm = confirm or (lambda text: ask_yes_no(self, "Start a job", text))
+        if self.runner.is_running(job_id):
+            return False
+        other = gui_core.browser_conflict(job, self.runner.running())
+        if other:
+            self._console(job_id, f"\n(Stop \"{other}\" first: both need the Teto browser's front tab.)\n")
+            return False
+        values = self.job_values(job_id)
+        question = gui_core.start_question(job, values)
+        if question and not confirm(question):
+            return False
+        argv = gui_core.job_argv(job, values)
+        if not self.runner.start(job, argv):
+            return False
+        view.started, view.stopped_by_you = time.monotonic(), False
+        shown = " ".join([job.script, *(f'"{a}"' if " " in a else a for a in argv)])
+        self._console(job_id, f"\n$ {shown}\n")
+        self._job_running(job_id, True)
+        return True
+
+    def stop_job(self, job_id):
+        if self.runner.stop(job_id):
+            self.job_views[job_id].stopped_by_you = True
+
+    def answer_job(self, job_id, text=None):
+        view = self.job_views[job_id]
+        text = view.answer.text().strip() if text is None else text
+        if not text:
+            return
+        if self.runner.answer(job_id, text):
+            self._console(job_id, f"{text}\n")
+            view.answer.clear()
+        else:
+            self._console(job_id, "\n(the job is not running, so nothing was sent)\n")
+
+    def open_log(self, job_id):
+        path = gui_core.latest_log(gui_core.JOB_BY_ID[job_id])
+        if path is None:
+            self._console(job_id, "\n(no log from this job yet)\n")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _job_running(self, job_id, running):
+        view = self.job_views[job_id]
+        view.start_button.setEnabled(not running)
+        view.stop_button.setEnabled(running)
+        for widget in view.inputs.values():
+            widget.setEnabled(not running)
+        self._answers_enabled(view, running)
+        item = self.job_items[job_id]
+        item.setText(("●  " if running else "") + view.job.title)
+        item.setForeground(QColor(THEME["ok"] if running else THEME["text"]))
+        count = len(self.runner.running())
+        self.nav["Jobs"].setText(f"Jobs   {count} running" if count else "Jobs")
+        if count and not self.job_clock.isActive():
+            self.job_clock.start()
+        elif not count:
+            self.job_clock.stop()
+        if running:
+            view.state.setText("Running")
+
+    def _job_event(self, payload):
+        job_id = payload.get("id")
+        if job_id not in self.job_views:
+            return
+        if "text" in payload:
+            self._console(job_id, payload["text"])
+            return
+        view, code = self.job_views[job_id], payload.get("exit")
+        view.started = None
+        self._job_running(job_id, False)
+        if view.stopped_by_you:
+            view.state.setText("Stopped by you")
+        elif code == 0:
+            view.state.setText("Finished")
+        else:
+            view.state.setText(f"Ended with a problem (exit code {code})")
+        self._console(job_id, f"\n({view.state.text().lower()})\n")
+
+    # -- memory page ---------------------------------------------------------------------------------
+    def _memory_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(10)
+        layout.addWidget(_label("Memory", "title"))
+        layout.addWidget(_label("What Teto keeps between chats. She only saves what you ask her to, and never "
+                                "passwords, keys or card numbers.", "about", wrap=True))  # fmt: skip
+
+        search = QHBoxLayout()
+        self.memory_search = QLineEdit()
+        self.memory_search.setPlaceholderText("Search memories (empty shows all)")
+        self.memory_search.returnPressed.connect(self.refresh_memories)
+        self.memory_search_button = QPushButton("Search")
+        self.memory_search_button.clicked.connect(self.refresh_memories)
+        search.addWidget(self.memory_search, 1)
+        search.addWidget(self.memory_search_button)
+        layout.addLayout(search)
+
+        self.memory_table = QTableWidget(0, 4)
+        self.memory_table.setHorizontalHeaderLabels(["#", "Kind", "Memory", "Saved"])
+        self.memory_table.verticalHeader().setVisible(False)
+        self.memory_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.memory_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.memory_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        header = self.memory_table.horizontalHeader()
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        for column in (0, 1, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.memory_table, 1)
+
+        actions = QHBoxLayout()
+        self.memory_kind = QComboBox()
+        self.memory_kind.addItems(list(memory_module.KINDS))
+        self.memory_text = QLineEdit()
+        self.memory_text.setPlaceholderText("Something to keep, e.g. I like techno")
+        self.memory_text.returnPressed.connect(self.add_memory)
+        self.memory_add = QPushButton("Remember")
+        self.memory_add.setObjectName("primary")
+        self.memory_add.clicked.connect(self.add_memory)
+        self.memory_fix = QPushButton("Change text")
+        self.memory_fix.clicked.connect(self.fix_memory)
+        self.memory_forget = QPushButton("Forget")
+        self.memory_forget.clicked.connect(self.forget_memory)
+        actions.addWidget(self.memory_kind)
+        actions.addWidget(self.memory_text, 1)
+        actions.addWidget(self.memory_add)
+        actions.addSpacing(16)
+        actions.addWidget(self.memory_fix)
+        actions.addWidget(self.memory_forget)
+        layout.addLayout(actions)
+        self.memory_note = _label("", "small", wrap=True)
+        layout.addWidget(self.memory_note)
+        if self.store is None:
+            for widget in (self.memory_search, self.memory_search_button, self.memory_kind, self.memory_text,
+                           self.memory_add, self.memory_fix, self.memory_forget):  # fmt: skip
+                widget.setEnabled(False)
+            self.memory_note.setText("Long-term memory is off (config.MEMORY_ENABLED) or its file could not be opened.")
+        return page
+
+    def refresh_memories(self):
+        if self.store is None:
+            return
+        words = self.memory_search.text().strip()
+        try:
+            found = self.store.search(words, limit=50) if words else self.store.all()
+        except (memory_module.MemoryProblem, memory_module.sqlite3.Error) as exc:
+            self.memory_note.setText(f"Could not read the memory: {exc}")
+            return
+        self.memory_table.setRowCount(len(found))
+        for row, kept in enumerate(found):
+            for column, value in enumerate((f"{kept.id}", kept.kind, kept.text, kept.created[:10])):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, kept.id)
+                self.memory_table.setItem(row, column, item)
+        if not found:
+            self.memory_note.setText("Nothing matches." if words else "Nothing kept yet. Add something below.")
+        else:
+            self.memory_note.setText(f"{len(found)} shown." if words else f"{len(found)} kept.")
+
+    def selected_memory(self):
+        row = self.memory_table.currentRow()
+        item = self.memory_table.item(row, 0) if row >= 0 else None
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def add_memory(self):
+        text = self.memory_text.text().strip()
+        if self.store is None or not text:
+            return
+        try:
+            number, new = self.store.add(text, self.memory_kind.currentText(), source="you (window)")
+        except (memory_module.MemoryProblem, memory_module.sqlite3.Error) as exc:
+            self.memory_note.setText(f"Not saved: {exc}")
+            return
+        self.memory_text.clear()
+        self.refresh_memories()
+        self.memory_note.setText(f"Remembered as #{number}." if new else f"Already kept, as #{number}.")
+
+    def fix_memory(self, *, ask=None):
+        number = self.selected_memory()
+        if self.store is None or number is None:
+            self.memory_note.setText("Pick a memory in the list first.")
+            return
+        old = self.store.get(number)
+        ask = ask or (lambda: QInputDialog.getText(self, "Change memory", f"New text for #{number}:",
+                                                   QLineEdit.EchoMode.Normal, old.text))  # fmt: skip
+        text, ok = ask()
+        if not ok or not text.strip() or text.strip() == old.text:
+            return
+        try:
+            self.store.update(number, text)
+        except (memory_module.MemoryProblem, memory_module.sqlite3.Error) as exc:
+            self.memory_note.setText(f"Not changed: {exc}")
+            return
+        self.refresh_memories()
+        self.memory_note.setText(f"Changed #{number}.")
+
+    def forget_memory(self, *, confirm=None):
+        number = self.selected_memory()
+        if self.store is None or number is None:
+            self.memory_note.setText("Pick a memory in the list first.")
+            return
+        old = self.store.get(number)
+        confirm = confirm or (lambda text: ask_yes_no(self, "Forget", text))
+        if not confirm(f"Forget #{number}? \"{old.text}\" This cannot be undone."):
+            return
+        self.store.delete(number)
+        self.refresh_memories()
+        self.memory_note.setText(f"Forgot #{number}.")
+
+    # -- models page ---------------------------------------------------------------------------------
+    def _models_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(10)
+        layout.addWidget(_label("Models", "title"))
+        layout.addWidget(_label("Each voice is its own model in LM Studio. Switching voices loads another one, "
+                                "which takes a while the first time.", "about", wrap=True))  # fmt: skip
+        self.models_text = QPlainTextEdit()
+        self.models_text.setObjectName("console")
+        self.models_text.setReadOnly(True)
+        layout.addWidget(self.models_text, 1)
+        row = QHBoxLayout()
+        self.models_button = QPushButton("Refresh")
+        self.models_button.clicked.connect(self.refresh_models)
+        row.addWidget(self.models_button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self._models_loaded = False
+        if self.manager is None:
+            self.models_button.setEnabled(False)
+            self.models_text.setPlainText("The model manager is not running.")
+        return page
+
+    def refresh_models(self):
+        if self.manager is None:
+            return
+        self._models_loaded = True
+        self.models_button.setEnabled(False)
+        self.models_text.setPlainText("Asking LM Studio...")
+        gui_core.in_background(self.manager.status_lines, self.signals.event.emit, "models")
+
+    # -- events from worker threads ------------------------------------------------------------------
     def on_event(self, kind, payload):
         if kind == "lines":
             for line in payload:
@@ -199,10 +831,15 @@ class MainWindow(QMainWindow):
             self.apply_state(payload)
         elif kind == "confirm":
             self.ask(payload)
+        elif kind == "job":
+            self._job_event(payload)
+        elif kind == "models":
+            self.models_text.setPlainText("\n".join(payload))
+            self.models_button.setEnabled(True)
 
     def apply_state(self, state):
         busy = state["busy"]
-        for widget in (self.prompt, self.send_button, *self.persona_buttons.values()):
+        for widget in (self.prompt, self.send_button, *self.persona_buttons.values(), *self.chips.values()):
             widget.setEnabled(not busy)
         if busy and self._busy_since is None:
             self._busy_since, self._last_step = time.monotonic(), None
@@ -214,26 +851,25 @@ class MainWindow(QMainWindow):
         button = self.persona_buttons.get(state["persona"])
         if button is not None:
             button.setChecked(True)
+            self._show_voice(state["persona"])
         if state["status"] is not None:
             self.status.setText(f"Loaded model: {state['status']}")
         if not busy:
             self.prompt.setFocus()
 
     def ask(self, description):
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Teto asks")
-        # Plain text: Qt shows text with HTML tags as HTML, and element names come from web pages,
-        # so a page could otherwise draw its own wording into the question you answer.
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(f"Allow Teto to {description}?")
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        box.setDefaultButton(QMessageBox.StandardButton.No)  # Enter means no
-        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        answer = box.exec() == QMessageBox.StandardButton.Yes
+        # Plain text: element names come from web pages, so a page could otherwise style the question.
+        answer = ask_yes_no(self, "Teto asks", f"Allow Teto to {description}?")
         self.engine.bridge.answer(answer)
 
     def closeEvent(self, event):
+        running = self.runner.running()
+        if running:
+            titles = ", ".join(gui_core.JOB_BY_ID[j].title for j in running)
+            if not ask_yes_no(self, "Close Teto", f"Still running: {titles}. Closing the window ends them. Close?"):
+                event.ignore()
+                return
+            self.runner.stop_all()
         self.engine.stop()
         super().closeEvent(event)
 
@@ -288,7 +924,7 @@ def _main(argv):
         print(f"[error] {exc}")
         return 1
     with desk:
-        window = MainWindow(engine, signals, live=live)
+        window = MainWindow(engine, signals, live=live, runner=gui_core.JobRunner(signals.event.emit))
         window.show()
         engine.refresh()
         return app.exec()

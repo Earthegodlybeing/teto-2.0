@@ -24,12 +24,53 @@ class FakeBridge:
         self.answers.append(yes)
 
 
+class FakeSession:
+    def __init__(self, memory=None, manager=None):
+        self.memory, self.manager = memory, manager
+
+
+class FakeManager:
+    def status_lines(self):
+        return ["teto  gemma: LOADED", "miku  qwen-miku: not loaded"]
+
+
+class FakeRunner:
+    def __init__(self):
+        self.started, self.answers, self.stopped, self.live = [], [], [], set()
+
+    def running(self):
+        return sorted(self.live)
+
+    def is_running(self, job_id):
+        return job_id in self.live
+
+    def start(self, job, argv):
+        self.started.append((job.id, argv))
+        self.live.add(job.id)
+        return True
+
+    def answer(self, job_id, text):
+        self.answers.append((job_id, text))
+        return job_id in self.live
+
+    def stop(self, job_id):
+        self.stopped.append(job_id)
+        was = job_id in self.live
+        self.live.discard(job_id)
+        return was
+
+    def stop_all(self):
+        return [job_id for job_id in self.running() if self.stop(job_id)]
+
+
 class FakeEngine:
-    def __init__(self, accept=True):
+    def __init__(self, accept=True, session=None):
         self.accept = accept
         self.submitted = []
         self.stopped = 0
         self.bridge = FakeBridge()
+        if session is not None:
+            self.session = session
 
     def submit(self, text):
         self.submitted.append(text)
@@ -45,14 +86,14 @@ class WindowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def make(self, accept=True, live=False):
-        engine = FakeEngine(accept)
-        window = gui.MainWindow(engine, gui.Signals(), live=live)
+    def make(self, accept=True, live=False, session=None):
+        engine = FakeEngine(accept, session)
+        window = gui.MainWindow(engine, gui.Signals(), live=live, runner=FakeRunner())
         self.addCleanup(window.deleteLater)
         return window, engine
 
     def text(self, window):
-        return window.transcript.toPlainText()
+        return window.log_text()
 
     def test_send_submits_shows_the_text_and_clears_the_box(self):
         window, engine = self.make()
@@ -81,6 +122,7 @@ class WindowTests(unittest.TestCase):
         window.on_event("notice", "(loading miku - a model swap, about 20 s...)")
         shown = self.text(window)
         self.assertIn("<b>bold</b> & more", shown)  # shown literally, not as markup
+        self.assertIn("<b>bold</b> & more", window.transcript.toPlainText())  # on screen too, not as markup
         self.assertIn("loading miku", shown)
 
     def test_busy_state_disables_input_and_idle_state_restores_it(self):
@@ -150,10 +192,155 @@ class WindowTests(unittest.TestCase):
 
     def test_mode_label_and_stop(self):
         window, engine = self.make(live=True)
-        self.assertEqual(window.mode.text(), "LIVE")
+        self.assertEqual(window.mode.text(), "Live")
         window.stop_button.click()
         self.assertEqual(engine.stopped, 1)
-        self.assertEqual(self.make(live=False)[0].mode.text(), "DRY RUN")
+        self.assertEqual(self.make(live=False)[0].mode.text(), "Dry run")
+
+    def test_chips_put_the_command_in_the_box(self):
+        window, engine = self.make()
+        window.prompt.setPlainText("open notepad")
+        window.chips["/do"].click()
+        self.assertEqual(window.prompt.toPlainText(), "/do open notepad")
+        window.chips["/models"].click()
+        self.assertEqual(window.prompt.toPlainText(), "/models")
+        self.assertEqual(engine.submitted, [])  # nothing is sent until Enter
+
+    def test_the_pages_switch(self):
+        window, _ = self.make()
+        for name in gui.PAGES:
+            window.nav[name].click()
+            self.assertEqual(window.pages.currentIndex(), gui.PAGES.index(name))
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class JobsPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self):
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner())
+        self.addCleanup(window.deleteLater)
+        return window
+
+    def test_every_job_has_a_view_and_a_list_entry(self):
+        window = self.make()
+        self.assertEqual(set(window.job_views), {job.id for job in gui.gui_core.JOBS})
+        window.select_job("code")
+        self.assertIs(window.job_stack.currentWidget(), window.job_views["code"].page)
+
+    def test_start_asks_first_and_no_means_nothing_starts(self):
+        window = self.make()
+        asked = []
+        self.assertFalse(window.start_job("whatsapp", confirm=lambda q: asked.append(q) or False))
+        self.assertIn("by herself", asked[0])
+        self.assertEqual(window.runner.started, [])
+
+    def test_start_passes_the_options_and_marks_it_running(self):
+        window = self.make()
+        view = window.job_views["whatsapp"]
+        view.inputs["ask"].setChecked(True)
+        view.inputs["minutes"].setValue(30)
+        self.assertTrue(window.start_job("whatsapp", confirm=lambda q: True))
+        self.assertEqual(window.runner.started, [("whatsapp", ["--ask", "--minutes", "30"])])
+        self.assertFalse(view.start_button.isEnabled())
+        self.assertTrue(view.stop_button.isEnabled())
+        self.assertIn("1 running", window.nav["Jobs"].text())
+        self.assertIn("run_whatsapp.py --ask --minutes 30", view.console.toPlainText())
+
+    def test_a_second_browser_job_is_refused(self):
+        window = self.make()
+        window.start_job("whatsapp", confirm=lambda q: True)
+        self.assertFalse(window.start_job("code", confirm=lambda q: True))
+        self.assertIn("Stop \"WhatsApp chat\" first", window.job_views["code"].console.toPlainText())
+        self.assertTrue(window.start_job("checks"))  # no browser, no question
+
+    def test_output_answers_and_the_end_of_a_job(self):
+        window = self.make()
+        window.start_job("whatsapp", confirm=lambda q: True)
+        window.on_event("job", {"id": "whatsapp", "text": "Send? [y]es / [n]o: "})
+        window.job_views["whatsapp"].answer_buttons["y"].click()
+        self.assertEqual(window.runner.answers, [("whatsapp", "y")])
+        window.runner.live.discard("whatsapp")
+        window.on_event("job", {"id": "whatsapp", "exit": 0})
+        view = window.job_views["whatsapp"]
+        self.assertIn("Send? [y]es / [n]o: y", view.console.toPlainText())
+        self.assertEqual(view.state.text(), "Finished")
+        self.assertTrue(view.start_button.isEnabled())
+        self.assertEqual(window.nav["Jobs"].text(), "Jobs")
+
+    def test_stop_everything_ends_the_jobs_too(self):
+        window = self.make()
+        window.start_job("checks")
+        window.stop_button.click()
+        self.assertEqual(window.runner.stopped, ["checks"])
+        window.on_event("job", {"id": "checks", "exit": 1})
+        self.assertEqual(window.job_views["checks"].state.text(), "Stopped by you")
+        self.assertIn("stopped the jobs: Tests and lint", window.log_text())
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class MemoryAndModelsPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, memory=None, manager=None):
+        window = gui.MainWindow(FakeEngine(session=FakeSession(memory, manager)), gui.Signals(), live=False,
+                                runner=FakeRunner())  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window
+
+    def store(self):
+        import tempfile
+        from pathlib import Path
+
+        import memory
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = memory.MemoryStore(Path(folder.name) / "m.sqlite3")
+        self.addCleanup(store.close)
+        return store
+
+    def test_memory_page_lists_adds_changes_and_forgets(self):
+        store = self.store()
+        store.add("Dawid likes techno")
+        window = self.make(memory=store)
+        window.show_page("Memory")
+        self.assertEqual(window.memory_table.rowCount(), 1)
+        window.memory_text.setText("Voice comes last")
+        window.memory_kind.setCurrentText("decision")
+        window.add_memory()
+        self.assertEqual(store.count(), 2)
+        self.assertIn("Remembered as #2", window.memory_note.text())
+        window.memory_table.setCurrentCell(0, 0)
+        window.fix_memory(ask=lambda: ("Dawid likes techno and lo-fi", True))
+        self.assertEqual(store.get(1).text, "Dawid likes techno and lo-fi")
+        window.memory_table.setCurrentCell(0, 0)
+        window.forget_memory(confirm=lambda q: False)
+        self.assertEqual(store.count(), 2)
+        window.forget_memory(confirm=lambda q: True)
+        self.assertEqual(store.count(), 1)
+
+    def test_a_secret_is_refused_with_the_reason(self):
+        window = self.make(memory=self.store())
+        window.memory_text.setText("my password is hunter2")
+        window.add_memory()
+        self.assertIn("Not saved", window.memory_note.text())
+
+    def test_without_memory_the_page_says_so(self):
+        window = self.make()
+        self.assertFalse(window.memory_add.isEnabled())
+        self.assertIn("memory is off", window.memory_note.text())
+
+    def test_models_page_shows_the_status_lines(self):
+        window = self.make(manager=FakeManager())
+        window.on_event("models", FakeManager().status_lines())
+        self.assertIn("LOADED", window.models_text.toPlainText())
+        self.assertTrue(window.models_button.isEnabled())
+        self.assertIn("not running", self.make().models_text.toPlainText())
 
 
 if __name__ == "__main__":
