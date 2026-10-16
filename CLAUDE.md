@@ -288,6 +288,12 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
 - WHATSAPP AUTO-SEND: Dawid asked (2026-10-14) for no per-message approval + a "by teto" signature. The edit
   was blocked twice on 2026-10-14 by the then session's auto-mode permission classifier ("real-world
   transactions"); done 2026-10-15 in a new session with Dawid present (details in the WHATSAPP entry above).
+- WHATSAPP LIVE (2026-10-16, Dawid's "safe" chat with a friend): the first run read nothing (no chat title): the page
+  has no message-in/out classes, no true_/false_ ids and no span[title] in the chat header. Fixed from a read-only
+  probe (structure only): messages = [data-testid^="conv-msg-"], title = [data-testid=conversation-info-header-chat-
+  title-name], direction = tail-out icon or aria-label "You:" (English UI only), box = conversation-compose-box-input.
+  Then `--once` answered the friend's "Ok" with one signed reply and it appeared in the chat. NOT yet tried: the
+  waiting mode (no flags) over several messages. The gate's log said "this window looks sensitive" but still said YES.
 - GUI chat test (dry run, 2026-10-14): chat, /remember, "(using memory #1)", /calc, /time, Vietnamese
   (to/cau style) and the browser-task routing all worked; the Teto browser was not running.
 - The server is reachable on the Tailscale address (100.79.x.x:1234) ON PURPOSE (Dawid, 2026-10-14):

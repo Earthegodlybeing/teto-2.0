@@ -365,6 +365,26 @@ FALLBACK_PAGE = """
   <div data-id="true_2"><span class="selectable-text">second</span></div>
   <footer><div contenteditable="true"></div></footer></div>
 """
+# the page as WhatsApp Web really looked on 2026-10-16 (structure only, from logs/whatsapp_probe.txt)
+REAL_PAGE = """
+<div id="pane-side"><span title="All"></span><span title="Duncan">Duncan</span><span title="Garnek">Garnek</span></div>
+<div id="main"><header data-testid="conversation-header"><div data-testid="conversation-info-header">
+  <div data-testid="conversation-info-header-chat-title-name"><span dir="auto">Garnek</span></div></div></header>
+  <div role="row"><div data-id="AC53B7" data-testid="conv-msg-AC53B7"><div data-testid="msg-container">
+    <span data-testid="tail-in" data-icon="tail-in"></span><span aria-label="Garnek:"></span>
+    <div data-pre-plain-text="[5:52 pm, 16/10/2026] Garnek: "><span data-testid="selectable-text" class="selectable-text"><span>Ok</span></span></div></div></div></div>
+  <div role="row"><div data-id="3EB04F" data-testid="conv-msg-3EB04F"><div data-testid="msg-container">
+    <span data-testid="tail-out" data-icon="tail-out"></span><span aria-label="You:"></span>
+    <div data-pre-plain-text="[5:50 pm, 16/10/2026] dawid: "><span data-testid="selectable-text" class="selectable-text"><span>imma test my ai here</span></span></div></div></div></div>
+  <div role="row"><div data-id="ACE7D2" data-testid="conv-msg-ACE7D2"><div data-testid="msg-container">
+    <span aria-label="You:"></span>
+    <div data-pre-plain-text="[5:51 pm, 16/10/2026] dawid: "><span data-testid="selectable-text" class="selectable-text"><span>second one, no tail</span></span></div></div></div></div>
+  <div role="row"><div data-id="BB01" data-testid="conv-msg-BB01"><div data-testid="msg-container">
+    <span aria-label="Garnek:"></span>
+    <div data-pre-plain-text="[5:53 pm, 16/10/2026] Garnek: "><span data-testid="selectable-text" class="selectable-text"><span>haha</span></span></div></div></div></div>
+  <footer><div data-testid="compose-box"><div contenteditable="true" data-testid="conversation-compose-box-input" id="composer"></div></div></footer></div>
+<div><div contenteditable="true" id="search"></div></div>
+"""
 
 
 @unittest.skipUnless(testbrowser.CHROME, "no Chromium found (set TETO_TEST_CHROME)")
@@ -379,6 +399,16 @@ class ReadingTheRealPageTests(unittest.TestCase):
         self.assertEqual(data["messages"][0]["text"], "Hi Teto, are you there?")
         self.assertEqual(data["messages"][0]["who"], "Anna")
         self.assertEqual(data["messages"][2]["id"], "false_CCC")
+
+    def test_the_page_as_it_really_looked_is_read(self):
+        data = json.loads(self.session(REAL_PAGE).evaluate(wa._CHAT_JS))
+        self.assertEqual(data["title"], "Garnek")
+        self.assertEqual([m["dir"] for m in data["messages"]], ["in", "out", "out", "in"])
+        self.assertEqual([m["text"] for m in data["messages"]], ["Ok", "imma test my ai here", "second one, no tail", "haha"])
+        self.assertEqual(data["messages"][0]["who"], "Garnek")
+        session = self.session(REAL_PAGE)
+        self.assertEqual(session.evaluate(wa._FOCUS_JS), "ok")
+        self.assertEqual(session.evaluate("document.activeElement.id"), "composer")
 
     def test_the_fallback_selectors_work(self):
         data = json.loads(self.session(FALLBACK_PAGE).evaluate(wa._CHAT_JS))

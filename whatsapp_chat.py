@@ -145,8 +145,16 @@ class WhatsAppGate:
 # -- the page ------------------------------------------------------------------------------------
 
 # WhatsApp Web's markup changes now and then: ordered selectors, the first that matches wins.
-MESSAGE_SELECTORS = ("div.message-in, div.message-out", '#main [data-id^="true_"], #main [data-id^="false_"]')
-COMPOSER_SELECTORS = ('#main footer div[contenteditable="true"]', 'footer div[contenteditable="true"]')
+MESSAGE_SELECTORS = (
+    '[data-testid^="conv-msg-"]',  # seen live 2026-10-16: no message-in/out classes, ids without true_/false_
+    "div.message-in, div.message-out",
+    '#main [data-id^="true_"], #main [data-id^="false_"]',
+)
+COMPOSER_SELECTORS = (
+    '[data-testid="conversation-compose-box-input"]',
+    '#main footer div[contenteditable="true"]',
+    'footer div[contenteditable="true"]',
+)
 
 _CHAT_JS = """(() => {
   const selectors = MESSAGES;
@@ -155,11 +163,12 @@ _CHAT_JS = """(() => {
     nodes = Array.from(document.querySelectorAll(s)).filter(n => !n.querySelector('[data-id]') || n.matches('.message-in, .message-out'));
     if (nodes.length) break;
   }
-  const head = document.querySelector('#main header span[title]') || document.querySelector('header span[title]');
+  const head = document.querySelector('[data-testid="conversation-info-header-chat-title-name"]') || document.querySelector('#main header span[title]') || document.querySelector('header span[title]');
   const out = nodes.slice(-HISTORY).map((n, i) => {
     const holder = n.matches('[data-id]') ? n : (n.querySelector('[data-id]') || n.closest('[data-id]'));
     const id = (holder && holder.getAttribute('data-id')) || ('n' + (nodes.length - HISTORY + i));
-    const outgoing = n.classList.contains('message-out') || id.startsWith('true_');
+    const label = n.querySelector('span[aria-label$=":"]');  // "You:" on our messages, "<name>:" on theirs
+    const outgoing = n.classList.contains('message-out') || id.startsWith('true_') || !!n.querySelector('[data-icon="tail-out"]') || (!!label && /^you:?$/i.test(label.getAttribute('aria-label').trim()));
     const pre = n.querySelector('[data-pre-plain-text]');
     const who = pre ? ((pre.getAttribute('data-pre-plain-text').match(/\\]\\s*(.*?):\\s*$/) || [])[1] || '') : '';
     const spans = Array.from(n.querySelectorAll('span.selectable-text'));
