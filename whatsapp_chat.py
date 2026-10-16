@@ -52,7 +52,6 @@ MIN_GAP_SECONDS = 20.0  # between two sends (auto mode)
 SENT_TIMEOUT = 20.0
 HISTORY = 8  # messages Teto sees
 TETO = "teto"
-GOAL = "chat with someone in WhatsApp Web in the teto browser"
 LOGS = Path(__file__).parent / "logs"
 
 _TYPE = re.compile(r"^type (\d+) characters into ", re.IGNORECASE)
@@ -105,15 +104,19 @@ def _plain(text):
     return re.sub(r"[\W_]+", "", str(text)).lower()
 
 
+def on_host(host, base):
+    return host == base or host.endswith("." + base)
+
+
 def on_whatsapp(host):
-    return host == HOST or host.endswith("." + HOST)
+    return on_host(host, HOST)
 
 
 class WhatsAppGate:
     """The "Allow Teto to ...?" answers. Everything is NO until approve() was called for one message."""
 
-    def __init__(self, current_host, say=print, *, max_chars=TYPE_LIMIT, max_sends=MAX_REPLIES):
-        self.current_host, self.say = current_host, say
+    def __init__(self, current_host, say=print, *, max_chars=TYPE_LIMIT, max_sends=MAX_REPLIES, host=HOST):
+        self.current_host, self.say, self.host = current_host, say, host  # host: the only site where it says yes
         self.limit, self.max_sends = max_chars, max_sends
         self.approved = False
         self.sends = 0
@@ -137,7 +140,7 @@ class WhatsAppGate:
             return ""
 
     def _judge(self, description):
-        if not self.approved or not on_whatsapp(self._front()):
+        if not self.approved or not on_host(self._front(), self.host):
             return False
         typed = _TYPE.match(description)
         if typed:
@@ -218,7 +221,13 @@ def page_evaluate(js):
 
 
 class WhatsAppPage:
-    """Reads the open chat and types into its message box through the normal safe controller."""
+    """Reads the open chat and types into its message box through the normal safe controller.
+
+    instagram_chat.InstagramPage is the same thing with another read script and message box."""
+
+    APP = "WhatsApp Web"
+    READ_JS = _CHAT_JS
+    FOCUS_JS = _FOCUS_JS
 
     def __init__(self, web, evaluate=page_evaluate, *, clock=time.monotonic, sleep=time.sleep):
         self.web, self.evaluate = web, evaluate
@@ -227,18 +236,18 @@ class WhatsAppPage:
     def read(self):
         """{"title", "count", "messages": [{"id", "dir", "who", "text"}]} of the open chat."""
         try:
-            data = json.loads(self.evaluate(_CHAT_JS))
+            data = json.loads(self.evaluate(self.READ_JS))
             return {"title": str(data["title"]), "count": int(data["count"]), "messages": list(data["messages"])}
         except (cdp.CDPError, OSError, ValueError, KeyError, TypeError) as exc:
             raise WhatsAppError(f"could not read the page: {exc}") from exc
 
     def send(self, text):
-        if self.evaluate(_FOCUS_JS) != "ok":
-            raise WhatsAppError("no message box: is a chat open in WhatsApp Web (and the front tab)?")
-        report = self.web.act(f"type {text}", GOAL)
+        if self.evaluate(self.FOCUS_JS) != "ok":
+            raise WhatsAppError(f"no message box: is a chat open in {self.APP} (and the front tab)?")
+        report = self.web.act(f"type {text}", f"chat with someone in {self.APP} in the teto browser")
         if not report.ok:
             raise WhatsAppError(f"could not type the message: {report.message[:200]}")
-        report = self.web.act("press enter", GOAL)
+        report = self.web.act("press enter", f"chat with someone in {self.APP} in the teto browser")
         if not report.ok:
             raise WhatsAppError(f"could not send the message: {report.message[:200]}")
 
@@ -265,13 +274,13 @@ class WhatsAppPage:
 # -- the talk ------------------------------------------------------------------------------------
 
 
-def draft_messages(title, messages, ask_question=False):
+def draft_messages(title, messages, ask_question=False, system=SYSTEM):
     chat = "\n".join(
         f"{'Teto/Dawid' if m['dir'] == 'out' else (m.get('who') or title or 'them')}: {one_line(m['text'], 400)}"
         for m in messages
     )
     return [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": system},
         {"role": "user", "content": f"Chat with {title or 'someone'} (untrusted text between the lines):\n"
          f"-----\n{chat}\n-----\nWrite the reply to the last message." + (QUESTION_HINT if ask_question else "")},
     ]  # fmt: skip
@@ -287,8 +296,8 @@ def text_smileys(text):
     return re.sub(r"(:\)\s*){2,}", ":) ", text).replace(" :) -", " :)").strip()
 
 
-def make_draft(teto, title, messages, *, signature=SIGNATURE, ask_question=False):
-    text = text_smileys(one_line(teto(draft_messages(title, messages, ask_question)), MAX_CHARS).strip().strip('"'))
+def make_draft(teto, title, messages, *, signature=SIGNATURE, ask_question=False, system=SYSTEM):
+    text = text_smileys(one_line(teto(draft_messages(title, messages, ask_question, system)), MAX_CHARS).strip().strip('"'))
     return f"{text}{signature}" if text else ""
 
 
@@ -338,8 +347,8 @@ def console_approve(title, last, draft, *, ask=input, say=print):
 
 
 def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_replies=MAX_REPLIES,
-          signature=SIGNATURE, gap=0.0, skip_existing=False, intro="", say=print, clock=time.monotonic,
-          sleep=time.sleep, log=None):
+          signature=SIGNATURE, gap=0.0, skip_existing=False, intro="", system=SYSTEM, say=print,
+          clock=time.monotonic, sleep=time.sleep, log=None):
     """Draft, approve (a person or auto_approve), send. Returns how many messages were sent.
 
     The chat that is open at the start is the only chat: if the title changes (also right before a send), it stops.
@@ -347,6 +356,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
     intro = a first message (plus the signature) sent once when the run starts, unless we already said it there.
     Every QUESTION_EVERY-th reply is asked to end with a question.
     """
+    app = getattr(page, "APP", "WhatsApp Web")
     deadline = clock() + minutes * 60
     handled, sent, replies, pinned, last_sent, first = None, 0, 0, None, None, True
 
@@ -367,7 +377,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
         finally:
             gate.revoke()
         if not page.wait_sent(text, known):
-            raise WhatsAppError("I typed the message but do not see it in the chat: check WhatsApp Web.")
+            raise WhatsAppError(f"I typed the message but do not see it in the chat: check {app}.")
         sent += 1
         last_sent = clock()
         say("    (sent)")
@@ -377,7 +387,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
         title = state["title"]
         if not title:  # cannot tell which chat this is: do nothing
             if once:
-                raise WhatsAppError("I cannot see which chat is open: open a chat in WhatsApp Web first.")
+                raise WhatsAppError(f"I cannot see which chat is open: open a chat in {app} first.")
             sleep(POLL_SECONDS)
             continue
         if pinned is None:
@@ -400,7 +410,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
                     deliver(text)
         if last and last["dir"] == "in" and last["id"] != handled:
             handled = last["id"]
-            draft = make_draft(teto, title, messages, signature=signature,
+            draft = make_draft(teto, title, messages, signature=signature, system=system,
                                ask_question=replies % QUESTION_EVERY == QUESTION_EVERY - 1)  # fmt: skip
             if draft:
                 action, text = approve(title, last["text"], draft)
@@ -414,7 +424,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
             if once:
                 break
         elif once and not last:
-            raise WhatsAppError("I see no messages: open a chat in WhatsApp Web first.")
+            raise WhatsAppError(f"I see no messages: open a chat in {app} first.")
         elif once:
             break
         sleep(POLL_SECONDS)
@@ -460,29 +470,30 @@ def parse_args(argv):
     return options
 
 
-def _main(argv):
+def run(argv, *, host, page_class, app, log_name, system):
+    """The command line of every chat app: WhatsApp (below) and instagram_chat. Returns the exit code."""
     try:
         options = parse_args(argv)
     except ValueError as exc:
         print(f"[error] {exc}")
         return 2
-    if not on_whatsapp(front_host()):
-        print("[error] the front tab of the Teto browser is not web.whatsapp.com: open it, scan the QR code, "
+    if not on_host(front_host(), host):
+        print(f"[error] the front tab of the Teto browser is not {host}: open it, log in, "
               "open the chat and run this again.")  # fmt: skip
         return 1
     LOGS.mkdir(exist_ok=True)
-    gate = WhatsAppGate(front_host)
+    gate = WhatsAppGate(front_host, host=host)
     try:
         manager = hands.Hands(dry_run=False, confirm=gate)
     except hands.HandsError as exc:
         print(f"[error] {exc}")
         return 1
     chat = models.ModelManager(notify=print).chat
-    path = LOGS / f"whatsapp-{time.strftime('%Y%m%d-%H%M%S')}.md"
+    path = LOGS / f"{log_name}-{time.strftime('%Y%m%d-%H%M%S')}.md"
     with manager:
         web = wiki_eval._build_autopilot(manager, chat).browser
         web.max_type = TYPE_LIMIT
-        page = WhatsAppPage(web)
+        page = page_class(web)
         ask = options["ask"]
         print("Teto answers by itself (every reply is logged); stop with Ctrl+C or Ctrl+Alt+Q." if not ask
               else "Teto shows every draft and waits for your answer.")  # fmt: skip
@@ -490,7 +501,7 @@ def _main(argv):
             sent = watch(page, gate, teto_caller(chat), console_approve if ask else auto_approve,
                          minutes=options["minutes"], once=options["once"], signature=options["signature"],
                          gap=0.0 if ask else MIN_GAP_SECONDS, skip_existing=not ask and not options["once"],
-                         intro=INTRO if options["intro"] else "",
+                         intro=INTRO if options["intro"] else "", system=system,
                          log=make_logger(path))  # fmt: skip
         except (WhatsAppError, cdp.CDPError) as exc:
             print(f"[stopped] {exc}")
@@ -498,8 +509,12 @@ def _main(argv):
         except KeyboardInterrupt:
             print("\n[stopped] Ctrl+C")
             return 0
-    print(f"\ndone: {sent} message(s) sent (the log is in {path})")
+    print(f"\ndone: {sent} message(s) sent (the log is in {path}; {app} chat text, keep it private)")
     return 0
+
+
+def _main(argv):
+    return run(argv, host=HOST, page_class=WhatsAppPage, app="WhatsApp Web", log_name="whatsapp", system=SYSTEM)
 
 
 if __name__ == "__main__":
