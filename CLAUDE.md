@@ -276,6 +276,15 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
   read from .ds-markdown. RESOLVED live: 2 sends, 30 s, 7 crossings. deepseek_probe.py (read-only) checks the
   log-in: it was NOT logged in first (Google account chooser), Dawid logged in himself. HONEST: the farmer
   problem is too easy (Teto had the right plan in its first message both times): try a harder problem.
+- BIG PROBLEM RUN (run_big_problem.py, 2026-10-16): the 100 prisoners and boxes problem (cycle strategy, about
+  31.18%) sent to ChatGPT, then DeepSeek. ChatGPT talk: RESOLVED, 3 sends, right answer, but Teto's first idea
+  was already the cycle strategy and its round-2 challenge was a false alarm about garbled math (the page text
+  has the formula one symbol per line). DeepSeek talk: gave the right strategy and 0.3118, then STOPPED in round 4:
+  no finished reply within 150 s while the page said visibility=hidden (window covered?), so no log was saved.
+  Bug fixed on the way: converse() cut a message at 700 chars, then named() (ChatGPT -> DeepSeek) added one
+  and webcontrol._type refused 701 (regression test in test_deepseek_dialog.py). The "(7 crossings)" label
+  printed by save() is stale. HONEST: Teto (small model) is a weak checker of maths: it kept calling correct
+  formulas wrong. Open: keep the Teto browser window visible while it talks to DeepSeek.
 - WHATSAPP AUTO-SEND: Dawid asked (2026-10-14) for no per-message approval + a "by teto" signature. The edit
   was blocked twice on 2026-10-14 by the then session's auto-mode permission classifier ("real-world
   transactions"); done 2026-10-15 in a new session with Dawid present (details in the WHATSAPP entry above).

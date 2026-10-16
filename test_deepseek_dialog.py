@@ -86,6 +86,24 @@ class PartnerTests(unittest.TestCase):
         self.assertIn("DeepSeek", sent[0])
         self.assertEqual({who for who, _ in outcome.turns}, {"Teto", "DeepSeek"})
 
+    def test_long_messages_still_fit_after_the_partner_is_named(self):
+        # "ChatGPT" -> "DeepSeek" adds a character: a message cut at the cap must be cut again (it was refused at 701)
+        sent = []
+
+        def ask(text):
+            sent.append(text)
+            return "AGREE"
+
+        final = json.dumps({"verdict": "resolved", "message": "ChatGPT said " + "x" * 900})
+
+        def teto(messages, json=False):
+            return final if json else "a long idea " * 60
+
+        outcome = base.converse("p" * 300, ask, teto, say=lambda _: None, partner="DeepSeek")
+        self.assertTrue(outcome.resolved)
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(all(len(text) <= base.MAX_CHARS for text in sent), [len(text) for text in sent])
+
 
 @unittest.skipUnless(testbrowser.CHROME, "no Chromium found (set TETO_TEST_CHROME)")
 class ReadingTests(unittest.TestCase):

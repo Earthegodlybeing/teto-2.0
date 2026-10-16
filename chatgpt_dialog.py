@@ -142,7 +142,7 @@ def converse(problem, ask_chatgpt, teto, *, max_rounds=MAX_ROUNDS, say=print, pa
     teto(messages, json=False) -> Teto's reply text."""
     turns = []
     idea = one_line(teto(opening_messages(problem)), 400)
-    message = named(first_message(problem, idea), partner)
+    message = one_line(named(first_message(problem, idea), partner))  # naming the partner can add characters: cap again
     sends = 0
     for round_number in range(1, max_rounds + 1):
         say(f"[round {round_number}] Teto: {message}")
@@ -153,7 +153,7 @@ def converse(problem, ask_chatgpt, teto, *, max_rounds=MAX_ROUNDS, say=print, pa
         say(f"[round {round_number}] {partner}: {one_line(reply, 300)}")
         verdict, text = parse_verdict(teto(decision_messages(problem, turns, partner), json=True))
         if verdict == "resolved":
-            ask = named(confirmation(text), partner)
+            ask = one_line(named(confirmation(text), partner))
             say(f"[round {round_number}] Teto says resolved: {text}")
             turns.append(("Teto", ask))
             reply = ask_chatgpt(ask)
