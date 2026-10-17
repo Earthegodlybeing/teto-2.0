@@ -344,5 +344,74 @@ class ConsoleLineTests(unittest.TestCase):
         self.assertEqual(main.run_line(Recorder(), manager, "open notepad"), ["ok"])
         self.assertEqual(seen, [("open notepad", False)])  # the new request is not blocked
 
+class ChatModeTests(unittest.TestCase):
+    """/mode: which voice answers chat. Default lets the router pick; a voice name locks it."""
+
+    CODE = "my python script has a bug, can you debug it"
+
+    def test_default_sends_code_talk_to_miku_as_before(self):
+        session, _, _ = make_session()
+        lines = session.handle(self.CODE)
+        self.assertIn("Miku > miku heard", lines[-1])
+        self.assertEqual(session.chat_mode, "default")
+
+    def test_teto_mode_keeps_code_talk_with_teto(self):
+        session, created, _ = make_session()
+        session.handle("/mode teto")
+        lines = session.handle(self.CODE)
+        self.assertTrue(lines[-1].startswith("Teto > "))
+        self.assertNotIn("miku", created)
+
+    def test_miku_mode_answers_plain_chat_and_becomes_the_speaker(self):
+        session, created, _ = make_session()
+        lines = session.handle("/mode miku")
+        self.assertIn("chat model: miku", lines[0])
+        self.assertEqual(session.current, "miku")
+        self.assertTrue(session.handle("how are you today")[-1].startswith("Miku > "))
+        self.assertNotIn("teto", created)
+
+    def test_back_to_default_starts_with_teto_again(self):
+        session, _, _ = make_session()
+        session.handle("/mode miku")
+        session.handle("/mode default")
+        self.assertEqual((session.chat_mode, session.current), ("default", "teto"))
+        self.assertTrue(session.handle("how are you today")[-1].startswith("Teto > "))
+
+    def test_auto_is_another_word_for_default(self):
+        session, _, _ = make_session()
+        session.handle("/mode teto")
+        session.handle("/mode AUTO")
+        self.assertEqual(session.chat_mode, "default")
+
+    def test_control_requests_stay_with_teto_in_miku_mode(self):
+        session, created, controller = make_session()
+        session.handle("/mode miku")
+        session.handle("open notepad")
+        self.assertEqual(controller.requests, ["open notepad"])
+        self.assertEqual(session.current, "miku")  # control does not change who you chat with
+        self.assertNotIn("teto", created)
+
+    def test_voice_commands_move_the_lock_along(self):
+        session, _, _ = make_session()
+        session.handle("/mode teto")
+        session.handle("/miku")
+        self.assertEqual((session.chat_mode, session.current), ("miku", "miku"))
+
+    def test_voice_commands_leave_default_mode_alone(self):
+        session, _, _ = make_session()
+        session.handle("/miku")
+        self.assertEqual(session.chat_mode, "default")
+
+    def test_unknown_mode_says_how_to_use_it_and_changes_nothing(self):
+        session, _, _ = make_session()
+        session.handle("/mode miku")
+        lines = session.handle("/mode banana")
+        self.assertIn("usage: /mode", lines[0])
+        self.assertEqual(session.chat_mode, "miku")
+        self.assertIn("usage: /mode", session.handle("/mode")[0])
+        self.assertEqual(session.chat_mode, "miku")
+
+
+
 if __name__ == "__main__":
     unittest.main()

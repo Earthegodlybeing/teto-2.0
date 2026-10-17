@@ -3,6 +3,7 @@
     python main.py          # control requests are dry runs (they only describe the action)
     python main.py --live   # control requests really click and type (typing asks first)
 """
+import dataclasses
 import functools
 import sys
 
@@ -36,6 +37,15 @@ def memory_note(found):
     return MEMORY_NOTE + "\n" + "\n".join(f"- {m.line()}" for m in found)
 
 
+CHAT_MODES = ("default", "teto", "miku", "neru")  # who answers chat: default = the router decides
+MODE_TEXT = {
+    "default": "Teto answers, and code talk goes to Miku by itself",
+    "teto": "Teto answers everything, code talk stays with her",
+    "miku": "Miku answers everything",
+    "neru": "Neru answers everything (a big model: slow)",
+}
+
+
 class Session:
     """One conversation. handle() takes a line of input and returns lines to show."""
 
@@ -53,6 +63,28 @@ class Session:
         self._agents = {}
         self._control_log = []  # what the desktop helper did; Teto is told on her next turn
         self.current = "teto"
+        self.chat_mode = "default"  # one of CHAT_MODES; a voice name locks chat to that voice
+
+    def set_chat_mode(self, mode):
+        """Lock chat to one voice, or give it back to the router ("default"). Lines to show."""
+        mode = {"auto": "default"}.get(mode.strip().lower(), mode.strip().lower())
+        if mode not in CHAT_MODES:
+            return [f"(usage: /mode {' | '.join(CHAT_MODES)} - now: {self.chat_mode})"]
+        self.chat_mode = mode
+        self.current = "teto" if mode == "default" else mode  # a locked voice is the speaker at once
+        return [f"(chat model: {mode} - {MODE_TEXT[mode]}; it loads with your next message)"]
+
+    def _lock(self, decision):
+        """Apply the chat mode: a locked voice answers chat; control and agent requests stay Teto's."""
+        if decision.mode != "chat":
+            return decision
+        if decision.reason == "explicit":  # /teto /miku /neru move a lock along with them
+            if self.chat_mode != "default":
+                self.chat_mode = decision.persona
+            return decision
+        if self.chat_mode == "default":
+            return decision
+        return dataclasses.replace(decision, persona=self.chat_mode, reason="locked")
 
     def _agent(self, name):
         if name not in self._agents:
@@ -80,6 +112,8 @@ class Session:
             if self.manager is None:
                 return ["(model manager is not running)"]
             return self.manager.status_lines()
+        if text.lower() == "/mode" or text.lower().startswith("/mode "):
+            return self.set_chat_mode(text[5:])
         if text.lower() == "/reset":
             self._agent(self.current).reset()
             kept = "; long-term memory is kept: /memories" if self.memory is not None else ""
@@ -90,7 +124,7 @@ class Session:
             if shown is not None:
                 return shown
 
-        decision = router.route(text, self.current)
+        decision = self._lock(router.route(text, self.current))
         previous = self.current
         self.current = router.next_current(self.current, decision)
         lines = []
@@ -215,7 +249,8 @@ def _main(argv):
             print("Dry run: control requests only describe what they would do.")
         print("/teto /miku /neru switch persona, /do <request> forces a desktop request,")
         print("/agent <goal> works toward a goal step by step, looking at the screen,")
-        print("/models shows which model is loaded, /reset clears history, exit quits.")
+        print("/mode default|teto|miku|neru picks who answers chat, /models shows which model is loaded,")
+        print("/reset clears history, exit quits.")
         print(commands.HELP + "\n")
         while True:
             try:

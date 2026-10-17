@@ -131,9 +131,9 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(window.prompt.isEnabled())
         self.assertFalse(window.send_button.isEnabled())
         self.assertEqual(window.busy.text(), "working...")
-        window.on_event("state", {"busy": False, "persona": "miku", "status": "miku"})
+        window.on_event("state", {"busy": False, "persona": "miku", "mode": "miku", "status": "miku"})
         self.assertTrue(window.prompt.isEnabled())
-        self.assertTrue(window.persona_buttons["miku"].isChecked())
+        self.assertTrue(window.mode_buttons["miku"].isChecked())
         self.assertIn("miku", window.status.text())
 
     def test_copy_log_puts_the_whole_transcript_on_the_clipboard(self):
@@ -167,10 +167,39 @@ class WindowTests(unittest.TestCase):
         window.tick()
         self.assertEqual(window.busy.text(), "working...")
 
-    def test_persona_button_sends_the_slash_command(self):
+    def test_chat_model_buttons_are_default_teto_miku_neru_and_default_starts_checked(self):
+        window, _ = self.make()
+        self.assertEqual(list(window.mode_buttons), ["default", "teto", "miku", "neru"])
+        self.assertTrue(window.mode_buttons["default"].isChecked())
+
+    def test_chat_model_button_sends_the_mode_command(self):
         window, engine = self.make()
-        window.switch_persona("neru")
-        self.assertEqual(engine.submitted, ["/neru"])
+        for mode in ("miku", "teto", "default"):
+            window.mode_buttons[mode].click()
+        self.assertEqual(engine.submitted, ["/mode miku", "/mode teto", "/mode default"])
+
+    def test_a_busy_engine_refuses_the_switch_and_the_old_button_stays_checked(self):
+        window, _ = self.make(accept=False)
+        window.mode_buttons["miku"].click()
+        self.assertIn("wait for the current request", self.text(window))
+        self.assertTrue(window.mode_buttons["default"].isChecked())
+        self.assertFalse(window.mode_buttons["miku"].isChecked())
+
+    def test_the_state_picks_the_checked_button_and_says_who_answers(self):
+        window, _ = self.make()
+        window.on_event("state", {"busy": False, "persona": "miku", "mode": "miku", "status": None})
+        self.assertTrue(window.mode_buttons["miku"].isChecked())
+        self.assertIn("Miku only", window.voice_about.text())
+        window.on_event("state", {"busy": False, "persona": "miku", "mode": "default", "status": None})
+        self.assertTrue(window.mode_buttons["default"].isChecked())
+        self.assertIn("Miku now", window.voice_about.text())
+
+    def test_the_chat_model_buttons_are_locked_while_a_request_runs(self):
+        window, _ = self.make()
+        window.on_event("state", {"busy": True, "persona": "teto", "mode": "default", "status": None})
+        self.assertFalse(any(button.isEnabled() for button in window.mode_buttons.values()))
+        window.on_event("state", {"busy": False, "persona": "teto", "mode": "default", "status": None})
+        self.assertTrue(all(button.isEnabled() for button in window.mode_buttons.values()))
 
     def test_confirm_dialog_answers_through_the_bridge(self):
         for pressed, expected in ((QMessageBox.StandardButton.Yes, True),

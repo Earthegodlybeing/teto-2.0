@@ -5,7 +5,7 @@
                  and reports progress through emit(kind, payload):
                    "lines"   list of text lines to show
                    "notice"  one dim status line (for example a model-swap warning)
-                   "state"   {"busy": bool, "persona": str, "status": str | None}
+                   "state"   {"busy": bool, "persona": str, "mode": str, "status": str | None}
                    "confirm" description of an action waiting for yes/no
   classify       decides how a line of output should look
   step_number / busy_text   the "working... step 3 done - 34 s" label while a request runs
@@ -96,7 +96,8 @@ class Engine:
                 status = self._status()
             except Exception:  # noqa: BLE001 - a broken status check must never break the window
                 status = "unknown"
-        return {"busy": busy, "persona": self.session.current, "status": status}
+        mode = getattr(self.session, "chat_mode", "default")  # who answers chat (main.CHAT_MODES)
+        return {"busy": busy, "persona": self.session.current, "mode": mode, "status": status}
 
     def _run(self, text):
         # The lock is already held by whoever started this thread; release exactly once.

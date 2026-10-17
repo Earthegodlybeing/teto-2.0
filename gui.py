@@ -63,6 +63,13 @@ import webcontrol
 from main import Session, _open_memory
 
 PERSONAS = ("teto", "miku", "neru")
+MODES = ("default", "teto", "miku", "neru")  # who answers chat (main.CHAT_MODES); the buttons on the Chat page
+MODE_TIPS = {
+    "default": "Teto answers, and code talk goes to Miku by itself",
+    "teto": "Teto answers everything, code talk too",
+    "miku": "Miku answers everything (the fast coder)",
+    "neru": "Neru answers everything (a big model: the first answer takes a while)",
+}
 VOICES = {
     "teto": "Chat, desktop and browser control",
     "miku": "Fast coder",
@@ -72,11 +79,14 @@ VOICES = {
 THEME = {
     "bg": "#1c1a1f", "rail": "#17151a", "panel": "#242128", "raised": "#2e2a33", "line": "#3b3642",
     "text": "#ece6ea", "dim": "#a39aa6", "faint": "#6f6874",
-    "teto": "#e2445c", "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#9db4ff",
+    "teto": "#e2445c", "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#9db4ff", "default": "#9db4ff",
     "ok": "#64c98b", "fail": "#f08a5b", "stop": "#d63a3a",
 }  # fmt: skip
 COLORS = {**THEME, "note": THEME["dim"], "plain": THEME["text"]}  # the transcript's colours (gui_core.classify kinds)
-TINT = {"teto": "rgba(226, 68, 92, 0.16)", "miku": "rgba(60, 196, 184, 0.14)", "neru": "rgba(230, 186, 69, 0.14)"}
+TINT = {
+    "default": "rgba(157, 180, 255, 0.14)", "teto": "rgba(226, 68, 92, 0.16)",
+    "miku": "rgba(60, 196, 184, 0.14)", "neru": "rgba(230, 186, 69, 0.14)",
+}
 FONTS = {
     "ui": ("Segoe UI Variable Text", "Segoe UI", "Noto Sans", "DejaVu Sans"),
     "display": ("Bahnschrift", "Segoe UI Variable Display", "Segoe UI Semibold", "DejaVu Sans"),
@@ -102,7 +112,7 @@ def make_style(fonts):
         f"""
 QPushButton#voice_{n} {{ border-left: 4px solid {t[n]}; }}
 QPushButton#voice_{n}:checked {{ background: {TINT[n]}; color: {t['text']}; }}"""
-        for n in PERSONAS
+        for n in MODES
     )
     return f"""
 QMainWindow, QWidget {{ background: {t['bg']}; color: {t['text']}; font-family: "{fonts['ui']}"; font-size: 14px; }}
@@ -253,14 +263,15 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.setStyleSheet(make_style(self.fonts))
 
+        self.mode_now = "default"  # the chat model last reported by the engine
         self._busy_since = None  # when the running chat request started (None while idle)
         self._last_step = None  # the last "(step N)" line seen during this request
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.tick)
 
-        self.persona_buttons["teto"].setChecked(True)
-        self._show_voice("teto")
+        self.mode_buttons["default"].setChecked(True)
+        self._show_voice("teto", "default")
         self.show_page("Chat")
         signals.event.connect(self.on_event)
         self.add_line("(Enter sends, Shift+Enter makes a new line. The chips below put a command in the box.)")
@@ -328,18 +339,19 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         top.setSpacing(8)
-        self.persona_buttons = {}
+        top.addWidget(_label("Chat model", "small"))
+        self.mode_buttons = {}
         group = QButtonGroup(page)
-        for name in PERSONAS:
+        for name in MODES:
             button = QPushButton(name.capitalize())
             button.setObjectName(f"voice_{name}")
             button.setProperty("voice", True)
             button.setCheckable(True)
-            button.setMinimumWidth(110)
-            button.setToolTip(VOICES[name])
-            button.clicked.connect(functools.partial(self.switch_persona, name))
+            button.setMinimumWidth(100)
+            button.setToolTip(MODE_TIPS[name])
+            button.clicked.connect(functools.partial(self.choose_mode, name))
             group.addButton(button)
-            self.persona_buttons[name] = button
+            self.mode_buttons[name] = button
             top.addWidget(button)
         self.voice_about = _label("", "small")
         top.addSpacing(10)
@@ -385,8 +397,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(chips)
         return page
 
-    def _show_voice(self, name):
-        self.voice_about.setText(VOICES.get(name, ""))
+    def _show_voice(self, name, mode="default"):
+        who = f"{name.capitalize()} now" if mode == "default" else f"{name.capitalize()} only"
+        self.voice_about.setText(f"{who}: {VOICES.get(name, '')}")
         self.prompt.setPlaceholderText(f"Message {name.capitalize()}...")
 
     def put_command(self, text):
@@ -431,9 +444,11 @@ class MainWindow(QMainWindow):
         self.add_line(f"You > {text}", "you")
         self.prompt.clear()
 
-    def switch_persona(self, name):
-        if not self.engine.submit(f"/{name}"):
+    def choose_mode(self, mode):
+        """Pick who answers chat: default (the router decides), or one voice for everything."""
+        if not self.engine.submit(f"/mode {mode}"):
             self.add_line("(wait for the current request before switching)", "note")
+            self.mode_buttons[self.mode_now].setChecked(True)  # the click did not count
 
     # -- jobs page -----------------------------------------------------------------------------------
     def _jobs_page(self):
@@ -839,7 +854,7 @@ class MainWindow(QMainWindow):
 
     def apply_state(self, state):
         busy = state["busy"]
-        for widget in (self.prompt, self.send_button, *self.persona_buttons.values(), *self.chips.values()):
+        for widget in (self.prompt, self.send_button, *self.mode_buttons.values(), *self.chips.values()):
             widget.setEnabled(not busy)
         if busy and self._busy_since is None:
             self._busy_since, self._last_step = time.monotonic(), None
@@ -848,10 +863,12 @@ class MainWindow(QMainWindow):
             self._busy_since = None
             self.clock.stop()
         self.busy.setText(gui_core.busy_text(0) if busy else "")
-        button = self.persona_buttons.get(state["persona"])
+        self.mode_now = state.get("mode", "default")
+        button = self.mode_buttons.get(self.mode_now)
         if button is not None:
             button.setChecked(True)
-            self._show_voice(state["persona"])
+        if state["persona"] in VOICES:
+            self._show_voice(state["persona"], self.mode_now)
         if state["status"] is not None:
             self.status.setText(f"Loaded model: {state['status']}")
         if not busy:

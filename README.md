@@ -12,6 +12,6 @@ Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (hea
 
 Chat: just talk. Control: "open notepad", "in opera, search youtube for lo-fi", or /agent <goal>.
 Browser tasks run in the separate "Teto browser" (tools/make_teto_browser_shortcut.ps1).
-Commands: /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no
+Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no
 model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. Stop: Ctrl+Alt+Q.
 See CLAUDE.md for the architecture and rules.
