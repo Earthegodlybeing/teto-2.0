@@ -409,6 +409,22 @@ class VoiceListenerTests(unittest.TestCase):
         self.assertEqual(events[1]["text"], "open notepad \u00e9")
         self.assertEqual((done["code"], done["tail"], done["current"]), (3, ["loading junk", "boom"], True))
 
+    def test_words_sent_to_the_listener_arrive_on_its_input(self):
+        listener = self.listener(
+            "import sys\n"
+            "print('@voice {\"event\": \"ready\"}', flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    print('@voice {\"event\": \"got\", \"word\": \"%s\"}' % line.strip(), flush=True)\n"
+        )
+        self.assertFalse(listener.send("mute"))  # not running yet
+        listener.start()
+        self.wait_for("ready")
+        self.assertTrue(listener.send("mute"))
+        self.assertEqual(self.wait_for("got")["word"], "mute")
+        self.assertTrue(listener.send("unmute"))
+        listener.stop()
+        self.assertFalse(listener.send("mute"))  # stopped
+
     def test_stop_kills_it_and_that_exit_is_not_the_current_one(self):
         listener = self.listener(
             "import time\nprint('@voice {\"event\": \"ready\"}', flush=True)\ntime.sleep(60)\n"

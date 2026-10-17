@@ -63,12 +63,37 @@ class FakeRunner:
         return [job_id for job_id in self.running() if self.stop(job_id)]
 
 
+class FakeSpeaker:
+    """Stands in for speech.Speaker: remembers what it was asked to say."""
+
+    def __init__(self, can_say=True):
+        self.can_say = can_say
+        self.said = []
+        self.stops = 0
+        self.talking = False
+
+    def say(self, text):
+        self.said.append(text)
+        self.talking = self.can_say
+        return self.can_say
+
+    def stop(self):
+        was, self.talking = self.talking, False
+        self.stops += 1
+        return was
+
+
 class FakeVoice:
     def __init__(self, problem=None):
         self.problem = problem
         self.started = 0
         self.stops = 0
+        self.sent = []
         self._running = False
+
+    def send(self, word):
+        self.sent.append(word)
+        return self._running
 
     def start(self):
         self.started += 1
@@ -113,7 +138,7 @@ class WindowTests(unittest.TestCase):
         engine = FakeEngine(accept, session)
         played = []
         window = gui.MainWindow(engine, gui.Signals(), live=live, runner=FakeRunner(), voice=voice or FakeVoice(),
-                                play=lambda: played.append(1))  # fmt: skip
+                                play=lambda: played.append(1), speaker=FakeSpeaker())  # fmt: skip
         window.played = played
         self.addCleanup(window.deleteLater)
         return window, engine
@@ -280,7 +305,7 @@ class JobsPageTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def make(self):
-        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner())
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), speaker=FakeSpeaker())
         self.addCleanup(window.deleteLater)
         return window
 
@@ -348,7 +373,7 @@ class MemoryAndModelsPageTests(unittest.TestCase):
 
     def make(self, memory=None, manager=None):
         window = gui.MainWindow(FakeEngine(session=FakeSession(memory, manager)), gui.Signals(), live=False,
-                                runner=FakeRunner())  # fmt: skip
+                                runner=FakeRunner(), speaker=FakeSpeaker())  # fmt: skip
         self.addCleanup(window.deleteLater)
         return window
 
@@ -414,7 +439,7 @@ class VoiceTests(unittest.TestCase):
         engine = FakeEngine(accept)
         played = []
         window = gui.MainWindow(engine, gui.Signals(), live=False, runner=FakeRunner(), voice=voice,
-                                play=lambda: played.append(1))  # fmt: skip
+                                play=lambda: played.append(1), speaker=FakeSpeaker())  # fmt: skip
         window.played = played
         self.addCleanup(window.deleteLater)
         return window, engine, voice
@@ -559,6 +584,94 @@ class VoiceTests(unittest.TestCase):
             args = gui.voice_args()
         self.assertEqual(args[args.index("--device") + 1], "seiren")
         self.assertIn("--no-hey", args)
+        self.assertIn("--control", args)  # the window mutes the microphone while Teto talks
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class SpeakTests(unittest.TestCase):
+    """Teto reads her chat answers aloud, and the microphone is muted meanwhile."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, can_say=True):
+        voice, speaker = FakeVoice(), FakeSpeaker(can_say)
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=voice,
+                                play=lambda: None, speaker=speaker)  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window, voice, speaker
+
+    def test_speaking_is_on_by_default(self):
+        window, _, _ = self.make()
+        self.assertTrue(gui.config.SPEAK)
+        self.assertTrue(window.speak_button.isChecked())
+        self.assertEqual(window.speak_button.text(), "Speak: on")
+
+    def test_a_chat_answer_is_shown_and_read_aloud_with_the_microphone_muted_first(self):
+        window, voice, speaker = self.make()
+        window.on_event("lines", ["Teto > Hi there :)"])
+        self.assertIn("Teto > Hi there :)", window.log_text())
+        self.assertEqual(speaker.said, ["Hi there :)"])  # speech.speakable removes the smiley
+        self.assertEqual(voice.sent, ["mute"])
+
+    def test_miku_and_neru_answers_are_read_too_but_notes_and_results_are_not(self):
+        window, _, speaker = self.make()
+        window.on_event("lines", ["(loading miku...)", "Miku > Use a list.", "[done] opened notepad", "Neru > Fix the loop."])
+        self.assertEqual(speaker.said, ["Use a list.\nFix the loop."])
+
+    def test_lines_without_a_chat_answer_say_nothing_and_do_not_mute(self):
+        window, voice, speaker = self.make()
+        window.on_event("lines", ["[done] opened notepad", "(note)"])
+        self.assertEqual(speaker.said, [])
+        self.assertEqual(voice.sent, [])
+
+    def test_with_speak_off_nothing_is_said(self):
+        window, voice, speaker = self.make()
+        window.speak_button.click()
+        self.assertEqual(window.speak_button.text(), "Speak: off")
+        window.on_event("lines", ["Teto > Hello"])
+        self.assertEqual(speaker.said, [])
+        self.assertNotIn("mute", voice.sent)
+
+    def test_when_she_is_done_the_microphone_comes_back(self):
+        window, voice, _ = self.make()
+        window.on_event("lines", ["Teto > Hello"])
+        window.on_event("speech", {"event": "done"})
+        self.assertEqual(voice.sent, ["mute", "unmute"])
+        window.on_event("speech", {"event": "done"})  # a late second report changes nothing
+        self.assertEqual(voice.sent, ["mute", "unmute"])
+
+    def test_text_that_cannot_be_said_gives_the_microphone_back_at_once(self):
+        window, voice, _ = self.make(can_say=False)
+        window.on_event("lines", ["Teto > Hello"])
+        self.assertEqual(voice.sent, ["mute", "unmute"])
+
+    def test_a_speech_problem_is_shown_once(self):
+        window, _, _ = self.make()
+        for _ in range(2):
+            window.on_event("lines", ["Teto > Hello"])
+            window.on_event("speech", {"event": "error", "message": "no voice installed"})
+        self.assertEqual(window.log_text().count("speech problem: no voice installed"), 1)
+
+    def test_the_stop_words_and_the_red_button_cut_her_off(self):
+        window, voice, speaker = self.make()
+        window.on_event("lines", ["Teto > A very long answer"])
+        window.stop_button.click()
+        self.assertEqual(speaker.stops, 1)
+        self.assertEqual(voice.sent[-1], "unmute")
+
+    def test_switching_speak_off_while_she_talks_stops_her(self):
+        window, voice, speaker = self.make()
+        window.on_event("lines", ["Teto > Hello"])
+        window.speak_button.click()
+        self.assertFalse(speaker.talking)
+        self.assertEqual(voice.sent, ["mute", "unmute"])
+
+    def test_closing_the_window_stops_her(self):
+        window, _, speaker = self.make()
+        window.close()
+        self.assertGreaterEqual(speaker.stops, 1)
 
 
 if __name__ == "__main__":

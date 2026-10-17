@@ -16,6 +16,7 @@ import argparse
 import array
 import queue
 import sys
+import threading
 import time
 
 import voice_core as core
@@ -23,18 +24,48 @@ import voice_core as core
 MODEL = "base"  # "tiny" is faster and worse, "small" is slower and better; the first run downloads it
 LANGUAGE = "en"
 DEAF = 0.9  # seconds after "hey Teto" in which the microphone is ignored (the answering chime must not be heard)
+ECHO_TAIL = 0.5  # seconds the microphone stays ignored after the window says Teto stopped talking (room echo)
 PROMPT = "Hey Teto. Hey Teto, open notepad. Teto, search YouTube for lo-fi. Stop."  # spells her name for the model
 RATE = 16000
 BLOCK = 1024  # samples per block: 64 ms
 
 
-def run(blocks, transcribe, emit, *, flow, segmenter, clock=time.monotonic, deaf=DEAF):
+class Control:
+    """What the window tells the worker over stdin (one word per line): "mute" while Teto talks (so she does not
+    hear herself), "unmute" when she is done. The end of stdin means the window is gone: the worker ends too."""
+
+    def __init__(self):
+        self.muted = False
+        self.closed = False
+
+    def watch(self, stream):
+        for line in stream:
+            word = line.strip().lower()
+            if word == "mute":
+                self.muted = True
+            elif word == "unmute":
+                self.muted = False
+        self.closed = True
+
+
+def run(blocks, transcribe, emit, *, flow, segmenter, clock=time.monotonic, deaf=DEAF, muted=lambda: False):
     """The listening loop. blocks yields (time, bytes) or (time, None) when nothing arrived for a moment;
-    transcribe(bytes) -> text; emit(event_dict). Ends when blocks ends."""
+    transcribe(bytes) -> text; emit(event_dict); muted() -> True while Teto talks (nothing is listened to then,
+    and half a sentence from before is thrown away). Ends when blocks ends."""
     deaf_from = deaf_until = 0.0
+    was_muted = False
     for stamp, block in blocks:
         for event in flow.tick(stamp):
             emit(event)
+        if muted():
+            if not was_muted:
+                segmenter.reset()
+                was_muted = True
+            continue
+        if was_muted:  # she just stopped talking: a short moment of echo is not listened to either
+            was_muted = False
+            segmenter.reset()
+            deaf_from, deaf_until = stamp, stamp + ECHO_TAIL
         if block is None or deaf_from <= stamp < deaf_until:
             continue
         sentence = segmenter.feed(block)
@@ -126,6 +157,7 @@ def _main(argv):
     parser.add_argument("--list-devices", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--no-hey", action="store_true", help='accept just "Teto, ..." without "hey"')
+    parser.add_argument("--control", action="store_true", help="read mute/unmute lines from stdin (the window does)")
     args = parser.parse_args(argv)
 
     def emit(event):
@@ -159,10 +191,14 @@ def _main(argv):
         return 0
     flow = core.WakeFlow(wait=args.wait, needs_hey=not args.no_hey)
     segmenter = core.Segmenter(RATE, min_level=args.level)
+    control = Control()
+    if args.control:
+        threading.Thread(target=control.watch, args=(sys.stdin,), daemon=True).start()
     try:
         name = sounddevice.query_devices(device, "input")["name"]
         emit({"event": "ready", "model": args.model, "device": name})
-        run(microphone_blocks(sounddevice, device), transcribe, emit, flow=flow, segmenter=segmenter)
+        blocks = microphone_blocks(sounddevice, device, stop=lambda: control.closed)
+        run(blocks, transcribe, emit, flow=flow, segmenter=segmenter, muted=lambda: control.muted)
     except Exception as exc:  # noqa: BLE001 - e.g. no microphone, or Windows blocks it for desktop apps
         emit({"event": "error", "message": f"microphone problem: {exc}"})
         return 1

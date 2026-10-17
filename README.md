@@ -15,4 +15,5 @@ Browser tasks run in the separate "Teto browser" (tools/make_teto_browser_shortc
 Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no
 model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. Stop: Ctrl+Alt+Q.
 Voice: python setup_voice.py once (builds .venv_voice), then press Voice in the window and say "hey Teto" + a command.
+Teto talks: the Speak button reads her answers aloud (plain Windows voice, config.SPEAK_*); `python speech.py "hello"` tests it.
 See CLAUDE.md for the architecture and rules.

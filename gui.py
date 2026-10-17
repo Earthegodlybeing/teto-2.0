@@ -60,6 +60,7 @@ import hands
 import memory as memory_module
 import models
 import picker
+import speech
 import toolbox
 import voice_core
 import webcontrol
@@ -211,7 +212,8 @@ def ask_yes_no(parent, title, text):
 
 def voice_args():
     """Command-line options for voice_worker.py, from config.py."""
-    args = ["--model", config.VOICE_MODEL, "--language", config.VOICE_LANGUAGE, "--wait", str(config.VOICE_WAIT)]
+    args = ["--model", config.VOICE_MODEL, "--language", config.VOICE_LANGUAGE, "--wait", str(config.VOICE_WAIT),
+            "--control"]  # --control: the window can mute the microphone while Teto talks
     if config.VOICE_DEVICE is not None:
         args += ["--device", str(config.VOICE_DEVICE)]
     if not config.VOICE_NEEDS_HEY:
@@ -256,7 +258,7 @@ class JobView:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None):
+    def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None):
         super().__init__()
         self.engine = engine
         self.signals = signals
@@ -264,6 +266,11 @@ class MainWindow(QMainWindow):
         self.runner = runner or gui_core.JobRunner(signals.event.emit)
         self.voice = voice or gui_core.VoiceListener(signals.event.emit, args=voice_args())
         self.play = play or play_wake_sound  # called with no arguments when "hey Teto" is heard
+        self.speaker = speaker or speech.Speaker(
+            signals.event.emit, voice=config.SPEAK_VOICE, rate=config.SPEAK_RATE, volume=config.SPEAK_VOLUME
+        )  # reads her chat replies aloud (speech.py)
+        self._speaking = False  # the microphone is muted because Teto is talking
+        self._speech_error = None  # the last speech problem shown (shown once, not at every reply)
         session = getattr(engine, "session", None)
         self.store = getattr(session, "memory", None)  # memory.MemoryStore or None
         self.manager = getattr(session, "manager", None)  # models.ModelManager or None
@@ -356,6 +363,7 @@ class MainWindow(QMainWindow):
 
     def _stop_actions(self):
         self.engine.stop()
+        self._stop_speech()
         stopped = self.runner.stop_all()
         for job_id in stopped:
             self.job_views[job_id].stopped_by_you = True
@@ -395,6 +403,13 @@ class MainWindow(QMainWindow):
                                      'the sound is understood on this PC and never leaves it.')  # fmt: skip
         self.voice_button.clicked.connect(self.toggle_voice)
         top.addWidget(self.voice_button)
+        self.speak_button = QPushButton("Speak: on" if config.SPEAK else "Speak: off")
+        self.speak_button.setCheckable(True)
+        self.speak_button.setChecked(config.SPEAK)
+        self.speak_button.setToolTip("Teto reads her chat answers aloud (a plain Windows voice for now). "
+                                     "The microphone is muted while she talks.")  # fmt: skip
+        self.speak_button.clicked.connect(self.toggle_speak)
+        top.addWidget(self.speak_button)
         self.copy_button = QPushButton("Copy log")
         self.copy_button.setToolTip("Copy the whole conversation as text (for a bug report)")
         self.copy_button.clicked.connect(self.copy_log)
@@ -492,6 +507,44 @@ class MainWindow(QMainWindow):
         if not self.engine.submit(f"/mode {mode}"):
             self.add_line("(wait for the current request before switching)", "note")
             self.mode_buttons[self.mode_now].setChecked(True)  # the click did not count
+
+    # -- Teto talks ---------------------------------------------------------------------------------------
+    def toggle_speak(self, checked):
+        self.speak_button.setText("Speak: on" if checked else "Speak: off")
+        if not checked:
+            self._stop_speech()
+
+    def speak_lines(self, lines):
+        """Read the chat answers among `lines` aloud (the microphone is muted meanwhile)."""
+        if not self.speak_button.isChecked():
+            return
+        bodies = [body for body in map(speech.chat_body, lines) if body]
+        if not bodies:
+            return
+        self.voice.send("mute")  # before the first word, so she never hears herself
+        self._speaking = True  # set first: a start failure is reported at once and must find it set
+        if not self.speaker.say("\n".join(bodies)) and self._speaking:
+            self._speaking = False  # nothing to say after cleaning (all smileys, say): listen again
+            self.voice.send("unmute")
+
+    def _stop_speech(self):
+        """End the talking (if any) and give the microphone back."""
+        was = self.speaker.stop() or self._speaking
+        self._speaking = False
+        if was:
+            self.voice.send("unmute")
+
+    def on_speech(self, event):
+        """The speech process ended (speech.Speaker events)."""
+        if not self._speaking:
+            return  # a late report from speech that was stopped or replaced
+        self._speaking = False
+        self.voice.send("unmute")
+        if event.get("event") == "error":
+            message = str(event.get("message", "unknown problem"))
+            if message != self._speech_error:
+                self._speech_error = message
+                self.add_line(f"(speech problem: {message})", "note")
 
     # -- voice: "hey Teto" --------------------------------------------------------------------------------
     READY_TEXT = 'say: "hey Teto"'
@@ -959,6 +1012,9 @@ class MainWindow(QMainWindow):
         if kind == "lines":
             for line in payload:
                 self.add_line(line)
+            self.speak_lines(payload)
+        elif kind == "speech":
+            self.on_speech(payload)
         elif kind == "notice":
             self.add_line(payload, "note")
         elif kind == "state":
@@ -1009,6 +1065,7 @@ class MainWindow(QMainWindow):
                 return
             self.runner.stop_all()
         self.engine.stop()
+        self.speaker.stop()
         self.voice.stop()
         super().closeEvent(event)
 

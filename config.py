@@ -132,3 +132,10 @@ VOICE_AUTOSTART = True  # the window starts listening as soon as it opens (the V
 VOICE_DEVICE = "C920"  # microphone: part of its name (the HD Pro Webcam C920), an index, or None = the Windows default
 VOICE_WAIT = 8.0  # seconds a lone "hey Teto" waits for the command
 VOICE_NEEDS_HEY = True  # False: "Teto, open notepad" works too (more false alarms when you talk about her)
+
+# Teto talks (speech.py): her chat replies are read aloud with the voice that comes with Windows (no install). Her
+# real Teto voice (RVC) will replace it later. The microphone is muted while she talks, so she does not hear herself.
+SPEAK = True  # the window starts with "Speak: on" (the Speak button switches it)
+SPEAK_VOICE = "Zira"  # part of an installed Windows voice name (Zira is the female US voice); "" = the Windows default
+SPEAK_RATE = 1  # -10 (slow) .. 10 (fast)
+SPEAK_VOLUME = 100  # 0 .. 100

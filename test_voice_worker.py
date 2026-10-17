@@ -73,6 +73,59 @@ class RunTests(unittest.TestCase):
         self.assertEqual(got[-1], "timeout")
 
 
+class MuteTests(unittest.TestCase):
+    """While Teto talks the microphone is ignored, so she cannot hear herself."""
+
+    QUIET = "." * 12
+    SENTENCE = "#" * 20 + "." * 16
+
+    def listen(self, pattern, texts, muted_between):
+        """muted_between = (from_second, to_second): the window says "mute" at the first and "unmute" at the second."""
+        clock = Clock()
+        events, heard = [], iter(texts)
+        low, high = muted_between
+        worker.run(
+            sound(pattern, clock), lambda pcm: next(heard), events.append,
+            flow=core.WakeFlow(clock=clock), segmenter=core.Segmenter(), clock=clock,
+            muted=lambda: low <= clock.now < high,
+        )  # fmt: skip
+        return [e["event"] if e["event"] != "command" else ("command", e["text"]) for e in events]
+
+    def test_a_sentence_spoken_while_muted_is_never_heard(self):
+        pattern = self.QUIET + self.SENTENCE + "." * 40
+        got = self.listen(pattern, ["hey teto open notepad"], (STEP * 12, STEP * 80))
+        self.assertEqual(got, [])
+
+    def test_after_unmute_there_is_a_short_deaf_moment_then_it_listens_again(self):
+        # muted over the first sentence; a short burst right after the unmute (echo) is not heard; the next sentence is
+        pattern = self.QUIET + self.SENTENCE + "#" * 6 + "." * 16 + "." * 30 + self.SENTENCE
+        unmute = STEP * (12 + 36)
+        got = self.listen(pattern, ["hey teto stop it"], (STEP * 12, unmute))
+        self.assertEqual(got, ["thinking", "wake", ("command", "stop it")])
+
+    def test_half_a_sentence_from_before_the_mute_is_thrown_away(self):
+        # loud sound starts, then the mute begins before its silence: nothing is transcribed afterwards
+        pattern = self.QUIET + "#" * 6 + "." * 60
+        got = self.listen(pattern, ["hey teto open notepad"], (STEP * 16, STEP * 40))
+        self.assertEqual(got, [])
+
+
+class ControlTests(unittest.TestCase):
+    def test_mute_and_unmute_lines_are_followed(self):
+        control = worker.Control()
+        control.watch(["mute\n"])
+        self.assertTrue(control.muted)
+        control = worker.Control()
+        control.watch(["mute\n", "  UNMUTE \n", "garbage\n"])
+        self.assertFalse(control.muted)
+
+    def test_the_end_of_the_input_means_the_window_is_gone(self):
+        control = worker.Control()
+        self.assertFalse(control.closed)
+        control.watch([])
+        self.assertTrue(control.closed)
+
+
 class ChooseDeviceTests(unittest.TestCase):
     class Fake:
         @staticmethod

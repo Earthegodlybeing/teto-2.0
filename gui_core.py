@@ -449,7 +449,7 @@ class VoiceListener:
             try:
                 proc = self._popen(
                     [str(self._python), "-u", str(self._root / "voice_worker.py"), *self._args],
-                    cwd=str(self._root), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    cwd=str(self._root), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, creationflags=flags,
                 )  # fmt: skip
             except OSError as exc:
@@ -476,13 +476,29 @@ class VoiceListener:
                 elif line.strip():
                     tail = [*tail, line.strip()][-8:]
         code = proc.wait()
-        try:
-            stream.close()
-        except OSError:
-            pass
+        for pipe in (stream, getattr(proc, "stdin", None)):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except (OSError, ValueError):
+                pass
         with self._lock:
             current = self._proc is proc
         self._emit("voice", {"event": "exit", "code": code, "tail": tail, "current": current})
+
+    def send(self, word):
+        """Tell the running listener something ("mute" while Teto talks, "unmute" after). False if it is not running."""
+        with self._lock:
+            proc = self._proc
+        stream = getattr(proc, "stdin", None)
+        if proc is None or stream is None or proc.poll() is not None:
+            return False
+        try:
+            stream.write(f"{word}\n".encode())
+            stream.flush()
+        except (OSError, ValueError):
+            return False
+        return True
 
     def stop(self):
         with self._lock:
@@ -492,6 +508,11 @@ class VoiceListener:
             try:
                 proc.wait(timeout=5)  # let Windows release the process before anything else touches its folder
             except subprocess.TimeoutExpired:
+                pass
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            except (OSError, ValueError):
                 pass
             return True
         return False
