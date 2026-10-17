@@ -27,6 +27,8 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+import voice_core
+
 HERE = Path(__file__).resolve().parent
 LOGS = HERE / "logs"
 
@@ -407,6 +409,92 @@ class JobRunner:
 
     def stop_all(self):
         return [job_id for job_id in self.running() if self.stop(job_id)]
+
+
+class VoiceListener:
+    """Starts voice_worker.py in the voice venv and turns the "@voice {json}" lines it prints into
+    emit("voice", event). Nothing else crosses over: the window only ever sees recognised commands."""
+
+    def __init__(self, emit, *, popen=subprocess.Popen, root=HERE, python=None, args=()):
+        self._emit = emit
+        self._popen = popen
+        self._root = Path(root)
+        self._python = Path(python) if python else voice_core.voice_python(root)
+        self._args = list(args)
+        self._proc = None
+        self._lock = threading.Lock()
+
+    def missing(self):
+        """Why the voice add-on cannot start (not installed), else None."""
+        if not self._python.exists():
+            return "the voice add-on is not installed yet: run  python setup_voice.py  once"
+        if not (self._root / "voice_worker.py").exists():
+            return "voice_worker.py is missing"
+        return None
+
+    def running(self):
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
+
+    def start(self):
+        """None when started (or already running), else the reason it could not start."""
+        problem = self.missing()
+        if problem:
+            return problem
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return None
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            try:
+                proc = self._popen(
+                    [str(self._python), "-u", str(self._root / "voice_worker.py"), *self._args],
+                    cwd=str(self._root), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, creationflags=flags,
+                )  # fmt: skip
+            except OSError as exc:
+                return f"could not start the listener: {exc}"
+            self._proc = proc
+        threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+        return None
+
+    def _read(self, proc):
+        tail = []
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        buffer = ""
+        stream = proc.stdout
+        while True:
+            chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+            if not chunk:
+                break
+            buffer += decoder.decode(chunk)
+            *lines, buffer = buffer.split("\n")
+            for line in lines:
+                event = voice_core.decode(line)
+                if event is not None:
+                    self._emit("voice", event)
+                elif line.strip():
+                    tail = [*tail, line.strip()][-8:]
+        code = proc.wait()
+        try:
+            stream.close()
+        except OSError:
+            pass
+        with self._lock:
+            current = self._proc is proc
+        self._emit("voice", {"event": "exit", "code": code, "tail": tail, "current": current})
+
+    def stop(self):
+        with self._lock:
+            proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)  # let Windows release the process before anything else touches its folder
+            except subprocess.TimeoutExpired:
+                pass
+            return True
+        return False
 
 
 def in_background(call, emit, kind):

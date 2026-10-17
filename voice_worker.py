@@ -1,0 +1,170 @@
+"""voice_worker.py - listens to the microphone and says what it heard when someone calls "hey Teto".
+
+Runs in its OWN Python (the voice venv, built by setup_voice.py) because the speech packages
+(faster-whisper, sounddevice) do not need to share the window's environment. The window starts it and reads
+its "@voice {json}" lines (voice_core.encode); nothing here ever touches the desktop, the chat or a file.
+
+    .venv_voice\\Scripts\\python.exe voice_worker.py                 # listen (the window does this)
+    .venv_voice\\Scripts\\python.exe voice_worker.py --list-devices  # which microphones exist
+    .venv_voice\\Scripts\\python.exe voice_worker.py --selftest      # 5 s: levels, and what it understood
+
+Events printed: loading, ready, thinking, wake, listening, command, timeout, ignored, error.
+Privacy: the sound stays on this PC (the model runs locally on the CPU, so the GPU stays free for the chat
+models), only the recognised COMMAND goes to the window, speech that was not meant for Teto is dropped.
+"""
+import argparse
+import array
+import queue
+import sys
+import time
+
+import voice_core as core
+
+MODEL = "base"  # "tiny" is faster and worse, "small" is slower and better; the first run downloads it
+LANGUAGE = "en"
+DEAF = 0.9  # seconds after "hey Teto" in which the microphone is ignored (the answering chime must not be heard)
+PROMPT = "Hey Teto. Hey Teto, open notepad. Teto, search YouTube for lo-fi. Stop."  # spells her name for the model
+RATE = 16000
+BLOCK = 1024  # samples per block: 64 ms
+
+
+def run(blocks, transcribe, emit, *, flow, segmenter, clock=time.monotonic, deaf=DEAF):
+    """The listening loop. blocks yields (time, bytes) or (time, None) when nothing arrived for a moment;
+    transcribe(bytes) -> text; emit(event_dict). Ends when blocks ends."""
+    deaf_from = deaf_until = 0.0
+    for stamp, block in blocks:
+        for event in flow.tick(stamp):
+            emit(event)
+        if block is None or deaf_from <= stamp < deaf_until:
+            continue
+        sentence = segmenter.feed(block)
+        if sentence is None:
+            continue
+        emit({"event": "thinking"})
+        text = transcribe(sentence)
+        for event in flow.hear(text, now=clock()):
+            emit(event)
+            if event["event"] == "wake":  # the window now plays its sound: do not listen to it
+                deaf_from = clock()
+                deaf_until = deaf_from + deaf
+
+
+def microphone_blocks(sounddevice, device, stop=lambda: False):
+    """Yield (time, bytes) blocks from the microphone until stop() says so."""
+    pending = queue.Queue()
+
+    def callback(indata, frames, info, status):
+        pending.put((time.monotonic(), bytes(indata)))
+
+    with sounddevice.RawInputStream(
+        samplerate=RATE, blocksize=BLOCK, channels=1, dtype="int16", device=device, callback=callback
+    ):
+        while not stop():
+            try:
+                yield pending.get(timeout=0.5)
+            except queue.Empty:
+                yield time.monotonic(), None
+
+
+def load_transcriber(model_name, language):
+    """A function bytes -> text, backed by faster-whisper on the CPU (int8)."""
+    import numpy
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+
+    def transcribe(pcm):
+        audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+        segments, _ = model.transcribe(
+            audio, language=None if language == "auto" else language, beam_size=1, vad_filter=False,
+            condition_on_previous_text=False, initial_prompt=PROMPT, temperature=0.0,
+        )  # fmt: skip
+        return " ".join(segment.text.strip() for segment in segments).strip()
+
+    return transcribe
+
+
+def pick_device(sounddevice, wanted):
+    """None (the default microphone), an index, or the first input device whose name contains `wanted`."""
+    if wanted is None:
+        return None
+    if wanted.isdigit():
+        return int(wanted)
+    for index, info in enumerate(sounddevice.query_devices()):
+        if info["max_input_channels"] > 0 and wanted.lower() in info["name"].lower():
+            return index
+    raise SystemExit(f"no microphone with '{wanted}' in its name (try --list-devices)")
+
+
+def selftest(sounddevice, device, transcribe, seconds=5.0):
+    """Record a few seconds, print the loudness and what the speech model understood."""
+    print(f"Say something for {seconds:.0f} seconds (for example: Hey Teto, open notepad)...", flush=True)
+    segmenter = core.Segmenter()
+    chunks, peak, started = [], 0.0, time.monotonic()
+    for stamp, block in microphone_blocks(sounddevice, device, stop=lambda: time.monotonic() - started > seconds):
+        if block is None:
+            continue
+        chunks.append(block)
+        samples = array.array("h")
+        samples.frombytes(block)
+        peak = max(peak, core.rms(samples))
+        segmenter.feed(block)
+    print(f"loudest block: {peak:.0f} (silence is usually below 100, speech 1000 or more)", flush=True)
+    print(f"room level learned: {segmenter.noise:.0f}, a sentence starts above {segmenter.threshold:.0f}", flush=True)
+    text = transcribe(b"".join(chunks)) if chunks else ""
+    print(f"the model understood: {text!r}", flush=True)
+    print(f"as a call for Teto: {core.find_wake(text)}", flush=True)
+
+
+def _main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--language", default=LANGUAGE, help='"en", "pl", ... or "auto"')
+    parser.add_argument("--device", default=None, help="microphone: index or part of its name")
+    parser.add_argument("--wait", type=float, default=core.WAIT, help="seconds a lone 'hey Teto' waits for the command")
+    parser.add_argument("--level", type=float, default=350.0, help="quietest sound that can start a sentence")
+    parser.add_argument("--list-devices", action="store_true")
+    parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--no-hey", action="store_true", help='accept just "Teto, ..." without "hey"')
+    args = parser.parse_args(argv)
+
+    def emit(event):
+        print(core.encode(event), flush=True)
+
+    try:
+        import sounddevice
+    except ImportError:
+        emit({"event": "error", "message": "sounddevice is not installed in the voice venv: run setup_voice.py"})
+        return 1
+    if args.list_devices:
+        for index, info in enumerate(sounddevice.query_devices()):
+            if info["max_input_channels"] > 0:
+                print(f"{index}: {info['name']}")
+        return 0
+    try:
+        device = pick_device(sounddevice, args.device)
+        emit({"event": "loading", "model": args.model})
+        transcribe = load_transcriber(args.model, args.language)
+    except ImportError as exc:
+        emit({"event": "error", "message": f"a speech package is missing in the voice venv ({exc}): run setup_voice.py"})
+        return 1
+    except Exception as exc:  # noqa: BLE001 - say what failed, the window shows it
+        emit({"event": "error", "message": f"could not load the speech model: {exc}"})
+        return 1
+    if args.selftest:
+        selftest(sounddevice, device, transcribe)
+        return 0
+    flow = core.WakeFlow(wait=args.wait, needs_hey=not args.no_hey)
+    segmenter = core.Segmenter(RATE, min_level=args.level)
+    try:
+        name = sounddevice.query_devices(device, "input")["name"]
+        emit({"event": "ready", "model": args.model, "device": name})
+        run(microphone_blocks(sounddevice, device), transcribe, emit, flow=flow, segmenter=segmenter)
+    except Exception as exc:  # noqa: BLE001 - e.g. no microphone, or Windows blocks it for desktop apps
+        emit({"event": "error", "message": f"microphone problem: {exc}"})
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

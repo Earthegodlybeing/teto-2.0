@@ -119,3 +119,11 @@ MEMORY_RECALL = 3  # memories added to a chat message's prompt when its words ma
 TOOL_PERMISSIONS = ("none", "read", "memory")
 TOOLS_DISABLED = ()  # tool names to switch off, e.g. ("find", "read_file")
 FILE_ROOTS = ()  # folders the file tools may read; empty = the Teto project folder only
+
+# Voice: say "hey Teto" and a command (voice_worker.py in its own venv, built by setup_voice.py). Off until the
+# Voice button in the window is pressed; the microphone is only open while it is on. Sound stays on this PC.
+VOICE_MODEL = "base"  # speech model: "tiny" (fastest), "base", "small" (best of the three, slower)
+VOICE_LANGUAGE = "en"  # what you speak to Teto: "en", "pl", ... or "auto"
+VOICE_DEVICE = None  # microphone: None = the Windows default, or an index / part of a name (--list-devices)
+VOICE_WAIT = 8.0  # seconds a lone "hey Teto" waits for the command
+VOICE_NEEDS_HEY = True  # False: "Teto, open notepad" works too (more false alarms when you talk about her)

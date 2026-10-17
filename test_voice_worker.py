@@ -1,0 +1,97 @@
+"""test_voice_worker.py - the listening loop with made-up sound and a made-up speech model (no microphone).
+
+Run with:  python -m unittest -v
+"""
+import unittest
+
+import voice_core as core
+import voice_worker as worker
+from test_voice_core import quiet, tone
+
+STEP = 1024 / 16000  # seconds per block
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def sound(pattern, clock, start=0.0):
+    """(time, bytes) blocks for a pattern: "." quiet, "#" loud, "_" nothing arrived (None)."""
+    for index, mark in enumerate(pattern):
+        stamp = start + index * STEP
+        clock.now = stamp
+        if mark == "_":
+            yield stamp, None
+        else:
+            yield stamp, (tone(STEP, 3000) if mark == "#" else quiet(STEP))
+
+
+class RunTests(unittest.TestCase):
+    def listen(self, pattern, texts, *, wait=8.0):
+        """Run the loop over the pattern; the fake speech model answers with the next of `texts` per sentence."""
+        clock = Clock()
+        events, heard = [], iter(texts)
+        worker.run(
+            sound(pattern, clock), lambda pcm: next(heard), events.append,
+            flow=core.WakeFlow(wait=wait, clock=clock), segmenter=core.Segmenter(), clock=clock,
+        )  # fmt: skip
+        return [e["event"] if e["event"] != "command" else ("command", e["text"]) for e in events]
+
+    QUIET = "." * 12
+    SENTENCE = "#" * 20 + "." * 16  # speech, then the silence that ends it
+
+    def test_hey_teto_and_the_command_in_one_sentence(self):
+        got = self.listen(self.QUIET + self.SENTENCE, ["Hey Teto, open notepad"])
+        self.assertEqual(got, ["thinking", "wake", ("command", "open notepad")])
+
+    def test_two_sentences_wake_then_command(self):
+        got = self.listen(self.QUIET + self.SENTENCE + "." * 30 + self.SENTENCE, ["Hey Teto", "what time is it"])
+        self.assertEqual(got, ["thinking", "wake", "listening", "thinking", ("command", "what time is it")])
+
+    def test_talk_that_is_not_for_teto_gives_no_command(self):
+        got = self.listen(self.QUIET + self.SENTENCE + self.SENTENCE, ["so then he said", "I know right"])
+        self.assertNotIn("wake", got)
+        self.assertFalse([e for e in got if isinstance(e, tuple)])
+
+    def test_the_chime_is_not_heard_as_the_command(self):
+        # a loud sound starting right after the wake (the chime) is skipped; the real command later is used
+        chime_then_command = "#" * 6 + "." * 16 + "." * 20 + self.SENTENCE
+        got = self.listen(self.QUIET + self.SENTENCE + chime_then_command, ["Hey Teto", "open notepad"])
+        self.assertEqual([e for e in got if isinstance(e, tuple)], [("command", "open notepad")])
+        self.assertEqual(got.count("thinking"), 2)  # the chime never reached the speech model
+
+    def test_silence_after_a_lone_wake_times_out(self):
+        got = self.listen(self.QUIET + self.SENTENCE + "." * 200, ["Hey Teto"], wait=2.0)
+        self.assertEqual(got, ["thinking", "wake", "listening", "timeout"])
+
+    def test_idle_blocks_still_close_the_window(self):
+        got = self.listen(self.QUIET + self.SENTENCE + "_" * 40, ["hey teto"], wait=1.0)
+        self.assertEqual(got[-1], "timeout")
+
+
+class ChooseDeviceTests(unittest.TestCase):
+    class Fake:
+        @staticmethod
+        def query_devices():
+            return [
+                {"name": "Speakers", "max_input_channels": 0},
+                {"name": "Microphone (Razer Seiren)", "max_input_channels": 1},
+                {"name": "Stereo Mix", "max_input_channels": 2},
+            ]
+
+    def test_default_index_and_name(self):
+        self.assertIsNone(worker.pick_device(self.Fake, None))
+        self.assertEqual(worker.pick_device(self.Fake, "2"), 2)
+        self.assertEqual(worker.pick_device(self.Fake, "seiren"), 1)
+
+    def test_an_output_only_device_is_never_picked(self):
+        with self.assertRaises(SystemExit):
+            worker.pick_device(self.Fake, "speakers")
+
+
+if __name__ == "__main__":
+    unittest.main()

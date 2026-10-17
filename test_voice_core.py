@@ -1,0 +1,243 @@
+"""test_voice_core.py - the wake phrase, the command flow, the sentence cutter and the chime (no microphone needed).
+
+Run with:  python -m unittest -v
+"""
+import array
+import math
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+import voice_core as vc
+
+
+def tone(seconds, level, rate=16000):
+    """A loud block (a 300 Hz sine at about `level` rms) as 16-bit bytes."""
+    count = int(seconds * rate)
+    peak = level * math.sqrt(2)
+    return array.array("h", (int(peak * math.sin(2 * math.pi * 300 * i / rate)) for i in range(count))).tobytes()
+
+
+def quiet(seconds, level=40, rate=16000):
+    count = int(seconds * rate)
+    return array.array("h", ((level if i % 2 else -level) for i in range(count))).tobytes()
+
+
+class WakeTests(unittest.TestCase):
+    def test_hey_teto_with_a_command_in_one_go(self):
+        for text in ("Hey Teto, open notepad", "hey teto open notepad", "Hey, Teto. Open notepad.",
+                     "HEY TETO: open notepad", "hey Kasane Teto open notepad"):  # fmt: skip
+            with self.subTest(text=text):
+                wake = vc.find_wake(text)
+                self.assertIsNotNone(wake)
+                self.assertEqual(wake.command.lower().strip(".").replace("  ", " "), "open notepad")
+
+    def test_spellings_a_speech_model_produces(self):
+        for name in ("Teto", "Tetto", "Tito", "Tato", "Tetu", "Tedo"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(vc.find_wake(f"Hey {name}, what time is it"))
+
+    def test_other_greetings_and_small_fillers_work(self):
+        for text in ("okay teto open youtube", "hi teto open youtube", "uh hey teto open youtube",
+                     "So, hey teto open youtube"):  # fmt: skip
+            with self.subTest(text=text):
+                self.assertEqual(vc.find_wake(text).command, "open youtube")
+
+    def test_a_lone_hey_teto_has_an_empty_command(self):
+        self.assertEqual(vc.find_wake("Hey Teto.").command, "")
+        self.assertEqual(vc.find_wake("hey, teto!").command, "")
+
+    def test_talking_about_teto_is_not_calling_her(self):
+        for text in ("teto is a cool character", "I told teto to open notepad", "hey tetris is fun", "hey there",
+                     "what is the hey teto command", "play hey teto on youtube", ""):  # fmt: skip
+            with self.subTest(text=text):
+                self.assertIsNone(vc.find_wake(text))
+
+    def test_the_name_alone_counts_only_when_hey_is_not_needed(self):
+        self.assertIsNone(vc.find_wake("Teto open notepad"))
+        self.assertEqual(vc.find_wake("Teto open notepad", needs_hey=False).command, "open notepad")
+
+    def test_stop_words_are_found_whatever_the_punctuation(self):
+        for text in ("Stop.", "stop!", "Never mind", "cancel that", "Stop everything.", "HALT"):
+            with self.subTest(text=text):
+                self.assertTrue(vc.is_stop(text))
+        for text in ("stop the music", "open notepad", "don't stop", ""):
+            with self.subTest(text=text):
+                self.assertFalse(vc.is_stop(text))
+
+    def test_noise_a_speech_model_invents(self):
+        for text in ("", "...", " Thank you. ", "you", "Thanks for watching!", "Hmm"):
+            with self.subTest(text=text):
+                self.assertTrue(vc.is_noise(text))
+        self.assertFalse(vc.is_noise("open notepad"))
+
+
+class FlowTests(unittest.TestCase):
+    def kinds(self, events):
+        return [e["event"] for e in events]
+
+    def test_wake_and_command_in_one_sentence(self):
+        flow = vc.WakeFlow(wait=8)
+        events = flow.hear("Hey Teto, open notepad", now=0)
+        self.assertEqual(self.kinds(events), ["wake", "command"])
+        self.assertEqual(events[1]["text"], "open notepad")
+        self.assertFalse(flow.waiting)
+
+    def test_a_lone_wake_takes_the_next_sentence_as_the_command(self):
+        flow = vc.WakeFlow(wait=8)
+        self.assertEqual(self.kinds(flow.hear("hey teto", now=0)), ["wake", "listening"])
+        self.assertTrue(flow.waiting)
+        events = flow.hear("what time is it", now=3)
+        self.assertEqual(events, [{"event": "command", "text": "what time is it"}])
+        self.assertFalse(flow.waiting)
+
+    def test_speech_that_is_not_for_teto_is_ignored_and_its_words_are_not_passed_on(self):
+        flow = vc.WakeFlow()
+        events = flow.hear("did you see the game yesterday", now=0)
+        self.assertEqual(events, [{"event": "ignored"}])
+
+    def test_only_one_command_per_wake(self):
+        flow = vc.WakeFlow()
+        flow.hear("hey teto", now=0)
+        flow.hear("open notepad", now=2)
+        self.assertEqual(flow.hear("and now something else", now=3), [{"event": "ignored"}])
+
+    def test_the_window_closes_after_the_wait(self):
+        flow = vc.WakeFlow(wait=8)
+        flow.hear("hey teto", now=0)
+        self.assertEqual(flow.tick(now=5), [])
+        self.assertEqual(flow.tick(now=9), [{"event": "timeout"}])
+        self.assertEqual(flow.tick(now=10), [])  # said once
+        self.assertEqual(flow.hear("open notepad", now=11), [{"event": "ignored"}])
+
+    def test_a_late_sentence_does_not_become_a_command(self):
+        flow = vc.WakeFlow(wait=8)
+        flow.hear("hey teto", now=0)
+        events = flow.hear("open notepad", now=20)
+        self.assertEqual(self.kinds(events), ["timeout", "ignored"])
+
+    def test_noise_while_waiting_keeps_the_window_open(self):
+        flow = vc.WakeFlow(wait=8)
+        flow.hear("hey teto", now=0)
+        self.assertEqual(flow.hear("Thank you.", now=2), [])
+        self.assertTrue(flow.waiting)
+
+    def test_a_new_wake_while_waiting_starts_over(self):
+        flow = vc.WakeFlow(wait=8)
+        flow.hear("hey teto", now=0)
+        events = flow.hear("hey teto open youtube", now=2)
+        self.assertEqual(self.kinds(events), ["wake", "command"])
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_round_trip(self):
+        event = {"event": "command", "text": "open notepad, zażółć"}
+        self.assertEqual(vc.decode(vc.encode(event)), event)
+
+    def test_other_lines_are_not_events(self):
+        for line in ("", "loading model...", "@voice not json", '@voice ["list"]', '@voice {"x": 1}', "UserWarning: x"):
+            with self.subTest(line=line):
+                self.assertIsNone(vc.decode(line))
+
+    def test_a_trailing_newline_is_fine(self):
+        self.assertEqual(vc.decode('@voice {"event": "ready"}\r\n'), {"event": "ready"})
+
+
+class SegmenterTests(unittest.TestCase):
+    def block(self, loud, seconds=0.064):
+        return tone(seconds, 3000) if loud else quiet(seconds)
+
+    def run_blocks(self, segmenter, pattern):
+        """pattern: a string, "." = a quiet block and "#" = a loud one. Returns the finished utterances."""
+        done = []
+        for mark in pattern:
+            result = segmenter.feed(self.block(mark == "#"))
+            if result is not None:
+                done.append(result)
+        return done
+
+    def test_a_sentence_is_cut_out_after_the_silence(self):
+        seg = vc.Segmenter()
+        done = self.run_blocks(seg, "." * 10 + "#" * 20 + "." * 20)
+        self.assertEqual(len(done), 1)
+        seconds = len(done[0]) / 2 / 16000
+        self.assertGreater(seconds, 20 * 0.064)  # the speech is in it
+        self.assertLess(seconds, 3.0)
+
+    def test_two_sentences_make_two_utterances(self):
+        seg = vc.Segmenter()
+        done = self.run_blocks(seg, "." * 10 + "#" * 15 + "." * 20 + "#" * 15 + "." * 20)
+        self.assertEqual(len(done), 2)
+
+    def test_a_click_is_dropped(self):
+        seg = vc.Segmenter()
+        self.assertEqual(self.run_blocks(seg, "." * 10 + "#" + "." * 20), [])
+
+    def test_pre_roll_keeps_a_little_sound_from_before_the_start(self):
+        seg = vc.Segmenter()
+        done = self.run_blocks(seg, "." * 20 + "#" * 10 + "." * 20)[0]
+        speech_only = 10 * 0.064
+        seconds = len(done) / 2 / 16000
+        self.assertGreater(seconds, speech_only + 0.8 + 0.2)  # speech + silence + pre-roll
+
+    def test_endless_loud_sound_is_not_a_sentence_and_raises_the_bar(self):
+        seg = vc.Segmenter(max_seconds=2.0)
+        done = self.run_blocks(seg, "." * 10 + "#" * 60)
+        self.assertEqual(done, [])  # a fan or music: thrown away at the limit
+        self.assertGreater(seg.threshold, 3000 * 2)  # and the room level now matches it
+        self.assertFalse(seg.speaking)
+
+    def test_the_first_moments_only_measure_the_room(self):
+        seg = vc.Segmenter(calibrate=0.5)
+        self.assertIsNone(seg.feed(tone(0.064, 3000)))
+        self.assertFalse(seg.speaking)
+
+    def test_quiet_room_noise_never_starts_a_sentence(self):
+        seg = vc.Segmenter()
+        self.assertEqual(self.run_blocks(seg, "." * 200), [])
+        self.assertFalse(seg.speaking)
+
+    def test_a_noisy_room_raises_the_bar(self):
+        seg = vc.Segmenter(min_level=100, factor=3.0)
+        noisy = quiet(0.064, level=800)
+        for _ in range(100):
+            seg.feed(noisy)
+        self.assertGreater(seg.threshold, 2000)  # about 3x the room
+        self.assertIsNone(seg.feed(tone(0.064, 1500)))  # speech no louder than the room: not a sentence
+        self.assertFalse(seg.speaking)
+
+    def test_reset_forgets_a_half_finished_sentence(self):
+        seg = vc.Segmenter()
+        self.run_blocks(seg, "." * 10 + "#" * 5)
+        self.assertTrue(seg.speaking)
+        seg.reset()
+        self.assertFalse(seg.speaking)
+
+    def test_rms_of_nothing_is_zero(self):
+        self.assertEqual(vc.rms(array.array("h")), 0.0)
+
+
+class ChimeTests(unittest.TestCase):
+    def test_the_chime_is_a_short_valid_wav(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = vc.make_chime(Path(folder) / "sub" / "chime.wav")
+            with wave.open(str(path)) as wav:
+                seconds = wav.getnframes() / wav.getframerate()
+                self.assertEqual((wav.getnchannels(), wav.getsampwidth()), (1, 2))
+            self.assertTrue(0.2 < seconds < 0.5)
+
+    def test_wake_sound_uses_dawids_own_file_first(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            generated = vc.wake_sound(root)
+            self.assertEqual(generated, root / "logs" / "teto_chime.wav")
+            self.assertTrue(generated.is_file())
+            (root / "sounds").mkdir()
+            own = root / "sounds" / "teto.wav"
+            own.write_bytes(generated.read_bytes())
+            self.assertEqual(vc.wake_sound(root), own)
+
+
+if __name__ == "__main__":
+    unittest.main()

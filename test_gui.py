@@ -63,6 +63,29 @@ class FakeRunner:
         return [job_id for job_id in self.running() if self.stop(job_id)]
 
 
+class FakeVoice:
+    def __init__(self, problem=None):
+        self.problem = problem
+        self.started = 0
+        self.stops = 0
+        self._running = False
+
+    def start(self):
+        self.started += 1
+        if self.problem:
+            return self.problem
+        self._running = True
+        return None
+
+    def stop(self):
+        was, self._running = self._running, False
+        self.stops += 1
+        return was
+
+    def running(self):
+        return self._running
+
+
 class FakeEngine:
     def __init__(self, accept=True, session=None):
         self.accept = accept
@@ -86,9 +109,12 @@ class WindowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def make(self, accept=True, live=False, session=None):
+    def make(self, accept=True, live=False, session=None, voice=None):
         engine = FakeEngine(accept, session)
-        window = gui.MainWindow(engine, gui.Signals(), live=live, runner=FakeRunner())
+        played = []
+        window = gui.MainWindow(engine, gui.Signals(), live=live, runner=FakeRunner(), voice=voice or FakeVoice(),
+                                play=lambda: played.append(1))  # fmt: skip
+        window.played = played
         self.addCleanup(window.deleteLater)
         return window, engine
 
@@ -370,6 +396,146 @@ class MemoryAndModelsPageTests(unittest.TestCase):
         self.assertIn("LOADED", window.models_text.toPlainText())
         self.assertTrue(window.models_button.isEnabled())
         self.assertIn("not running", self.make().models_text.toPlainText())
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class VoiceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, accept=True, voice=None):
+        voice = voice or FakeVoice()
+        engine = FakeEngine(accept)
+        played = []
+        window = gui.MainWindow(engine, gui.Signals(), live=False, runner=FakeRunner(), voice=voice,
+                                play=lambda: played.append(1))  # fmt: skip
+        window.played = played
+        self.addCleanup(window.deleteLater)
+        return window, engine, voice
+
+    def on(self, window):
+        """Press Voice and let the listener report that it is ready."""
+        window.voice_button.click()
+        window.on_event("voice", {"event": "ready", "device": "Razer Seiren"})
+
+    def text(self, window):
+        return window.log_text()
+
+    def test_the_button_starts_the_listener_and_ready_turns_it_on(self):
+        window, _, voice = self.make()
+        window.voice_button.click()
+        self.assertEqual(voice.started, 1)
+        self.assertEqual(window.voice_button.text(), "Voice: starting...")
+        window.on_event("voice", {"event": "ready", "device": "Razer Seiren"})
+        self.assertEqual(window.voice_button.text(), "Voice: on")
+        self.assertIn("hey Teto", window.voice_state.text())
+        self.assertIn("Razer Seiren", self.text(window))
+
+    def test_a_missing_add_on_leaves_the_button_off_and_says_why(self):
+        window, _, _ = self.make(voice=FakeVoice("the voice add-on is not installed yet: run  python setup_voice.py  once"))
+        window.voice_button.click()
+        self.assertFalse(window.voice_button.isChecked())
+        self.assertEqual(window.voice_button.text(), "Voice: off")
+        self.assertIn("setup_voice.py", self.text(window))
+
+    def test_pressing_the_button_again_switches_the_microphone_off(self):
+        window, _, voice = self.make()
+        self.on(window)
+        window.voice_button.click()
+        self.assertEqual(voice.stops, 1)
+        self.assertFalse(window.voice_button.isChecked())
+        self.assertEqual(window.voice_state.text(), "")
+
+    def test_hey_teto_plays_the_sound_and_waits_for_a_command(self):
+        window, _, _ = self.make()
+        self.on(window)
+        window.on_event("voice", {"event": "wake"})
+        self.assertEqual(window.played, [1])
+        self.assertIn("listening", window.voice_state.text())
+        window.on_event("voice", {"event": "listening", "seconds": 8})
+        self.assertIn("8 s", window.voice_state.text())
+
+    def test_a_voice_command_is_sent_like_typed_text_and_shown_as_voice(self):
+        window, engine, _ = self.make()
+        self.on(window)
+        window.on_event("voice", {"event": "command", "text": "open notepad"})
+        self.assertEqual(engine.submitted, ["open notepad"])
+        self.assertIn("You (voice) > open notepad", self.text(window))
+        self.assertIn("hey Teto", window.voice_state.text())
+
+    def test_a_voice_command_while_busy_is_refused_and_says_so(self):
+        window, _engine, _ = self.make(accept=False)
+        self.on(window)
+        window.on_event("voice", {"event": "command", "text": "open notepad"})
+        self.assertIn("did not take", self.text(window))
+        self.assertNotIn("You (voice)", self.text(window))
+
+    def test_the_word_stop_ends_actions_without_asking_a_model_and_keeps_listening(self):
+        window, engine, voice = self.make()
+        self.on(window)
+        window.on_event("voice", {"event": "command", "text": "Stop."})
+        self.assertEqual(engine.submitted, [])
+        self.assertEqual(engine.stopped, 1)
+        self.assertTrue(window.voice_button.isChecked())
+        self.assertEqual(voice.stops, 0)
+
+    def test_the_red_button_stops_everything_and_the_microphone(self):
+        window, engine, voice = self.make()
+        self.on(window)
+        window.stop_button.click()
+        self.assertEqual(engine.stopped, 1)
+        self.assertEqual(voice.stops, 1)
+        self.assertFalse(window.voice_button.isChecked())
+
+    def test_events_after_switching_off_are_ignored(self):
+        window, engine, _ = self.make()
+        self.on(window)
+        window.voice_button.click()
+        window.on_event("voice", {"event": "command", "text": "open notepad"})
+        window.on_event("voice", {"event": "wake"})
+        self.assertEqual(engine.submitted, [])
+        self.assertEqual(window.played, [])
+
+    def test_timeout_and_ignored_keep_it_listening(self):
+        window, _, _ = self.make()
+        self.on(window)
+        window.on_event("voice", {"event": "wake"})
+        window.on_event("voice", {"event": "timeout"})
+        self.assertIn("no command", self.text(window))
+        self.assertIn("hey Teto", window.voice_state.text())
+        window.on_event("voice", {"event": "ignored"})
+        self.assertTrue(window.voice_button.isChecked())
+
+    def test_an_error_event_switches_off_and_shows_the_message(self):
+        window, _, _ = self.make()
+        self.on(window)
+        window.on_event("voice", {"event": "error", "message": "microphone problem: no device"})
+        self.assertFalse(window.voice_button.isChecked())
+        self.assertIn("microphone problem: no device", self.text(window))
+
+    def test_the_listener_dying_by_itself_is_reported_with_its_last_lines(self):
+        window, _, _ = self.make()
+        self.on(window)
+        window.on_event("voice", {"event": "exit", "code": 1, "tail": ["Traceback", "ImportError: x"], "current": True})
+        self.assertFalse(window.voice_button.isChecked())
+        self.assertIn("ImportError: x", self.text(window))
+
+    def test_the_exit_of_a_listener_we_stopped_is_not_an_error(self):
+        window, _, _ = self.make()
+        self.on(window)
+        window.on_event("voice", {"event": "exit", "code": 1, "tail": [], "current": False})
+        self.assertTrue(window.voice_button.isChecked())
+        self.assertNotIn("[error]", self.text(window))
+
+    def test_listener_options_come_from_the_config(self):
+        args = gui.voice_args()
+        self.assertEqual(args[:2], ["--model", gui.config.VOICE_MODEL])
+        self.assertIn("--language", args)
+        with mock.patch.object(gui.config, "VOICE_DEVICE", "seiren"), mock.patch.object(gui.config, "VOICE_NEEDS_HEY", False):
+            args = gui.voice_args()
+        self.assertEqual(args[args.index("--device") + 1], "seiren")
+        self.assertIn("--no-hey", args)
 
 
 if __name__ == "__main__":

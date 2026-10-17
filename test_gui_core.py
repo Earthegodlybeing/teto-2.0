@@ -360,6 +360,78 @@ class JobRunnerTests(unittest.TestCase):
         self.assertFalse(self.runner.stop("t"))
 
 
+class VoiceListenerTests(unittest.TestCase):
+    """The listener process is a tiny stand-in script printing what voice_worker.py would print."""
+
+    def setUp(self):
+        import tempfile
+
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # Windows may hold a dying child's folder
+        self.addCleanup(self.folder.cleanup)
+        self.events = []
+        self.cond = threading.Condition()
+
+    def emit(self, kind, payload):
+        with self.cond:
+            self.events.append((kind, payload))
+            self.cond.notify_all()
+
+    def listener(self, script):
+        import sys
+        from pathlib import Path
+
+        Path(self.folder.name, "voice_worker.py").write_text(script, encoding="utf-8")
+        return gui_core.VoiceListener(self.emit, root=self.folder.name, python=sys.executable, args=["--x"])
+
+    def wait_for(self, name, seconds=10.0):
+        with self.cond:
+            ok = self.cond.wait_for(lambda: any(p.get("event") == name for _, p in self.events), seconds)
+        self.assertTrue(ok, f"no {name} event: {self.events}")
+        return [p for _, p in self.events if p.get("event") == name][-1]
+
+    def test_the_add_on_missing_says_how_to_install_it(self):
+        listener = gui_core.VoiceListener(self.emit, root=self.folder.name)
+        self.assertIn("setup_voice.py", listener.start())
+        self.assertFalse(listener.running())
+
+    def test_events_arrive_other_lines_become_the_tail_and_the_exit_is_reported(self):
+        listener = self.listener(
+            "print('loading junk')\n"
+            "print('@voice {\"event\": \"ready\", \"device\": \"Mic\"}')\n"
+            "print('@voice {\"event\": \"command\", \"text\": \"open notepad \u00e9\"}')\n"
+            "print('boom')\n"
+            "raise SystemExit(3)\n"
+        )
+        self.assertIsNone(listener.start())
+        done = self.wait_for("exit")
+        events = [p for k, p in self.events if k == "voice"]
+        self.assertEqual([e["event"] for e in events], ["ready", "command", "exit"])
+        self.assertEqual(events[1]["text"], "open notepad \u00e9")
+        self.assertEqual((done["code"], done["tail"], done["current"]), (3, ["loading junk", "boom"], True))
+
+    def test_stop_kills_it_and_that_exit_is_not_the_current_one(self):
+        listener = self.listener(
+            "import time\nprint('@voice {\"event\": \"ready\"}', flush=True)\ntime.sleep(60)\n"
+        )
+        listener.start()
+        self.wait_for("ready")
+        self.assertTrue(listener.running())
+        self.assertTrue(listener.stop())
+        self.assertFalse(listener.running())
+        self.assertFalse(self.wait_for("exit")["current"])
+        self.assertFalse(listener.stop())  # nothing left to stop
+
+    def test_starting_twice_runs_one_process(self):
+        listener = self.listener(
+            "import time\nprint('@voice {\"event\": \"ready\"}', flush=True)\ntime.sleep(60)\n"
+        )
+        self.addCleanup(listener.stop)
+        self.assertIsNone(listener.start())
+        self.assertIsNone(listener.start())
+        self.wait_for("ready")
+        self.assertEqual([p["event"] for _, p in self.events].count("ready"), 1)
+
+
 class BackgroundTests(unittest.TestCase):
     def test_result_or_error_is_emitted(self):
         got, done = [], threading.Event()

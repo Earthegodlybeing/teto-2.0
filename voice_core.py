@@ -1,0 +1,282 @@
+"""voice_core.py - the parts of "hey Teto" voice control that need no microphone and no speech model.
+
+Everything here is plain Python (no third-party packages), so it runs in the window's venv AND in the
+separate voice venv, and the tests can run it with made-up text and synthetic sound.
+
+  find_wake(text)      "Hey, Teto, open notepad" -> Wake(command="open notepad"); None when she was not called
+  is_stop(text)        "stop" / "cancel" / "never mind": ends what Teto is doing, without asking a model
+  is_noise(text)       what a speech model invents out of silence ("Thank you.", "..."): ignored
+  WakeFlow             hear(text) -> events: wake, command, listening, timeout. "Hey Teto" alone opens a short
+                       window (WAIT seconds) for the next sentence; "hey Teto open notepad" is one go
+  Segmenter            cuts a stream of microphone samples into utterances (adaptive silence detection)
+  encode / decode      the "@voice {json}" lines the worker prints and the window reads
+  make_chime / wake_sound   the sound that answers "hey Teto" (a short two-note chime, or Dawid's own wav)
+  voice_python(root)   where the voice venv's python lives (built by setup_voice.py)
+
+Honest limit: the wake phrase is found in TEXT (the speech model's guess), so a mumbled "hey Teto" can be
+missed or heard as "hey Tito"; the spellings below are the ones the model tends to produce.
+"""
+import array
+import collections
+import json
+import math
+import os
+import re
+import time
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+
+WAIT = 8.0  # seconds after a lone "hey Teto" in which the next sentence counts as the command
+
+_HEY = r"(?:hey|hay|hei|hi|hello|okay|ok|yo)"
+_FILLER = r"(?:(?:uh|um|er|so|well|and|then|oh)\W+){0,2}"
+_NAME = r"(?:kasane\W*)?(?:teto|tetto|tetou|tetoo|tetu|tedo|teddo|tito|tato|theto|taito|taeto)"
+_WAKE = re.compile(rf"^\W*{_FILLER}{_HEY}\W*{_NAME}(?![a-z])[\s,.:;!?-]*", re.IGNORECASE)
+_WAKE_NAME_ONLY = re.compile(rf"^\W*{_FILLER}{_NAME}(?![a-z])[\s,.:;!?-]*", re.IGNORECASE)
+
+_STOP_WORDS = {
+    "stop", "stop it", "stop that", "stop now", "stop please", "stop everything", "cancel", "cancel that",
+    "abort", "halt", "never mind", "nevermind", "forget it", "enough",
+}  # fmt: skip
+# What speech models print for silence or noise (they were trained on subtitles).
+_NOISE = {
+    "thank you", "thanks", "thanks for watching", "thank you for watching", "you", "bye", "bye bye", "okay",
+    "ok", "uh", "um", "hmm", "mm", "mhm", "the end", "so", "yeah", "oh",
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Wake:
+    command: str  # what was said after "hey Teto" (may be empty)
+
+
+def _words(text):
+    return re.sub(r"[^a-z0-9' ]+", " ", text.lower()).split()
+
+
+def find_wake(text, *, needs_hey=True):
+    """Wake(command) when the sentence starts with "hey Teto" (or just "Teto" when needs_hey is off)."""
+    found = _WAKE.match(text)
+    if found is None and not needs_hey:
+        found = _WAKE_NAME_ONLY.match(text)
+    if found is None:
+        return None
+    return Wake(text[found.end():].strip())
+
+
+def is_stop(text):
+    return " ".join(_words(text)) in _STOP_WORDS
+
+
+def is_noise(text):
+    words = _words(text)
+    return not words or " ".join(words) in _NOISE
+
+
+class WakeFlow:
+    """The conversation with the microphone, one transcribed utterance at a time.
+
+    hear() and tick() return a list of event dicts:
+      {"event": "wake"}                         "hey Teto" was heard: play the sound
+      {"event": "listening", "seconds": N}      a lone "hey Teto": the next sentence is the command
+      {"event": "command", "text": "..."}       a command to run
+      {"event": "timeout"}                      nobody said anything after "hey Teto"
+      {"event": "ignored"}                      speech that was not meant for Teto (its words are NOT passed on)
+    """
+
+    def __init__(self, *, wait=WAIT, needs_hey=True, clock=time.monotonic):
+        self.wait = wait
+        self.needs_hey = needs_hey
+        self._clock = clock
+        self._until = None  # when the window for the command closes (None: not waiting)
+
+    @property
+    def waiting(self):
+        return self._until is not None
+
+    def hear(self, text, now=None):
+        now = self._clock() if now is None else now
+        events = self.tick(now)
+        text = text.strip()
+        if is_noise(text):
+            return events
+        wake = find_wake(text, needs_hey=self.needs_hey)
+        if wake is not None:
+            events.append({"event": "wake"})
+            if wake.command and not is_noise(wake.command):
+                self._until = None
+                events.append({"event": "command", "text": wake.command})
+            else:
+                self._until = now + self.wait
+                events.append({"event": "listening", "seconds": self.wait})
+            return events
+        if self._until is not None:
+            self._until = None
+            events.append({"event": "command", "text": text})
+            return events
+        events.append({"event": "ignored"})
+        return events
+
+    def tick(self, now=None):
+        """Call often: closes the window for the command when nobody spoke."""
+        now = self._clock() if now is None else now
+        if self._until is not None and now > self._until:
+            self._until = None
+            return [{"event": "timeout"}]
+        return []
+
+
+# -- the lines the worker prints --------------------------------------------------------------------------------
+PREFIX = "@voice "
+
+
+def encode(event):
+    return PREFIX + json.dumps(event, ensure_ascii=False)
+
+
+def decode(line):
+    """The event dict in a worker line, or None for any other line (library warnings and so on)."""
+    line = line.strip()
+    if not line.startswith(PREFIX):
+        return None
+    try:
+        event = json.loads(line[len(PREFIX):])
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) and isinstance(event.get("event"), str) else None
+
+
+# -- cutting the microphone stream into sentences -------------------------------------------------------------
+def rms(samples):
+    """Loudness of a block of 16-bit samples (array('h'))."""
+    if not samples:
+        return 0.0
+    return math.sqrt(sum(s * s for s in samples) / len(samples))
+
+
+class Segmenter:
+    """Feed it blocks of microphone sound; it returns an utterance (16-bit mono bytes) when a sentence ended.
+
+    The first `calibrate` seconds only measure the room. A sentence starts when the sound gets clearly louder
+    than the room (3x the background level, never below min_level), and ends after `silence` seconds of quiet
+    or at max_seconds. Sounds shorter than min_voice (a click, a cough) are dropped. A little sound from before
+    the start is kept so no first syllable is lost. Sound that never stops (a fan switching on, music) is not a
+    sentence: when it hits max_seconds it is thrown away and the room level is raised to match it.
+    """
+
+    def __init__(self, rate=16000, *, min_level=350.0, factor=3.0, silence=0.8, min_voice=0.3, max_seconds=15.0,
+                 pre_roll=0.35, calibrate=0.5):  # fmt: skip
+        self.rate = rate
+        self.min_level = min_level
+        self.factor = factor
+        self.silence = silence
+        self.min_voice = min_voice
+        self.max_seconds = max_seconds
+        self._pre = collections.deque()
+        self._pre_seconds = 0.0
+        self._pre_limit = pre_roll
+        self.noise = 0.0  # running estimate of the room's background level
+        self._calibrate = calibrate
+        self._heard = 0.0  # seconds of sound seen so far (the calibration period counts)
+        self._reset_sentence()
+
+    def _reset_sentence(self):
+        self._parts = None  # None: between sentences
+        self._voiced = 0.0
+        self._quiet = 0.0
+        self._length = 0.0
+        self._level_sum = 0.0  # sum of block levels while a sentence runs (to tell speech from endless noise)
+        self._blocks = 0
+
+    @property
+    def threshold(self):
+        return max(self.min_level, self.noise * self.factor)
+
+    @property
+    def speaking(self):
+        return self._parts is not None
+
+    def feed(self, block):
+        """block: bytes of 16-bit little-endian mono samples. Returns the finished sentence or None."""
+        samples = array.array("h")
+        samples.frombytes(block)
+        seconds = len(samples) / self.rate
+        level = rms(samples)
+        learning = self._heard < self._calibrate
+        self._heard += seconds
+        loud = level > self.threshold and not learning
+        if self._parts is None:
+            if not loud:
+                weight = 0.3 if learning else 0.03
+                self.noise = level if self.noise == 0.0 else (1 - weight) * self.noise + weight * level
+                self._pre.append((block, seconds))
+                self._pre_seconds += seconds
+                while self._pre_seconds > self._pre_limit and self._pre:
+                    self._pre_seconds -= self._pre.popleft()[1]
+                return None
+            self._parts = [part for part, _ in self._pre]
+            self._length = self._pre_seconds
+            self._pre.clear()
+            self._pre_seconds = 0.0
+        self._parts.append(block)
+        self._length += seconds
+        self._level_sum += level
+        self._blocks += 1
+        if loud:
+            self._voiced += seconds
+            self._quiet = 0.0
+        else:
+            self._quiet += seconds
+        if self._quiet >= self.silence or self._length >= self.max_seconds:
+            done = b"".join(self._parts) if self._voiced >= self.min_voice else None
+            if self._quiet < self.silence:  # cut by the limit while still loud: endless noise, not a sentence
+                self.noise = max(self.noise, self._level_sum / max(1, self._blocks))
+                done = None
+            self._reset_sentence()
+            return done
+        return None
+
+    def reset(self):
+        self._pre.clear()
+        self._pre_seconds = 0.0
+        self._reset_sentence()
+
+
+# -- the sound that answers "hey Teto" -----------------------------------------------------------------------
+def make_chime(path, *, rate=22050):
+    """Write a short two-note chime (a quick rising "ding-ding") as a wav file."""
+    notes = ((880.0, 0.09), (1320.0, 0.16))
+    samples = array.array("h")
+    for frequency, length in notes:
+        count = int(rate * length)
+        for i in range(count):
+            fade = min(1.0, i / (0.01 * rate)) * (1.0 - i / count) ** 1.5  # soft start, ringing end
+            wave_value = math.sin(2 * math.pi * frequency * i / rate) + 0.3 * math.sin(4 * math.pi * frequency * i / rate)
+            samples.append(int(9000 * fade * wave_value))
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(samples.tobytes())
+    return path
+
+
+def wake_sound(root):
+    """The wav to play on "hey Teto": sounds/teto.wav if Dawid put one there, else a generated chime."""
+    root = Path(root)
+    own = root / "sounds" / "teto.wav"
+    if own.is_file():
+        return own
+    chime = root / "logs" / "teto_chime.wav"  # logs/ is git-ignored: generated files stay out of commits
+    if not chime.is_file():
+        make_chime(chime)
+    return chime
+
+
+def voice_python(root):
+    """The python of the voice venv (.venv_voice next to the project), whether or not it exists yet."""
+    scripts = Path(root) / ".venv_voice"
+    return scripts / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")

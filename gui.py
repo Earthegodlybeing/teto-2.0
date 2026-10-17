@@ -5,7 +5,8 @@
     python gui.py --live    # they really click and type (typing asks first)
 
 Pages (the rail on the left):
-  Chat    Teto, Miku and Neru, plus every command (/agent, /do, /remember, /calc, /models ...)
+  Chat    Teto, Miku and Neru, plus every command (/agent, /do, /remember, /calc, /models ...).
+          Voice button: say "hey Teto" (a chime answers) and then a command; "stop" ends what she is doing.
   Jobs    the scripts that run on their own: WhatsApp, Instagram, the ChatGPT/DeepSeek meetups, the code duel,
           tests. Each runs as its own process with its own safety gates; its output streams onto the page and
           questions it asks (WhatsApp --ask) are answered there. Only one browser job runs at a time.
@@ -52,6 +53,7 @@ from PySide6.QtWidgets import (
 import agents
 import autopilot
 import chain
+import config
 import control
 import gui_core
 import hands
@@ -59,6 +61,7 @@ import memory as memory_module
 import models
 import picker
 import toolbox
+import voice_core
 import webcontrol
 from main import Session, _open_memory
 
@@ -206,6 +209,27 @@ def ask_yes_no(parent, title, text):
     return box.exec() == QMessageBox.StandardButton.Yes
 
 
+def voice_args():
+    """Command-line options for voice_worker.py, from config.py."""
+    args = ["--model", config.VOICE_MODEL, "--language", config.VOICE_LANGUAGE, "--wait", str(config.VOICE_WAIT)]
+    if config.VOICE_DEVICE is not None:
+        args += ["--device", str(config.VOICE_DEVICE)]
+    if not config.VOICE_NEEDS_HEY:
+        args.append("--no-hey")
+    return args
+
+
+def play_wake_sound():
+    """The answer to "hey Teto": sounds/teto.wav if there is one, else a generated chime. Never raises."""
+    try:
+        path = voice_core.wake_sound(gui_core.HERE)
+        import winsound
+
+        winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+    except (ImportError, OSError, RuntimeError):
+        QApplication.beep()
+
+
 class JobView:
     """The widgets of one job on the Jobs page (one per job, so each keeps its own output)."""
 
@@ -232,12 +256,14 @@ class JobView:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, engine, signals, *, live, runner=None):
+    def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None):
         super().__init__()
         self.engine = engine
         self.signals = signals
         self.live = live
         self.runner = runner or gui_core.JobRunner(signals.event.emit)
+        self.voice = voice or gui_core.VoiceListener(signals.event.emit, args=voice_args())
+        self.play = play or play_wake_sound  # called with no arguments when "hey Teto" is heard
         session = getattr(engine, "session", None)
         self.store = getattr(session, "memory", None)  # memory.MemoryStore or None
         self.manager = getattr(session, "manager", None)  # models.ModelManager or None
@@ -322,6 +348,13 @@ class MainWindow(QMainWindow):
             self.refresh_models()
 
     def stop_everything(self):
+        """The red button: desktop actions, every job, and the microphone."""
+        self._stop_actions()
+        if self.voice.stop() or self.voice_button.isChecked():
+            self._voice_off()
+            self.add_line("(voice listening is off)", "note")
+
+    def _stop_actions(self):
         self.engine.stop()
         stopped = self.runner.stop_all()
         for job_id in stopped:
@@ -356,6 +389,12 @@ class MainWindow(QMainWindow):
         self.voice_about = _label("", "small")
         top.addSpacing(10)
         top.addWidget(self.voice_about, 1)
+        self.voice_button = QPushButton("Voice: off")
+        self.voice_button.setCheckable(True)
+        self.voice_button.setToolTip('Listen for "hey Teto" and run what you say after it. Off until you press it; '
+                                     'the sound is understood on this PC and never leaves it.')  # fmt: skip
+        self.voice_button.clicked.connect(self.toggle_voice)
+        top.addWidget(self.voice_button)
         self.copy_button = QPushButton("Copy log")
         self.copy_button.setToolTip("Copy the whole conversation as text (for a bug report)")
         self.copy_button.clicked.connect(self.copy_log)
@@ -367,7 +406,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.transcript, 1)
 
         self.busy = _label("", "busy")
-        layout.addWidget(self.busy)
+        self.voice_state = _label("", "small")
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.busy, 1)
+        status_row.addWidget(self.voice_state)
+        layout.addLayout(status_row)
 
         bottom = QHBoxLayout()
         self.prompt = PromptBox()
@@ -449,6 +492,77 @@ class MainWindow(QMainWindow):
         if not self.engine.submit(f"/mode {mode}"):
             self.add_line("(wait for the current request before switching)", "note")
             self.mode_buttons[self.mode_now].setChecked(True)  # the click did not count
+
+    # -- voice: "hey Teto" --------------------------------------------------------------------------------
+    READY_TEXT = 'say: "hey Teto"'
+
+    def toggle_voice(self, checked):
+        if not checked:
+            self.voice.stop()
+            self._voice_off()
+            self.add_line("(voice listening is off)", "note")
+            return
+        problem = self.voice.start()
+        if problem:
+            self._voice_off()
+            self.add_line(f"(voice: {problem})", "note")
+            return
+        self.voice_button.setText("Voice: starting...")
+        self.voice_state.setText("starting the listener...")
+
+    def _voice_off(self):
+        self.voice_button.setChecked(False)
+        self.voice_button.setText("Voice: off")
+        self.voice_state.setText("")
+
+    def on_voice(self, event):
+        """What the listener process reports (voice_core events). The microphone's raw words never get here."""
+        kind = event.get("event")
+        if kind == "exit":
+            if event.get("current", True) and self.voice_button.isChecked():
+                tail = " | ".join(event.get("tail") or [])
+                self._voice_off()
+                self.add_line(f"[error] the voice listener stopped (code {event.get('code')}): {tail or 'no message'}")
+            return
+        if not self.voice_button.isChecked():
+            return  # a late event from a listener that was switched off
+        if kind == "loading":
+            self.voice_state.setText("loading the speech model (the first time it downloads)...")
+        elif kind == "ready":
+            self.voice_button.setText("Voice: on")
+            self.voice_state.setText(self.READY_TEXT)
+            self.add_line(f"(voice on - microphone: {event.get('device', '?')}. Say \"hey Teto\", then a command; "
+                          "\"stop\" ends what she is doing.)", "note")  # fmt: skip
+        elif kind == "thinking":
+            self.voice_state.setText("understanding...")
+        elif kind == "wake":
+            self.play()
+            self.voice_state.setText("Teto is listening...")
+        elif kind == "listening":
+            self.voice_state.setText(f"Teto is listening ({event.get('seconds', 0):.0f} s)...")
+        elif kind == "command":
+            self.voice_state.setText(self.READY_TEXT)
+            self.voice_command(str(event.get("text", "")).strip())
+        elif kind == "timeout":
+            self.voice_state.setText(self.READY_TEXT)
+            self.add_line('(voice: I heard "hey Teto" but no command after it)', "note")
+        elif kind == "ignored":
+            self.voice_state.setText(self.READY_TEXT)
+        elif kind == "error":
+            self._voice_off()
+            self.add_line(f"[error] voice: {event.get('message', 'unknown problem')}")
+
+    def voice_command(self, text):
+        if not text:
+            return
+        if voice_core.is_stop(text):  # no model needed: end whatever she is doing (the microphone stays on)
+            self.add_line(f"You (voice) > {text}", "you")
+            self._stop_actions()
+            return
+        if not self.engine.submit(text):
+            self.add_line(f'(voice: still working on the last request, so I did not take "{text}")', "note")
+            return
+        self.add_line(f"You (voice) > {text}", "you")
 
     # -- jobs page -----------------------------------------------------------------------------------
     def _jobs_page(self):
@@ -848,6 +962,8 @@ class MainWindow(QMainWindow):
             self.ask(payload)
         elif kind == "job":
             self._job_event(payload)
+        elif kind == "voice":
+            self.on_voice(payload)
         elif kind == "models":
             self.models_text.setPlainText("\n".join(payload))
             self.models_button.setEnabled(True)
@@ -888,6 +1004,7 @@ class MainWindow(QMainWindow):
                 return
             self.runner.stop_all()
         self.engine.stop()
+        self.voice.stop()
         super().closeEvent(event)
 
 
