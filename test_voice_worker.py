@@ -89,8 +89,39 @@ class ChooseDeviceTests(unittest.TestCase):
         self.assertEqual(worker.pick_device(self.Fake, "seiren"), 1)
 
     def test_an_output_only_device_is_never_picked(self):
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(ValueError):
             worker.pick_device(self.Fake, "speakers")
+
+    def test_the_webcam_microphone_is_found_by_its_short_name(self):
+        class Pc:
+            @staticmethod
+            def query_devices():
+                return [
+                    {"name": "Microsoft Sound Mapper - Input", "max_input_channels": 2},
+                    {"name": "SteelSeries Sonar - Microphone", "max_input_channels": 1},
+                    {"name": "Microphone (HD Pro Webcam C920)", "max_input_channels": 2},
+                    {"name": "Microphone (HD Pro Webcam C920)", "max_input_channels": 2},
+                ]
+
+        self.assertEqual(worker.pick_device(Pc, "C920"), 2)  # the first one that matches
+        self.assertEqual(worker.pick_device(Pc, "webcam"), 2)
+
+    def test_a_missing_microphone_is_reported_as_an_error_event_not_a_crash(self):
+        import contextlib
+        import io
+        import sys
+        from unittest import mock
+
+        fake = mock.Mock()
+        fake.query_devices.return_value = [{"name": "Speakers", "max_input_channels": 0}]
+        out = io.StringIO()
+        with mock.patch.dict(sys.modules, {"sounddevice": fake}), contextlib.redirect_stdout(out):
+            code = worker._main(["--device", "C920"])
+        self.assertEqual(code, 1)
+        event = core.decode(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(event["event"], "error")
+        self.assertIn("C920", event["message"])
+        self.assertIn("plugged in", event["message"])
 
 
 if __name__ == "__main__":

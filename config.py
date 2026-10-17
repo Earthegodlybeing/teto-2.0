@@ -120,10 +120,15 @@ TOOL_PERMISSIONS = ("none", "read", "memory")
 TOOLS_DISABLED = ()  # tool names to switch off, e.g. ("find", "read_file")
 FILE_ROOTS = ()  # folders the file tools may read; empty = the Teto project folder only
 
+# Who answers chat when Teto starts: "teto" (only Teto, the true default), "miku", "neru", or "auto" (Teto, and code
+# talk goes to Miku by itself). The window's buttons and /mode change it for the running session.
+CHAT_MODE = "teto"
+
 # Voice: say "hey Teto" and a command (voice_worker.py in its own venv, built by setup_voice.py). Off until the
 # Voice button in the window is pressed; the microphone is only open while it is on. Sound stays on this PC.
 VOICE_MODEL = "base"  # speech model: "tiny" (fastest), "base", "small" (best of the three, slower)
 VOICE_LANGUAGE = "en"  # what you speak to Teto: "en", "pl", ... or "auto"
-VOICE_DEVICE = None  # microphone: None = the Windows default, or an index / part of a name (--list-devices)
+VOICE_AUTOSTART = True  # the window starts listening as soon as it opens (the Voice button switches it off)
+VOICE_DEVICE = "C920"  # microphone: part of its name (the HD Pro Webcam C920), an index, or None = the Windows default
 VOICE_WAIT = 8.0  # seconds a lone "hey Teto" waits for the command
 VOICE_NEEDS_HEY = True  # False: "Teto, open notepad" works too (more false alarms when you talk about her)

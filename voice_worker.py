@@ -93,7 +93,7 @@ def pick_device(sounddevice, wanted):
     for index, info in enumerate(sounddevice.query_devices()):
         if info["max_input_channels"] > 0 and wanted.lower() in info["name"].lower():
             return index
-    raise SystemExit(f"no microphone with '{wanted}' in its name (try --list-devices)")
+    raise ValueError(f"no microphone with '{wanted}' in its name (is it plugged in? --list-devices shows them)")
 
 
 def selftest(sounddevice, device, transcribe, seconds=5.0):
@@ -147,6 +147,9 @@ def _main(argv):
         transcribe = load_transcriber(args.model, args.language)
     except ImportError as exc:
         emit({"event": "error", "message": f"a speech package is missing in the voice venv ({exc}): run setup_voice.py"})
+        return 1
+    except ValueError as exc:
+        emit({"event": "error", "message": str(exc)})
         return 1
     except Exception as exc:  # noqa: BLE001 - say what failed, the window shows it
         emit({"event": "error", "message": f"could not load the speech model: {exc}"})

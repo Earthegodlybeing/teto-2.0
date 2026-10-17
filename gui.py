@@ -66,9 +66,9 @@ import webcontrol
 from main import Session, _open_memory
 
 PERSONAS = ("teto", "miku", "neru")
-MODES = ("default", "teto", "miku", "neru")  # who answers chat (main.CHAT_MODES); the buttons on the Chat page
+MODES = ("teto", "miku", "neru", "auto")  # who answers chat (main.CHAT_MODES); the buttons on the Chat page
 MODE_TIPS = {
-    "default": "Teto answers, and code talk goes to Miku by itself",
+    "auto": "Chooses by itself: Teto answers, and code talk goes to Miku",
     "teto": "Teto answers everything, code talk too",
     "miku": "Miku answers everything (the fast coder)",
     "neru": "Neru answers everything (a big model: the first answer takes a while)",
@@ -82,12 +82,12 @@ VOICES = {
 THEME = {
     "bg": "#1c1a1f", "rail": "#17151a", "panel": "#242128", "raised": "#2e2a33", "line": "#3b3642",
     "text": "#ece6ea", "dim": "#a39aa6", "faint": "#6f6874",
-    "teto": "#e2445c", "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#9db4ff", "default": "#9db4ff",
+    "teto": "#e2445c", "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#9db4ff", "auto": "#9db4ff",
     "ok": "#64c98b", "fail": "#f08a5b", "stop": "#d63a3a",
 }  # fmt: skip
 COLORS = {**THEME, "note": THEME["dim"], "plain": THEME["text"]}  # the transcript's colours (gui_core.classify kinds)
 TINT = {
-    "default": "rgba(157, 180, 255, 0.14)", "teto": "rgba(226, 68, 92, 0.16)",
+    "auto": "rgba(157, 180, 255, 0.14)", "teto": "rgba(226, 68, 92, 0.16)",
     "miku": "rgba(60, 196, 184, 0.14)", "neru": "rgba(230, 186, 69, 0.14)",
 }
 FONTS = {
@@ -289,15 +289,15 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.setStyleSheet(make_style(self.fonts))
 
-        self.mode_now = "default"  # the chat model last reported by the engine
+        self.mode_now = getattr(session, "chat_mode", "auto")  # the chat model last reported by the engine
         self._busy_since = None  # when the running chat request started (None while idle)
         self._last_step = None  # the last "(step N)" line seen during this request
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.tick)
 
-        self.mode_buttons["default"].setChecked(True)
-        self._show_voice("teto", "default")
+        self.mode_buttons.get(self.mode_now, self.mode_buttons["auto"]).setChecked(True)
+        self._show_voice(getattr(session, "current", "teto"), self.mode_now)
         self.show_page("Chat")
         signals.event.connect(self.on_event)
         self.add_line("(Enter sends, Shift+Enter makes a new line. The chips below put a command in the box.)")
@@ -440,8 +440,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(chips)
         return page
 
-    def _show_voice(self, name, mode="default"):
-        who = f"{name.capitalize()} now" if mode == "default" else f"{name.capitalize()} only"
+    def _show_voice(self, name, mode="auto"):
+        who = f"{name.capitalize()} now" if mode == "auto" else f"{name.capitalize()} only"
         self.voice_about.setText(f"{who}: {VOICES.get(name, '')}")
         self.prompt.setPlaceholderText(f"Message {name.capitalize()}...")
 
@@ -488,13 +488,18 @@ class MainWindow(QMainWindow):
         self.prompt.clear()
 
     def choose_mode(self, mode):
-        """Pick who answers chat: default (the router decides), or one voice for everything."""
+        """Pick who answers chat: one voice for everything (Teto at the start), or auto (the router decides)."""
         if not self.engine.submit(f"/mode {mode}"):
             self.add_line("(wait for the current request before switching)", "note")
             self.mode_buttons[self.mode_now].setChecked(True)  # the click did not count
 
     # -- voice: "hey Teto" --------------------------------------------------------------------------------
     READY_TEXT = 'say: "hey Teto"'
+
+    def start_voice(self):
+        """Switch the microphone on as if the Voice button was pressed (the window does this at start)."""
+        self.voice_button.setChecked(True)
+        self.toggle_voice(True)
 
     def toggle_voice(self, checked):
         if not checked:
@@ -979,7 +984,7 @@ class MainWindow(QMainWindow):
             self._busy_since = None
             self.clock.stop()
         self.busy.setText(gui_core.busy_text(0) if busy else "")
-        self.mode_now = state.get("mode", "default")
+        self.mode_now = state.get("mode", "auto")
         button = self.mode_buttons.get(self.mode_now)
         if button is not None:
             button.setChecked(True)
@@ -1042,6 +1047,7 @@ def build_engine(emit, *, live):
         memory=store,
         tools=toolbox.build_registry(store),
     )
+    session.use_default_mode()  # Teto answers chat from the start (config.CHAT_MODE)
     engine = gui_core.Engine(
         session, desk, bridge, emit, status=model_manager.loaded_summary
     )
@@ -1061,6 +1067,8 @@ def _main(argv):
         window = MainWindow(engine, signals, live=live, runner=gui_core.JobRunner(signals.event.emit))
         window.show()
         engine.refresh()
+        if config.VOICE_AUTOSTART:
+            window.start_voice()
         return app.exec()
 
 

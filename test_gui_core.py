@@ -22,7 +22,7 @@ class FakeHands:
 class FakeSession:
     def __init__(self, handler=None):
         self.current = "teto"
-        self.chat_mode = "default"
+        self.chat_mode = "auto"
         self.handler = handler or (lambda text: [f"echo {text}"])
         self.seen = []
 
@@ -107,9 +107,9 @@ class EngineTests(unittest.TestCase):
         rec.wait_for("state", 2)
         self.assertEqual(session.seen, ["hello"])
         self.assertEqual(rec.kinds(), ["state", "lines", "state"])
-        self.assertEqual(rec.events[0][1], {"busy": True, "persona": "teto", "mode": "default", "status": None})
+        self.assertEqual(rec.events[0][1], {"busy": True, "persona": "teto", "mode": "auto", "status": None})
         self.assertEqual(rec.events[1][1], ["echo hello"])
-        self.assertEqual(rec.events[2][1], {"busy": False, "persona": "teto", "mode": "default", "status": "teto"})
+        self.assertEqual(rec.events[2][1], {"busy": False, "persona": "teto", "mode": "auto", "status": "teto"})
         self.assertEqual(hands.calls, ["reset"])  # an earlier STOP never blocks a new request
         self.assertFalse(engine.busy)
 

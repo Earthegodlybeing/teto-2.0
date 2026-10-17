@@ -5,6 +5,7 @@ Run with:  python -m unittest -v
 import unittest
 from unittest import mock
 
+import config
 import control
 import llm
 import memory
@@ -345,15 +346,15 @@ class ConsoleLineTests(unittest.TestCase):
         self.assertEqual(seen, [("open notepad", False)])  # the new request is not blocked
 
 class ChatModeTests(unittest.TestCase):
-    """/mode: which voice answers chat. Default lets the router pick; a voice name locks it."""
+    """/mode: which voice answers chat. Auto lets the router pick; a voice name locks it."""
 
     CODE = "my python script has a bug, can you debug it"
 
-    def test_default_sends_code_talk_to_miku_as_before(self):
+    def test_auto_sends_code_talk_to_miku_as_before(self):
         session, _, _ = make_session()
         lines = session.handle(self.CODE)
         self.assertIn("Miku > miku heard", lines[-1])
-        self.assertEqual(session.chat_mode, "default")
+        self.assertEqual(session.chat_mode, "auto")  # a bare Session routes by itself; the app starts it in Teto mode
 
     def test_teto_mode_keeps_code_talk_with_teto(self):
         session, created, _ = make_session()
@@ -370,18 +371,32 @@ class ChatModeTests(unittest.TestCase):
         self.assertTrue(session.handle("how are you today")[-1].startswith("Miku > "))
         self.assertNotIn("teto", created)
 
-    def test_back_to_default_starts_with_teto_again(self):
+    def test_back_to_auto_starts_with_teto_again(self):
         session, _, _ = make_session()
         session.handle("/mode miku")
-        session.handle("/mode default")
-        self.assertEqual((session.chat_mode, session.current), ("default", "teto"))
+        session.handle("/mode auto")
+        self.assertEqual((session.chat_mode, session.current), ("auto", "teto"))
         self.assertTrue(session.handle("how are you today")[-1].startswith("Teto > "))
 
-    def test_auto_is_another_word_for_default(self):
+    def test_default_is_another_word_for_auto(self):
         session, _, _ = make_session()
         session.handle("/mode teto")
-        session.handle("/mode AUTO")
-        self.assertEqual(session.chat_mode, "default")
+        session.handle("/mode DEFAULT")
+        self.assertEqual(session.chat_mode, "auto")
+
+    def test_the_app_starts_in_the_mode_from_the_config_and_teto_is_the_default(self):
+        self.assertEqual(config.CHAT_MODE, "teto")
+        session, created, _ = make_session()
+        session.use_default_mode()
+        self.assertEqual((session.chat_mode, session.current), ("teto", "teto"))
+        self.assertTrue(session.handle(self.CODE)[-1].startswith("Teto > "))  # code talk stays with Teto now
+        self.assertNotIn("miku", created)
+
+    def test_a_different_start_mode_can_be_configured(self):
+        session, _, _ = make_session()
+        with mock.patch.object(config, "CHAT_MODE", "miku"):
+            session.use_default_mode()
+        self.assertEqual(session.chat_mode, "miku")
 
     def test_control_requests_stay_with_teto_in_miku_mode(self):
         session, created, controller = make_session()
@@ -397,10 +412,10 @@ class ChatModeTests(unittest.TestCase):
         session.handle("/miku")
         self.assertEqual((session.chat_mode, session.current), ("miku", "miku"))
 
-    def test_voice_commands_leave_default_mode_alone(self):
+    def test_voice_commands_leave_auto_mode_alone(self):
         session, _, _ = make_session()
         session.handle("/miku")
-        self.assertEqual(session.chat_mode, "default")
+        self.assertEqual(session.chat_mode, "auto")
 
     def test_unknown_mode_says_how_to_use_it_and_changes_nothing(self):
         session, _, _ = make_session()
@@ -410,7 +425,6 @@ class ChatModeTests(unittest.TestCase):
         self.assertEqual(session.chat_mode, "miku")
         self.assertIn("usage: /mode", session.handle("/mode")[0])
         self.assertEqual(session.chat_mode, "miku")
-
 
 
 if __name__ == "__main__":

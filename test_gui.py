@@ -193,22 +193,27 @@ class WindowTests(unittest.TestCase):
         window.tick()
         self.assertEqual(window.busy.text(), "working...")
 
-    def test_chat_model_buttons_are_default_teto_miku_neru_and_default_starts_checked(self):
+    def test_chat_model_buttons_are_teto_miku_neru_auto_and_teto_starts_checked_when_the_session_says_so(self):
         window, _ = self.make()
-        self.assertEqual(list(window.mode_buttons), ["default", "teto", "miku", "neru"])
-        self.assertTrue(window.mode_buttons["default"].isChecked())
+        self.assertEqual(list(window.mode_buttons), ["teto", "miku", "neru", "auto"])
+        self.assertTrue(window.mode_buttons["auto"].isChecked())  # a session that says nothing: the router decides
+        teto_session = FakeSession(None, None)
+        teto_session.chat_mode = "teto"
+        window, _ = self.make(session=teto_session)
+        self.assertTrue(window.mode_buttons["teto"].isChecked())
+        self.assertIn("Teto only", window.voice_about.text())
 
     def test_chat_model_button_sends_the_mode_command(self):
         window, engine = self.make()
-        for mode in ("miku", "teto", "default"):
+        for mode in ("miku", "teto", "auto"):
             window.mode_buttons[mode].click()
-        self.assertEqual(engine.submitted, ["/mode miku", "/mode teto", "/mode default"])
+        self.assertEqual(engine.submitted, ["/mode miku", "/mode teto", "/mode auto"])
 
     def test_a_busy_engine_refuses_the_switch_and_the_old_button_stays_checked(self):
         window, _ = self.make(accept=False)
         window.mode_buttons["miku"].click()
         self.assertIn("wait for the current request", self.text(window))
-        self.assertTrue(window.mode_buttons["default"].isChecked())
+        self.assertTrue(window.mode_buttons["auto"].isChecked())
         self.assertFalse(window.mode_buttons["miku"].isChecked())
 
     def test_the_state_picks_the_checked_button_and_says_who_answers(self):
@@ -216,15 +221,15 @@ class WindowTests(unittest.TestCase):
         window.on_event("state", {"busy": False, "persona": "miku", "mode": "miku", "status": None})
         self.assertTrue(window.mode_buttons["miku"].isChecked())
         self.assertIn("Miku only", window.voice_about.text())
-        window.on_event("state", {"busy": False, "persona": "miku", "mode": "default", "status": None})
-        self.assertTrue(window.mode_buttons["default"].isChecked())
+        window.on_event("state", {"busy": False, "persona": "miku", "mode": "auto", "status": None})
+        self.assertTrue(window.mode_buttons["auto"].isChecked())
         self.assertIn("Miku now", window.voice_about.text())
 
     def test_the_chat_model_buttons_are_locked_while_a_request_runs(self):
         window, _ = self.make()
-        window.on_event("state", {"busy": True, "persona": "teto", "mode": "default", "status": None})
+        window.on_event("state", {"busy": True, "persona": "teto", "mode": "auto", "status": None})
         self.assertFalse(any(button.isEnabled() for button in window.mode_buttons.values()))
-        window.on_event("state", {"busy": False, "persona": "teto", "mode": "default", "status": None})
+        window.on_event("state", {"busy": False, "persona": "teto", "mode": "auto", "status": None})
         self.assertTrue(all(button.isEnabled() for button in window.mode_buttons.values()))
 
     def test_confirm_dialog_answers_through_the_bridge(self):
@@ -455,6 +460,24 @@ class VoiceTests(unittest.TestCase):
         self.assertIn("listening", window.voice_state.text())
         window.on_event("voice", {"event": "listening", "seconds": 8})
         self.assertIn("8 s", window.voice_state.text())
+
+    def test_start_voice_does_what_pressing_the_button_does(self):
+        window, _, voice = self.make()
+        window.start_voice()
+        self.assertEqual(voice.started, 1)
+        self.assertTrue(window.voice_button.isChecked())
+        self.assertEqual(window.voice_button.text(), "Voice: starting...")
+
+    def test_start_voice_with_a_missing_add_on_says_why_and_stays_off(self):
+        window, _, _ = self.make(voice=FakeVoice("the voice add-on is not installed yet: run  python setup_voice.py  once"))
+        window.start_voice()
+        self.assertFalse(window.voice_button.isChecked())
+        self.assertIn("setup_voice.py", self.text(window))
+
+    def test_voice_is_on_by_default_with_the_webcam_microphone(self):
+        self.assertTrue(gui.config.VOICE_AUTOSTART)
+        self.assertEqual(gui.config.VOICE_DEVICE, "C920")
+        self.assertEqual(gui.voice_args()[gui.voice_args().index("--device") + 1], "C920")
 
     def test_a_voice_command_is_sent_like_typed_text_and_shown_as_voice(self):
         window, engine, _ = self.make()
