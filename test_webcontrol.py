@@ -156,9 +156,15 @@ class WebControllerTests(unittest.TestCase):
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
         cls.real = testbrowser.shared()
+        # After every click that does not open a page, web.wait_after_action watches for a page load for
+        # BROWSER_NAV_GRACE (0.6 s for real sites). This local test site starts loading within milliseconds,
+        # so a quarter of a second is plenty here: it saves ~8 s per test run (measured 2026-10-18).
+        cls.grace = mock.patch.object(config, "BROWSER_NAV_GRACE", 0.25)
+        cls.grace.start()
 
     @classmethod
     def tearDownClass(cls):
+        cls.grace.stop()
         cls.server.shutdown()
         cls.server.server_close()
 

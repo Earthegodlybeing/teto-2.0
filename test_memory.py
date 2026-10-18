@@ -93,6 +93,7 @@ class MemoryTests(unittest.TestCase):
     def test_without_full_text_search_a_word_search_still_works(self):
         with mock.patch.object(memory.MemoryStore, "_make_index", lambda self: False):
             store = memory.MemoryStore(":memory:")
+        self.addCleanup(store.close)
         store.add("Teto runs on an RTX 4060")
         store.add("I like techno and vocaloid")
         self.assertFalse(store.fts)

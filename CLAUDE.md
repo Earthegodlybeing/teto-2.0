@@ -336,6 +336,22 @@ does, so tests on the PC cannot type into the window in front. Checked live on t
 own: Polish, Vietnamese and German letters arrive exactly; an EMOJI (two UTF-16 units) landed at the START of the
 box, so actions._text refuses characters beyond U+FFFF on the desktop (the Teto browser still types emoji).
 
+## Review 2026-10-18 (audit of the whole project; Dawid: "review the code base and optimize it")
+Checked and FINE (no change): safety rules (model-written code is never run, no permanent deletes, every
+subprocess is a fixed command, secrets filtered, typed text never logged); no dead code; every config.X used is
+defined and every setting is used; all text files read/written as UTF-8; every thread is a daemon. aistack.py
+survived a random stress test (30 runs, 25 tasks each, random model replies/errors, a 2nd thread pressing every
+control): nothing stuck, no exception. MemoryStore survived 8 threads adding/searching/expiring at once.
+MEASURED on the PC: `import gui` 0.9 s warm / 4.6 s right after boot, ~60 % of it pyautogui + pywinauto;
+build_engine 0.05 s, MainWindow 0.15 s, first paint 0.19 s; screen.snapshot 0.3-0.5 s; app list 164 apps in
+1.4 s. NOT changed on purpose: loading pyautogui/pywinauto later would shave ~0.5 s but changes WHEN the
+process sets its DPI awareness and COM threading, which clicks depend on (untestable without Dawid).
+Fixed (one commit each): Unicode desktop typing (above); memory page actions on a memory that vanished in the
+background; one GUI clock instead of two; JobRunner closes a finished job's pipes (leaked 2 handles per run);
+tests: no more queue.Empty tracebacks from test_rvc_client's fake worker, no ResourceWarnings (stores and
+pipes closed), the browser integration tests use a 0.25 s navigation grace (the local test site starts loading
+in milliseconds; real sites keep 0.6 s): the suite went from ~40 s to ~31 s here.
+
 ## Gotchas
 - Chromium browsers expose page content to UI Automation only when started with
   --force-renderer-accessibility (tools/make_opera_shortcut.ps1), and only the active tab.

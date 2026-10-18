@@ -161,6 +161,7 @@ class SocialTests(StoreTestCase):
         for ask in (broken, lambda messages: "", lambda messages: "ok"):
             self.store.close()
             self.store = memory.MemoryStore(":memory:")
+            self.addCleanup(self.store.close)
             number = automemory.remember_social(self.store, "Instagram", run, ask=ask, today="2026-10-18")
             self.assertIn("1 of 1 messages answered", self.store.get(number).text)
 

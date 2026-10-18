@@ -521,6 +521,7 @@ class RunMemoryTests(unittest.TestCase):
         for error in (KeyboardInterrupt(), cdp.CDPError("gone")):
             self.store.close()
             self.store = memory.MemoryStore(":memory:")
+            self.addCleanup(self.store.close)
 
             def watch(page, gate, teto, approve, error=error, **kw):
                 kw["log"]("Ola", "friday ok?", "send", "sure - by teto")

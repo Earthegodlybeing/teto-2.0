@@ -46,8 +46,10 @@ class FakeWorker:
 
     # stdout
     def read1(self, size):
-        item = self.lines.get(timeout=5)
-        return item
+        try:
+            return self.lines.get(timeout=5)
+        except queue.Empty:  # the test is over and nobody ended the fake: behave like a closed pipe
+            return b""  # (raising here printed a scary traceback from the reader thread in every test run)
 
     # the process
     def say(self, event):
