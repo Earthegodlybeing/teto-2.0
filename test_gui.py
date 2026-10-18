@@ -385,6 +385,19 @@ class JobsPageTests(unittest.TestCase):
         self.assertEqual(window.job_views["checks"].state.text(), "Stopped by you")
         self.assertIn("stopped the jobs: Tests and lint", window.log_text())
 
+    def test_one_clock_runs_while_a_job_or_a_chat_request_runs_and_stops_after(self):
+        window = self.make()
+        self.assertFalse(window.clock.isActive())
+        window.start_job("checks")
+        self.assertTrue(window.clock.isActive())
+        window.apply_state({"busy": True, "persona": "teto", "mode": "teto", "status": None})
+        window.runner.live.discard("checks")
+        window.on_event("job", {"id": "checks", "exit": 0})
+        self.assertTrue(window.clock.isActive())  # the chat request still runs
+        window.apply_state({"busy": False, "persona": "teto", "mode": "teto", "status": "teto"})
+        self.assertFalse(window.clock.isActive())
+        self.assertFalse(hasattr(window, "job_clock"))  # there used to be a second timer doing the same
+
 
 @unittest.skipIf(gui is None, "PySide6 is not installed")
 class MemoryAndModelsPageTests(unittest.TestCase):
@@ -428,6 +441,25 @@ class MemoryAndModelsPageTests(unittest.TestCase):
         window.forget_memory(confirm=lambda q: False)
         self.assertEqual(store.count(), 2)
         window.forget_memory(confirm=lambda q: True)
+        self.assertEqual(store.count(), 1)
+
+    def test_a_memory_that_vanished_in_the_background_is_handled(self):
+        store = self.store()
+        store.add("an automatic note", kind="chat")
+        store.add("Dawid likes techno")
+        window = self.make(memory=store)
+        window.show_page("Memory")
+        window.memory_table.setCurrentCell(0, 0)
+        store.delete(1)  # trimmed or expired by automemory while the list was on screen
+        window.fix_memory(ask=lambda: self.fail("must not ask about a memory that is gone"))
+        self.assertIn("not in the memory any more", window.memory_note.text())
+        self.assertEqual(window.memory_table.rowCount(), 1)
+        store.add("another automatic note", kind="chat")
+        window.refresh_memories()
+        window.memory_table.setCurrentCell(1, 0)
+        store.delete(window.selected_memory())
+        window.forget_memory(confirm=lambda q: self.fail("must not ask about a memory that is gone"))
+        self.assertIn("not in the memory any more", window.memory_note.text())
         self.assertEqual(store.count(), 1)
 
     def test_a_secret_is_refused_with_the_reason(self):

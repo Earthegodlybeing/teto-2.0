@@ -394,6 +394,12 @@ class JobRunner:
             last = (last + tail)[-1500:]
             self._emit("job", {"id": job_id, "text": tail})
         code = proc.wait()
+        for pipe in (stream, getattr(proc, "stdin", None)):  # give the pipes back (a job can run many times a day)
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except (OSError, ValueError):
+                pass
         self._emit("job", {"id": job_id, "exit": code})
         if self._on_finish is not None:
             with self._lock:
@@ -411,7 +417,7 @@ class JobRunner:
         try:
             proc.stdin.write((text + "\n").encode("utf-8"))
             proc.stdin.flush()
-        except OSError:
+        except (OSError, ValueError):  # ValueError: the job ended a moment ago and its pipe is closed
             return False
         return True
 

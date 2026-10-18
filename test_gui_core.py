@@ -392,6 +392,9 @@ class JobNoteTests(unittest.TestCase):
         self.assertIn("all done: 3 sent", last)
         self.assertGreaterEqual(seconds, 0)
         self.assertIn({"id": "n", "exit": 0}, self.events)
+        proc = self.runner._procs["n"]
+        self.assertTrue(proc.stdout.closed and proc.stdin.closed)  # the pipes are given back when it ends
+        self.assertFalse(self.runner.answer("n", "y"))  # an answer to an ended job is refused, not an error
 
     def test_a_job_stopped_by_you_says_so(self):
         self.runner.start(self.job, ["wait"])

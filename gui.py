@@ -507,6 +507,14 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(text)
         self.add_line(f"(copied the log: {len(text.splitlines())} lines)", "note")
 
+    def _update_clock(self):
+        """One timer for every running clock: on while a chat request or a job runs, off when nothing does."""
+        needed = self._busy_since is not None or any(v.started is not None for v in self.job_views.values())
+        if needed and not self.clock.isActive():
+            self.clock.start()
+        elif not needed and self.clock.isActive():
+            self.clock.stop()
+
     def tick(self):
         """Once a second: how long the chat request has been working, and how long each job runs."""
         if self._busy_since is not None:
@@ -704,9 +712,6 @@ class MainWindow(QMainWindow):
             self.job_views[job.id] = view
             self.job_stack.addWidget(view.page)
         layout.addWidget(self.job_stack, 1)
-        self.job_clock = QTimer(self)
-        self.job_clock.setInterval(1000)
-        self.job_clock.timeout.connect(self.tick)
         self.job_list.currentItemChanged.connect(self._job_selected)
         self.job_list.setCurrentItem(self.job_items[gui_core.JOBS[0].id])
         return page
@@ -869,10 +874,7 @@ class MainWindow(QMainWindow):
         item.setForeground(QColor(THEME["ok"] if running else THEME["text"]))
         count = len(self.runner.running())
         self.nav["Jobs"].setText(f"Jobs   {count} running" if count else "Jobs")
-        if count and not self.job_clock.isActive():
-            self.job_clock.start()
-        elif not count:
-            self.job_clock.stop()
+        self._update_clock()
         if running:
             view.state.setText("Running")
 
@@ -993,12 +995,25 @@ class MainWindow(QMainWindow):
         self.refresh_memories()
         self.memory_note.setText(f"Remembered as #{number}." if new else f"Already kept, as #{number}.")
 
+    def _memory_or_refresh(self, number):
+        """The memory with this number, or None (after refreshing the list) when it is gone already: automatic
+        notes are trimmed and expire in the background, so a row on screen can be older than the file."""
+        try:
+            return self.store.get(number)
+        except (memory_module.MemoryProblem, memory_module.sqlite3.Error):
+            self.refresh_memories()
+            self.memory_note.setText(f"#{number} is not in the memory any more (automatic notes are trimmed and "
+                                     "expire by themselves). The list is up to date now.")  # fmt: skip
+            return None
+
     def fix_memory(self, *, ask=None):
         number = self.selected_memory()
         if self.store is None or number is None:
             self.memory_note.setText("Pick a memory in the list first.")
             return
-        old = self.store.get(number)
+        old = self._memory_or_refresh(number)
+        if old is None:
+            return
         ask = ask or (lambda: QInputDialog.getText(self, "Change memory", f"New text for #{number}:",
                                                    QLineEdit.EchoMode.Normal, old.text))  # fmt: skip
         text, ok = ask()
@@ -1017,11 +1032,18 @@ class MainWindow(QMainWindow):
         if self.store is None or number is None:
             self.memory_note.setText("Pick a memory in the list first.")
             return
-        old = self.store.get(number)
+        old = self._memory_or_refresh(number)
+        if old is None:
+            return
         confirm = confirm or (lambda text: ask_yes_no(self, "Forget", text))
         if not confirm(f"Forget #{number}? \"{old.text}\" This cannot be undone."):
             return
-        self.store.delete(number)
+        try:
+            self.store.delete(number)
+        except (memory_module.MemoryProblem, memory_module.sqlite3.Error) as exc:
+            self.refresh_memories()
+            self.memory_note.setText(f"Not forgotten: {exc}")
+            return
         self.refresh_memories()
         self.memory_note.setText(f"Forgot #{number}.")
 
@@ -1447,10 +1469,9 @@ class MainWindow(QMainWindow):
             widget.setEnabled(not busy)
         if busy and self._busy_since is None:
             self._busy_since, self._last_step = time.monotonic(), None
-            self.clock.start()
         elif not busy:
             self._busy_since = None
-            self.clock.stop()
+        self._update_clock()
         self.busy.setText(gui_core.busy_text(0) if busy else "")
         self.mode_now = state.get("mode", "auto")
         button = self.mode_buttons.get(self.mode_now)
