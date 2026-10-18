@@ -16,4 +16,5 @@ Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /d
 model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. Stop: Ctrl+Alt+Q.
 Voice: python setup_voice.py once (builds .venv_voice), then press Voice in the window and say "hey Teto" + a command.
 Teto talks: the Speak button reads her answers aloud (plain Windows voice, config.SPEAK_*); `python speech.py "hello"` tests it.
+Her real voice: the Windows voice is turned into the Teto voice by RVC (voice_models/teto.pth + teto.index, built once with `python setup_rvc.py`, config.SPEAK_RVC / RVC_*); the plain voice speaks whenever it is not ready. `.venv_rvc\Scripts\python rvc_worker.py --selftest --play` plays both so you can compare.
 See CLAUDE.md for the architecture and rules.

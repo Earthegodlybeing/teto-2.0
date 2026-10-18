@@ -83,6 +83,23 @@ class FakeSpeaker:
         return was
 
 
+class FakeRvc:
+    """Stands in for rvc_client.RvcClient."""
+
+    def __init__(self, problem=None):
+        self.problem = problem
+        self.starts = 0
+        self.stopped = 0
+
+    def start(self):
+        self.starts += 1
+        return self.problem
+
+    def stop(self):
+        self.stopped += 1
+        return True
+
+
 class FakeVoice:
     def __init__(self, problem=None):
         self.problem = problem
@@ -672,6 +689,90 @@ class SpeakTests(unittest.TestCase):
         window, _, speaker = self.make()
         window.close()
         self.assertGreaterEqual(speaker.stops, 1)
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class RealVoiceTests(unittest.TestCase):
+    """Her real voice (RVC): loaded in the background, reported in the log, and never required."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, rvc=None):
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(),
+                                play=lambda: None, speaker=FakeSpeaker(), rvc=rvc)  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window
+
+    def test_without_a_real_voice_starting_it_does_nothing(self):
+        window = self.make()
+        before = window.log_text()
+        window.start_rvc()
+        self.assertEqual(window.log_text(), before)
+
+    def test_it_is_started_in_the_background(self):
+        rvc = FakeRvc()
+        self.make(rvc).start_rvc()
+        self.assertEqual(rvc.starts, 1)
+
+    def test_a_start_problem_is_shown_and_the_plain_voice_stays(self):
+        window = self.make(FakeRvc("the real voice is not installed yet: run  python setup_rvc.py  once"))
+        window.start_rvc()
+        self.assertIn("setup_rvc.py", window.log_text())
+        self.assertIn("plain voice", window.log_text())
+
+    def test_its_events_are_told_in_plain_words(self):
+        window = self.make(FakeRvc())
+        window.on_event("rvc", {"event": "loading", "device": "cuda:0"})
+        window.on_event("rvc", {"event": "ready", "device": "cuda:0"})
+        window.on_event("rvc", {"event": "error", "message": "model broken"})
+        window.on_event("rvc", {"event": "exit", "code": 1, "tail": ["boom"], "current": True})
+        window.on_event("rvc", {"event": "exit", "code": 0, "tail": [], "current": False})  # an old worker: silent
+        text = window.log_text()
+        self.assertIn("loading Teto's real voice", text)
+        self.assertIn("real voice is ready, on cuda:0", text)
+        self.assertIn("real voice problem: model broken", text)
+        self.assertIn("the real voice stopped, code 1: boom", text)
+        self.assertEqual(text.count("stopped"), 1)
+
+    def test_a_fallback_is_a_note_and_does_not_end_the_speech(self):
+        window = self.make(FakeRvc())
+        voice = window.voice
+        window.on_event("lines", ["Teto > Hello"])
+        window.on_event("speech", {"event": "fallback", "message": "the real voice is still loading"})
+        self.assertIn("still loading", window.log_text())
+        self.assertEqual(voice.sent, ["mute"])  # still talking, the microphone stays muted
+        window.on_event("speech", {"event": "done"})
+        self.assertEqual(voice.sent, ["mute", "unmute"])
+
+    def test_a_late_fallback_after_the_speech_was_stopped_says_nothing(self):
+        window = self.make(FakeRvc())
+        before = window.log_text()
+        window.on_event("speech", {"event": "fallback", "message": "the real voice is still loading"})
+        self.assertEqual(window.log_text(), before)
+
+    def test_closing_the_window_stops_the_worker(self):
+        rvc = FakeRvc()
+        self.make(rvc).close()
+        self.assertEqual(rvc.stopped, 1)
+
+    def test_the_default_speaker_gets_the_converter(self):
+        rvc = FakeRvc()
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(), rvc=rvc)
+        self.addCleanup(window.deleteLater)
+        self.assertIs(window.speaker.converter, rvc)
+
+    def test_the_config_builds_a_client_or_nothing(self):
+        emitted = []
+        client = gui.build_rvc(lambda kind, event: emitted.append((kind, event)))
+        self.assertIsInstance(client, gui.rvc_client.RvcClient)
+        old = gui.config.SPEAK_RVC
+        gui.config.SPEAK_RVC = False
+        try:
+            self.assertIsNone(gui.build_rvc(lambda *a: None))
+        finally:
+            gui.config.SPEAK_RVC = old
 
 
 if __name__ == "__main__":

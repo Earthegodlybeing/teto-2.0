@@ -3,8 +3,10 @@
 Run with:  python -m unittest -v
 """
 import base64
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 import speech
 
@@ -100,6 +102,29 @@ class ScriptTests(unittest.TestCase):
         program = base64.b64decode(argv[-1]).decode("utf-16-le")
         self.assertEqual(program, speech.script("hello", voice="Zira"))
         self.assertNotIn("hello", " ".join(argv[:-1]))
+
+
+class WaveAndPlayTests(unittest.TestCase):
+    def test_no_wave_file_means_the_speakers(self):
+        program = speech.script("hi")
+        self.assertNotIn("SetOutputToWaveFile", program)
+        self.assertNotIn("Dispose", program)
+
+    def test_a_wave_file_is_written_and_closed(self):
+        program = speech.script("hi", wav=r"C:\tmp\it's.wav")
+        self.assertIn(r"$s.SetOutputToWaveFile('C:\tmp\it''s.wav')", program)
+        self.assertLess(program.index("SetOutputToWaveFile"), program.index("$s.Speak"))
+        self.assertLess(program.index("$s.Speak"), program.index("$s.Dispose()"))
+
+    def test_the_player_plays_the_file_to_the_end(self):
+        program = speech.play_script(r"C:\tmp\it's.wav")
+        self.assertIn(r"System.Media.SoundPlayer('C:\tmp\it''s.wav')", program)
+        self.assertIn("PlaySync", program)
+
+    def test_the_play_command_is_an_encoded_powershell_call(self):
+        argv = speech.play_command(r"C:\a.wav")
+        self.assertEqual(argv[0], "powershell.exe")
+        self.assertEqual(base64.b64decode(argv[-1]).decode("utf-16-le"), speech.play_script(r"C:\a.wav"))
 
 
 class FakeProc:
@@ -218,6 +243,162 @@ class SpeakerTests(unittest.TestCase):
         self.assertIn("*David*", program)
         self.assertIn("$s.Rate = 3", program)
         self.assertIn("$s.Volume = 40", program)
+
+
+class FakeConverter:
+    def __init__(self, fail=None):
+        self.fail = fail
+        self.calls = []
+
+    def convert(self, source, target):
+        self.calls.append((str(source), str(target)))
+        if self.fail:
+            raise RuntimeError(self.fail)
+        with open(target, "wb") as handle:
+            handle.write(b"teto")
+
+
+class TetoVoiceTests(unittest.TestCase):
+    """Windows voice -> wave file -> converter -> player, with fakes for every process."""
+
+    def setUp(self):
+        self.events = []
+        self.cond = threading.Condition()
+        self.procs = []
+        self.programs = []
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def emit(self, kind, event):
+        with self.cond:
+            self.events.append((kind, event))
+            self.cond.notify_all()
+
+    def popen(self, argv, **kwargs):
+        with self.cond:
+            proc = FakeProc()
+            self.procs.append(proc)
+            self.programs.append(base64.b64decode(argv[-1]).decode("utf-16-le"))
+            self.cond.notify_all()
+        return proc
+
+    def speaker(self, converter):
+        return speech.Speaker(self.emit, popen=self.popen, converter=converter, work_dir=self.folder)
+
+    def wait_for_procs(self, count):
+        with self.cond:
+            self.assertTrue(self.cond.wait_for(lambda: len(self.procs) >= count, 5), self.programs)
+
+    def wait_for_events(self, count):
+        with self.cond:
+            self.assertTrue(self.cond.wait_for(lambda: len(self.events) >= count, 5), self.events)
+
+    def quiet(self):
+        threading.Event().wait(0.2)
+
+    def test_the_teto_voice_is_written_converted_and_played(self):
+        converter = FakeConverter()
+        speaker = self.speaker(converter)
+        self.assertTrue(speaker.say("Hello there"))
+        self.wait_for_procs(1)
+        self.assertIn("SetOutputToWaveFile", self.programs[0])
+        self.assertNotIn("PlaySync", self.programs[0])
+        self.procs[0].finish()
+        self.wait_for_procs(2)
+        target = converter.calls[0][1]
+        self.assertIn(f"SoundPlayer('{target}')", self.programs[1])
+        self.assertTrue(Path(target).is_file())
+        self.assertTrue(speaker.speaking)
+        self.procs[1].finish()
+        self.wait_for_events(1)
+        self.assertEqual(self.events, [("speech", {"event": "done"})])
+        self.assertFalse(speaker.speaking)
+        self.assertEqual(list(self.folder.iterdir()), [])  # the wave files are cleaned up
+
+    def test_when_the_converter_cannot_the_plain_voice_is_played_and_said_once(self):
+        converter = FakeConverter(fail="the real voice is still loading")
+        speaker = self.speaker(converter)
+        speaker.say("First one")
+        self.wait_for_procs(1)
+        self.procs[0].finish()
+        self.wait_for_procs(2)
+        source = converter.calls[0][0]
+        self.assertIn(f"SoundPlayer('{source}')", self.programs[1])
+        self.procs[1].finish()
+        self.wait_for_events(2)
+        self.assertEqual(self.events[0], ("speech", {"event": "fallback", "message": "the real voice is still loading"}))
+        self.assertEqual(self.events[1], ("speech", {"event": "done"}))
+        speaker.say("Second one")
+        self.wait_for_procs(3)
+        self.procs[2].finish()
+        self.wait_for_procs(4)
+        self.procs[3].finish()
+        self.wait_for_events(3)
+        self.assertEqual(self.events[2], ("speech", {"event": "done"}))  # no second fallback note
+
+    def test_a_voice_that_cannot_write_is_an_error_and_nothing_is_converted(self):
+        converter = FakeConverter()
+        self.speaker(converter).say("Hello")
+        self.wait_for_procs(1)
+        self.procs[0].finish(1, b"line one\nno voice installed\n")
+        self.wait_for_events(1)
+        self.assertEqual(self.events, [("speech", {"event": "error", "message": "no voice installed"})])
+        self.assertEqual(converter.calls, [])
+
+    def test_a_player_that_fails_is_an_error(self):
+        speaker = self.speaker(FakeConverter())
+        speaker.say("Hello")
+        self.wait_for_procs(1)
+        self.procs[0].finish()
+        self.wait_for_procs(2)
+        self.procs[1].finish(1, b"no sound device")
+        self.wait_for_events(1)
+        self.assertEqual(self.events, [("speech", {"event": "error", "message": "no sound device"})])
+
+    def test_stop_while_writing_ends_everything_quietly(self):
+        converter = FakeConverter()
+        speaker = self.speaker(converter)
+        speaker.say("Hello")
+        self.wait_for_procs(1)
+        self.assertTrue(speaker.stop())
+        self.assertTrue(self.procs[0].killed)
+        self.quiet()
+        self.assertEqual(self.events, [])
+        self.assertEqual(converter.calls, [])
+        self.assertEqual(len(self.procs), 1)
+        self.assertFalse(speaker.stop())
+
+    def test_stop_while_playing_kills_the_player_quietly(self):
+        speaker = self.speaker(FakeConverter())
+        speaker.say("Hello")
+        self.wait_for_procs(1)
+        self.procs[0].finish()
+        self.wait_for_procs(2)
+        self.assertTrue(speaker.stop())
+        self.assertTrue(self.procs[1].killed)
+        self.quiet()
+        self.assertEqual(self.events, [])
+
+    def test_a_new_sentence_replaces_the_old_one(self):
+        speaker = self.speaker(FakeConverter())
+        speaker.say("First")
+        self.wait_for_procs(1)
+        speaker.say("Second")
+        self.assertTrue(self.procs[0].killed)
+        self.wait_for_procs(2)
+        self.procs[1].finish()
+        self.wait_for_procs(3)
+        self.procs[2].finish()
+        self.wait_for_events(1)
+        self.quiet()
+        self.assertEqual(self.events, [("speech", {"event": "done"})])
+
+    def test_nothing_to_say_starts_nothing(self):
+        speaker = self.speaker(FakeConverter())
+        self.assertFalse(speaker.say(":) :D"))
+        self.quiet()
+        self.assertEqual(self.procs, [])
 
 
 if __name__ == "__main__":

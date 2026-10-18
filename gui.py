@@ -19,6 +19,7 @@ is already writing cannot be interrupted. This window is on screen too, so say "
 import functools
 import sys
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase, QTextCursor
@@ -60,6 +61,7 @@ import hands
 import memory as memory_module
 import models
 import picker
+import rvc_client
 import speech
 import toolbox
 import voice_core
@@ -258,7 +260,7 @@ class JobView:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None):
+    def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None, rvc=None):
         super().__init__()
         self.engine = engine
         self.signals = signals
@@ -266,8 +268,10 @@ class MainWindow(QMainWindow):
         self.runner = runner or gui_core.JobRunner(signals.event.emit)
         self.voice = voice or gui_core.VoiceListener(signals.event.emit, args=voice_args())
         self.play = play or play_wake_sound  # called with no arguments when "hey Teto" is heard
+        self.rvc = rvc  # rvc_client.RvcClient (her real voice), or None: the plain Windows voice only
         self.speaker = speaker or speech.Speaker(
-            signals.event.emit, voice=config.SPEAK_VOICE, rate=config.SPEAK_RATE, volume=config.SPEAK_VOLUME
+            signals.event.emit, voice=config.SPEAK_VOICE, rate=config.SPEAK_RATE, volume=config.SPEAK_VOLUME,
+            converter=rvc,
         )  # reads her chat replies aloud (speech.py)
         self._speaking = False  # the microphone is muted because Teto is talking
         self._speech_error = None  # the last speech problem shown (shown once, not at every reply)
@@ -406,8 +410,8 @@ class MainWindow(QMainWindow):
         self.speak_button = QPushButton("Speak: on" if config.SPEAK else "Speak: off")
         self.speak_button.setCheckable(True)
         self.speak_button.setChecked(config.SPEAK)
-        self.speak_button.setToolTip("Teto reads her chat answers aloud (a plain Windows voice for now). "
-                                     "The microphone is muted while she talks.")  # fmt: skip
+        self.speak_button.setToolTip("Teto reads her chat answers aloud (with her real voice once it has loaded, "
+                                     "until then a plain Windows voice). The microphone is muted while she talks.")  # fmt: skip
         self.speak_button.clicked.connect(self.toggle_speak)
         top.addWidget(self.speak_button)
         self.copy_button = QPushButton("Copy log")
@@ -534,8 +538,36 @@ class MainWindow(QMainWindow):
         if was:
             self.voice.send("unmute")
 
+    def start_rvc(self):
+        """Load her real voice in the background (about half a minute); until then she uses the plain voice."""
+        if self.rvc is None:
+            return
+        problem = self.rvc.start()
+        if problem:
+            self.add_line(f"({problem}; she keeps the plain voice)", "note")
+
+    def on_rvc(self, event):
+        """What the real-voice worker reports (rvc_client.RvcClient events)."""
+        kind = event.get("event")
+        if kind == "loading":
+            self.add_line("(loading Teto's real voice, about half a minute; the plain voice speaks until then)", "note")
+        elif kind == "ready":
+            self.add_line(f"(Teto's real voice is ready, on {event.get('device', '?')})", "note")
+        elif kind == "note":
+            self.add_line(f"({event.get('message', '')})", "note")
+        elif kind == "error":
+            self.add_line(f"(real voice problem: {event.get('message', 'unknown')}; she keeps the plain voice)", "note")
+        elif kind == "exit" and event.get("current"):
+            tail = event.get("tail") or []
+            self.add_line(f"(the real voice stopped, code {event.get('code')}"
+                          f"{': ' + tail[-1] if tail else ''}; plain voice until it is back)", "note")  # fmt: skip
+
     def on_speech(self, event):
         """The speech process ended (speech.Speaker events)."""
+        if event.get("event") == "fallback":  # still talking, just not with her real voice
+            if self._speaking:
+                self.add_line(f"(her real voice is not ready: {event.get('message', '?')}; this one is the plain voice)", "note")
+            return
         if not self._speaking:
             return  # a late report from speech that was stopped or replaced
         self._speaking = False
@@ -1015,6 +1047,8 @@ class MainWindow(QMainWindow):
             self.speak_lines(payload)
         elif kind == "speech":
             self.on_speech(payload)
+        elif kind == "rvc":
+            self.on_rvc(payload)
         elif kind == "notice":
             self.add_line(payload, "note")
         elif kind == "state":
@@ -1066,6 +1100,8 @@ class MainWindow(QMainWindow):
             self.runner.stop_all()
         self.engine.stop()
         self.speaker.stop()
+        if self.rvc is not None:
+            self.rvc.stop()
         self.voice.stop()
         super().closeEvent(event)
 
@@ -1111,6 +1147,17 @@ def build_engine(emit, *, live):
     return engine, desk
 
 
+def build_rvc(emit):
+    """Her real voice (rvc_client.py), or None when it is switched off in config.py."""
+    if not config.SPEAK_RVC:
+        return None
+    root = Path(__file__).resolve().parent
+    return rvc_client.RvcClient(
+        emit, root=root, model=root / config.RVC_MODEL, index=root / config.RVC_INDEX, device=config.RVC_DEVICE,
+        f0=config.RVC_F0, pitch=config.RVC_PITCH, index_rate=config.RVC_INDEX_RATE,
+    )  # fmt: skip
+
+
 def _main(argv):
     live = "--live" in argv
     app = QApplication(sys.argv[:1])
@@ -1121,11 +1168,14 @@ def _main(argv):
         print(f"[error] {exc}")
         return 1
     with desk:
-        window = MainWindow(engine, signals, live=live, runner=gui_core.JobRunner(signals.event.emit))
+        window = MainWindow(engine, signals, live=live, runner=gui_core.JobRunner(signals.event.emit),
+                            rvc=build_rvc(signals.event.emit))  # fmt: skip
         window.show()
         engine.refresh()
         if config.VOICE_AUTOSTART:
             window.start_voice()
+        if config.SPEAK and window.rvc is not None:
+            window.start_rvc()
         return app.exec()
 
 

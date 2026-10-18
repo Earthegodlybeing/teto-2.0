@@ -1,0 +1,180 @@
+"""test_rvc_worker.py - the protocol and the decisions of the Teto voice worker (no model, no sound, no graphics card).
+
+Run with:  python -m unittest -v
+"""
+import json
+import struct
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+import rvc_worker
+
+
+class FakeEngine:
+    device = "cpu"
+    version = "v2"
+
+    def __init__(self, fail=None):
+        self.fail = fail
+        self.calls = []
+
+    def convert(self, source, target):
+        self.calls.append((source, target))
+        if self.fail:
+            raise self.fail
+        Path(target).write_bytes(b"x")
+
+
+class ChooseDeviceTests(unittest.TestCase):
+    def test_auto_takes_the_card_when_it_has_room(self):
+        self.assertEqual(rvc_worker.choose_device("auto", 3 * 2**30), "cuda:0")
+
+    def test_auto_takes_the_processor_when_the_card_is_nearly_full(self):
+        self.assertEqual(rvc_worker.choose_device("auto", 1 * 2**30), "cpu")
+
+    def test_auto_without_a_card_is_the_processor(self):
+        self.assertEqual(rvc_worker.choose_device("auto", None), "cpu")
+        self.assertEqual(rvc_worker.choose_device("", None), "cpu")
+
+    def test_a_named_device_is_respected(self):
+        self.assertEqual(rvc_worker.choose_device("cpu", 8 * 2**30), "cpu")
+        self.assertEqual(rvc_worker.choose_device("cuda", 0), "cuda:0")
+        self.assertEqual(rvc_worker.choose_device("cuda:1", 0), "cuda:1")
+
+
+class HandleTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.source = Path(self.dir.name) / "in.wav"
+        self.source.write_bytes(b"data")
+        self.target = Path(self.dir.name) / "out.wav"
+
+    def request(self, **fields):
+        return json.dumps({"id": 7, "in": str(self.source), "out": str(self.target), **fields})
+
+    def test_a_request_is_converted_and_answered(self):
+        engine = FakeEngine()
+        event, fields = rvc_worker.handle(engine, self.request())
+        self.assertEqual(event, "done")
+        self.assertEqual(fields["id"], 7)
+        self.assertEqual(fields["out"], str(self.target))
+        self.assertTrue(self.target.is_file())
+
+    def test_garbage_is_an_error_not_a_crash(self):
+        for line in ("hello", "[1]", '{"id": 1}', "null"):
+            event, fields = rvc_worker.handle(FakeEngine(), line)
+            self.assertEqual(event, "error", line)
+            self.assertIsNone(fields["id"])
+
+    def test_a_missing_input_file_is_named(self):
+        self.source.unlink()
+        event, fields = rvc_worker.handle(FakeEngine(), self.request())
+        self.assertEqual(event, "error")
+        self.assertIn("no such file", fields["message"])
+        self.assertEqual(fields["id"], 7)
+
+    def test_a_failed_conversion_is_reported_with_its_message(self):
+        event, fields = rvc_worker.handle(FakeEngine(fail=rvc_worker.ConvertError("bad audio")), self.request())
+        self.assertEqual((event, fields["message"]), ("error", "bad audio"))
+
+    def test_any_other_failure_is_reported_with_its_type(self):
+        event, fields = rvc_worker.handle(FakeEngine(fail=ValueError("nope")), self.request())
+        self.assertEqual((event, fields["message"]), ("error", "ValueError: nope"))
+
+    def test_running_out_of_memory_is_not_swallowed(self):
+        with self.assertRaises(RuntimeError):
+            rvc_worker.handle(FakeEngine(fail=RuntimeError("CUDA out of memory. Tried to allocate")), self.request())
+
+
+class ServeTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.source = Path(self.dir.name) / "in.wav"
+        self.source.write_bytes(b"data")
+        self.sent = []
+
+    def send(self, event, **fields):
+        self.sent.append((event, fields))
+
+    def line(self, ident):
+        return json.dumps({"id": ident, "in": str(self.source), "out": str(Path(self.dir.name) / f"{ident}.wav")})
+
+    def test_requests_are_answered_in_order_until_quit(self):
+        lines = [self.line(1), "\n", self.line(2), "quit\n", self.line(3)]
+        self.assertEqual(rvc_worker.serve(FakeEngine(), lines, self.send), 0)
+        self.assertEqual([(e, f["id"]) for e, f in self.sent], [("done", 1), ("done", 2)])
+
+    def test_the_end_of_input_ends_it(self):
+        self.assertEqual(rvc_worker.serve(FakeEngine(), [self.line(1)], self.send), 0)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_one_bad_request_does_not_stop_the_next(self):
+        rvc_worker.serve(FakeEngine(), ["nonsense", self.line(2)], self.send)
+        self.assertEqual([e for e, _ in self.sent], ["error", "done"])
+
+    def test_out_of_memory_asks_for_a_restart_on_the_processor(self):
+        engine = FakeEngine(fail=RuntimeError("CUDA out of memory"))
+        self.assertEqual(rvc_worker.serve(engine, [self.line(1), self.line(2)], self.send), 3)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("out of memory", self.sent[0][1]["message"])
+
+
+class WarmUpTests(unittest.TestCase):
+    def test_a_tone_is_converted_and_cleaned_up(self):
+        seen = {}
+
+        class Engine:
+            def convert(self, source, target):
+                seen["source"] = Path(source)
+                seen["stats"] = rvc_worker.wav_stats(source)
+
+        rvc_worker.warm_up(Engine())
+        self.assertEqual(seen["stats"]["seconds"], 1.0)
+        self.assertGreater(seen["stats"]["peak"], 0.1)
+        self.assertFalse(seen["source"].exists())
+
+
+class StatsTests(unittest.TestCase):
+    def test_length_and_loudness_of_a_wave_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "a.wav"
+            with wave.open(str(path), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(1000)
+                handle.writeframes(struct.pack("<4h", 16384, -16384, 16384, -16384) * 250)
+            stats = rvc_worker.wav_stats(path)
+        self.assertEqual(stats["seconds"], 1.0)
+        self.assertEqual(stats["sample_rate"], 1000)
+        self.assertEqual(stats["peak"], 0.5)
+        self.assertEqual(stats["rms"], 0.5)
+
+    def test_silence_is_silent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "a.wav"
+            with wave.open(str(path), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(8000)
+                handle.writeframes(b"\x00\x00" * 8000)
+            self.assertEqual(rvc_worker.wav_stats(path)["peak"], 0.0)
+
+
+class ArgumentTests(unittest.TestCase):
+    def test_defaults_point_at_the_voice_models_folder(self):
+        args = rvc_worker.parse([])
+        self.assertTrue(args.model.endswith("teto.pth"))
+        self.assertTrue(args.index.endswith("teto.index"))
+        self.assertEqual((args.device, args.f0, args.pitch), ("auto", "rmvpe", 0))
+
+    def test_out_of_memory_detection(self):
+        self.assertTrue(rvc_worker.is_out_of_memory(RuntimeError("CUDA out of memory. Tried")))
+        self.assertFalse(rvc_worker.is_out_of_memory(ValueError("bad")))
+
+
+if __name__ == "__main__":
+    unittest.main()

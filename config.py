@@ -139,3 +139,14 @@ SPEAK = True  # the window starts with "Speak: on" (the Speak button switches it
 SPEAK_VOICE = "Zira"  # part of an installed Windows voice name (Zira is the female US voice); "" = the Windows default
 SPEAK_RATE = 1  # -10 (slow) .. 10 (fast)
 SPEAK_VOLUME = 100  # 0 .. 100
+
+# Her real Teto voice (rvc_client.py -> rvc_worker.py in .venv_rvc, built once with  python setup_rvc.py ). The Windows
+# voice speaks, RVC turns it into the Teto voice on the graphics card (about a third of a second per sentence once
+# loaded; loading takes about half a minute, the plain voice speaks until then or when anything goes wrong).
+SPEAK_RVC = True  # False = plain Windows voice only (no model is loaded, no graphics memory is used)
+RVC_MODEL = "voice_models/teto.pth"  # her voice model and its index (both stay on this PC, git ignores the folder)
+RVC_INDEX = "voice_models/teto.index"
+RVC_DEVICE = "auto"  # "auto" (graphics card if it has room, else the processor), "cpu" or "cuda:0"
+RVC_PITCH = 0  # half tones up (+) or down (-); the Windows voice is female, so 0 is usually right
+RVC_F0 = "rmvpe"  # pitch finder: "rmvpe" (best), "harvest", "crepe", "pm" (fastest)
+RVC_INDEX_RATE = 0.5  # 0..1: how much of her recorded voice colour is mixed in (higher = more Teto, more artefacts)

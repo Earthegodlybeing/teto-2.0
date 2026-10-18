@@ -133,3 +133,5 @@ snapshots/
 logs/
 # Teto long-term memory (memory.py): your own notes, never committed
 data/
+voice_models/
+.venv_rvc/
