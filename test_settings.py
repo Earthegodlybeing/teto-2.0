@@ -57,7 +57,9 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.check("TRUSTED_SITES", " Instagram.com, https://www.youtube.com/ ,, instagram.com"),
                          ("instagram.com", "youtube.com"))  # fmt: skip
         self.assertEqual(self.check("TRUSTED_SITES", ""), ())
-        for bad in ("instagram", "evil.com/path?x", "javascript:alert(1)", "a b.com", ["x" * 300 + ".com"]):
+        self.assertEqual(self.check("TRUSTED_SITES", "bbc.co.uk, wp.pl"), ("bbc.co.uk", "wp.pl"))
+        for bad in ("instagram", "evil.com/path?x", "javascript:alert(1)", "a b.com", ["x" * 300 + ".com"],
+                    "co.uk", "com.pl"):  # fmt: skip  # an ending many sites share would trust all of them
             with self.subTest(bad=bad), self.assertRaises(settings.SettingsError):
                 self.check("TRUSTED_SITES", bad)
 

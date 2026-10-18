@@ -36,6 +36,8 @@ WHEN_TEXT = {
 }
 
 _SITE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
+# "co.uk" or "com.pl" would trust EVERY site that ends with it (policy.trusted_site also matches subdomains).
+_SHARED_ENDINGS = frozenset({"co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go", "gob", "nic", "info"})
 MAX_TEXT = 120
 MAX_SITES = 12
 
@@ -180,6 +182,9 @@ def check(setting, value):
                 continue
             if not _SITE.match(site):
                 raise SettingsError(f"{setting.label}: '{raw}' is not a site name like instagram.com")
+            labels = site.split(".")
+            if len(labels) == 2 and labels[0] in _SHARED_ENDINGS:
+                raise SettingsError(f"{setting.label}: '{raw}' is an ending many sites share, not one site")
             if site not in sites:
                 sites.append(site)
         if len(sites) > MAX_SITES:
