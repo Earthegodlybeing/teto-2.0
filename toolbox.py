@@ -311,7 +311,14 @@ def build_registry(store=None, roots=None, clock=None, allowed=None, disabled=No
 
         def memories():
             kept = store.all()
-            return "\n".join(m.line() for m in kept) if kept else "my memory is empty"
+            own = [m for m in kept if not m.is_auto]
+            auto = [m for m in kept if m.is_auto]
+            lines = [m.line() for m in own]
+            if auto:
+                lines += [m.line() for m in auto[-10:]]
+                if len(auto) > 10:
+                    lines.append(f"(and {len(auto) - 10} older automatic notes: see the Memory page)")
+            return "\n".join(lines) if lines else "my memory is empty"
 
         def forget(number):
             return f"forgot #{number}: {store.delete(number).text}"

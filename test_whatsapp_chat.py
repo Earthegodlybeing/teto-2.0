@@ -1,7 +1,15 @@
+import contextlib
+import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+import automemory
+import cdp
 import control
+import memory
 import testbrowser
 import whatsapp_chat as wa
 
@@ -438,6 +446,106 @@ class ArgsTests(unittest.TestCase):
             wa.parse_args(["--bogus"])
         with self.assertRaises(ValueError):
             wa.parse_args(["--no-prefix"])  # the old option is gone
+
+
+class RunMemoryTests(unittest.TestCase):
+    """wa.run() (WhatsApp and Instagram share it) leaves one very short note of the chat in her memory."""
+
+    def setUp(self):
+        self.store = memory.MemoryStore(":memory:")
+        self.addCleanup(self.store.close)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.logs = Path(folder.name)
+
+    def run_it(self, app, watch, summary="They asked about Friday and Teto agreed to play."):
+        host = "instagram.com" if app == "Instagram" else wa.HOST
+        manager = mock.MagicMock()
+        asked = []
+
+        def model_chat(messages, **kwargs):
+            asked.append((messages, kwargs))
+            if isinstance(summary, Exception):
+                raise summary
+            return summary
+
+        with (
+            mock.patch.object(wa, "LOGS", self.logs),
+            mock.patch.object(wa, "front_host", return_value=host),
+            mock.patch.object(wa.hands, "Hands", return_value=manager),
+            mock.patch.object(wa.models, "ModelManager", return_value=mock.MagicMock(chat=model_chat)),
+            mock.patch.object(wa.wiki_eval, "_build_autopilot"),
+            mock.patch.object(wa, "watch", side_effect=watch),
+            mock.patch.object(automemory, "open_store", return_value=self.store),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            code = wa.run(["--minutes", "1"], host=host, page_class=lambda web: mock.MagicMock(), app=app, log_name="t", system="s")
+        return code, out.getvalue(), asked
+
+    @staticmethod
+    def talk(*lines):
+        def watch(page, gate, teto, approve, **kw):
+            for line in lines:
+                kw["log"](*line)
+            return sum(1 for line in lines if line[2] == "send")
+
+        return watch
+
+    def test_an_instagram_run_leaves_one_note_written_by_her_model(self):
+        watch = self.talk(("Ola", "(starting the chat)", "send", "Hi! - by teto"), ("Ola", "friday ok?", "send", "sure - by teto"))
+        code, out, asked = self.run_it("Instagram", watch)
+        self.assertEqual(code, 0)
+        notes = [m for m in self.store.all() if m.kind == "social"]
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(notes[0].text.startswith("Instagram chat with Ola ("))
+        self.assertTrue(notes[0].text.endswith("They asked about Friday and Teto agreed to play."))
+        self.assertIn(f"#{notes[0].id}", out)
+        self.assertEqual(asked[0][1]["model"], wa.TETO)
+        self.assertLess(asked[0][1]["max_tokens"], 200)  # a note, not a letter
+
+    def test_a_model_that_is_down_still_leaves_the_plain_note(self):
+        _, _, _ = self.run_it("Instagram", self.talk(("Ola", "friday ok?", "send", "sure - by teto")), summary=OSError("down"))
+        self.assertIn("1 of 1 messages answered", self.store.all()[0].text)
+
+    def test_the_note_is_filed_even_when_the_run_stops_with_a_problem(self):
+        def watch(page, gate, teto, approve, **kw):
+            kw["log"]("Ola", "friday ok?", "send", "sure - by teto")
+            raise wa.WhatsAppError("the open chat changed")
+
+        code, out, _ = self.run_it("Instagram", watch)
+        self.assertEqual(code, 1)
+        self.assertIn("[stopped]", out)
+        self.assertEqual(len(self.store.all()), 1)
+
+    def test_ctrl_c_and_browser_errors_also_leave_the_note(self):
+        for error in (KeyboardInterrupt(), cdp.CDPError("gone")):
+            self.store.close()
+            self.store = memory.MemoryStore(":memory:")
+
+            def watch(page, gate, teto, approve, error=error, **kw):
+                kw["log"]("Ola", "friday ok?", "send", "sure - by teto")
+                raise error
+
+            self.run_it("Instagram", watch)
+            self.assertEqual(len(self.store.all()), 1, error)
+
+    def test_whatsapp_leaves_no_note_unless_the_config_says_so(self):
+        watch = self.talk(("Garnek", "yo", "send", "hey - by teto"))
+        self.run_it("WhatsApp Web", watch)
+        self.assertEqual(self.store.count(), 0)
+        with mock.patch.object(automemory.config, "MEMORY_AUTO_SOCIAL", ("Instagram", "WhatsApp")):
+            self.run_it("WhatsApp Web", watch)
+        self.assertIn("WhatsApp chat with Garnek", self.store.all()[0].text)
+
+    def test_a_run_where_nothing_happened_leaves_nothing(self):
+        self.run_it("Instagram", self.talk())
+        self.assertEqual(self.store.count(), 0)
+
+    def test_the_log_file_is_still_written(self):
+        self.run_it("Instagram", self.talk(("Ola", "friday ok?", "send", "sure - by teto")))
+        written = list(self.logs.glob("t-*.md"))
+        self.assertEqual(len(written), 1)
+        self.assertIn("they: friday ok?", written[0].read_text(encoding="utf-8"))
 
 
 NEW_PAGE = """

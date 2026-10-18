@@ -102,5 +102,61 @@ class MemoryTests(unittest.TestCase):
         self.assertRegex(self.store.get(number).line(), rf"^#{number} I like techno \(preference, saved \d{{4}}-\d\d-\d\d\)$")
 
 
+class AutomaticNotesTests(unittest.TestCase):
+    def setUp(self):
+        self.store = memory.MemoryStore(":memory:")
+        self.addCleanup(self.store.close)
+        self.mine = self.store.add("Dawid likes techno music", "preference")[0]
+        self.chat = self.store.add("Chat with Teto: Dawid said techno is great", "chat", source="auto (chat with teto)")[0]
+        self.job = self.store.add('Job "Tests" ended ok after 3 min', "job")[0]
+
+    def test_automatic_kinds_are_accepted_and_marked(self):
+        self.assertTrue(self.store.get(self.chat).is_auto)
+        self.assertTrue(self.store.get(self.job).is_auto)
+        self.assertFalse(self.store.get(self.mine).is_auto)
+        self.assertEqual(set(memory.AUTO_KINDS), {"chat", "job", "social"})
+        with self.assertRaises(memory.MemoryProblem):
+            self.store.add("something", "nonsense")
+
+    def test_a_correction_keeps_the_kind(self):
+        self.assertEqual(self.store.update(self.chat, "Chat with Teto: techno it is").kind, "chat")
+
+    def test_search_can_ask_for_one_group_of_kinds(self):
+        everything = {m.id for m in self.store.search("techno")}
+        self.assertEqual(everything, {self.mine, self.chat})
+        self.assertEqual([m.id for m in self.store.search("techno", kinds=memory.KINDS)], [self.mine])
+        self.assertEqual([m.id for m in self.store.search("techno", kinds=memory.AUTO_KINDS)], [self.chat])
+        self.assertEqual(self.store.search("techno", kinds=()), [])
+
+    def test_the_same_without_the_full_text_index(self):
+        self.store.fts = False
+        self.assertEqual([m.id for m in self.store.search("techno", kinds=memory.KINDS)], [self.mine])
+        self.assertEqual([m.id for m in self.store.search("techno", kinds=memory.AUTO_KINDS)], [self.chat])
+
+    def test_prune_removes_the_oldest_of_those_kinds_only(self):
+        for n in range(5):
+            self.store.add(f"Chat with Teto: note {n}", "chat")
+        self.assertEqual(self.store.prune(memory.AUTO_KINDS, 3), 4)  # 7 automatic notes: 5 new + the chat and the job from setUp
+        left = [m for m in self.store.all() if m.is_auto]
+        self.assertEqual(len(left), 3)
+        self.assertEqual(self.store.get(self.mine).text, "Dawid likes techno music")
+        self.assertEqual(self.store.prune(memory.AUTO_KINDS, 3), 0)
+        self.assertEqual(self.store.prune(memory.AUTO_KINDS, 0), 3)
+
+    def test_several_threads_can_write_at_once(self):
+        import threading
+
+        def write(worker):
+            for n in range(40):
+                self.store.add(f"Chat with Teto: worker {worker} said {n}", "chat")
+
+        threads = [threading.Thread(target=write, args=(w,)) for w in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(self.store.count(), 3 + 160)
+
+
 if __name__ == "__main__":
     unittest.main()

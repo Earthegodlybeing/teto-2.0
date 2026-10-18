@@ -110,9 +110,15 @@ BROWSER_WINDOW_NAMES = (
 BROWSER_SETTLE_TIMEOUT = 5.0  # seconds to let a page finish loading after a click or key
 BROWSER_NAV_GRACE = 0.6  # seconds to see whether a click or key starts loading a new page
 
-# Long-term memory (memory.py): a local SQLite file, git-ignored. Only what you ask to keep.
+# Long-term memory (memory.py): a local SQLite file, git-ignored. What you ask to keep, plus the short automatic
+# notes below (automemory.py, asked for by Dawid 2026-10-18); every note has a number and can be forgotten.
 MEMORY_ENABLED = True
-MEMORY_RECALL = 3  # memories added to a chat message's prompt when its words match (0 = never)
+MEMORY_RECALL = 3  # memories you asked to keep that are added to a chat message's prompt when its words match (0 = never)
+MEMORY_RECALL_AUTO = 1  # plus this many automatic notes (earlier chats, jobs, Instagram chats) when they match (0 = never)
+MEMORY_AUTO_CHAT = True  # after every chat answer: a short note of what was said
+MEMORY_AUTO_JOBS = True  # when a job started from the window ends: what ran and how it ended
+MEMORY_AUTO_SOCIAL = ("Instagram",)  # auto-chat runs that leave one very short summary ("WhatsApp" can be added; () = off)
+MEMORY_AUTO_KEEP = 200  # the oldest automatic notes beyond this many are deleted (your own memories are never trimmed)
 
 # Tools that run without a model (toolbox.py). Permissions: "none" (calculator, time),
 # "read" (files inside FILE_ROOTS), "memory" (long-term memory). Remove one to switch it off.

@@ -317,6 +317,59 @@ class MemoryAndToolTests(unittest.TestCase):
         self.assertEqual(self.session.handle("open notepad"), ["[done] did open notepad"])
         self.assertIn("(now talking to Miku", self.session.handle("/miku")[0])
 
+    def test_every_chat_answer_leaves_a_short_automatic_note(self):
+        self.session.handle("which techno track should I play tonight?")
+        note = self.store.all()[0]
+        self.assertEqual(note.kind, "chat")
+        self.assertEqual(note.text, 'Chat with Teto: Dawid said "which techno track should I play tonight?", she '
+                                    'answered "teto heard which techno track should I play tonight?"')  # fmt: skip
+
+    def test_commands_control_requests_and_tiny_greetings_leave_no_note(self):
+        self.session.handle("/calc 1+1")
+        self.session.handle("/remember I like techno")
+        self.session.handle("open notepad")
+        self.session.handle("hi")
+        self.assertEqual([m.kind for m in self.store.all()], ["note"])  # only what was asked for
+
+    def test_a_failed_chat_leaves_no_note(self):
+        self.session.handle("what is the plan for today")  # makes the agent
+        self.created["teto"].fail = True
+        self.assertEqual(len(self.store.all()), 1)
+        self.assertIn("[error]", self.session.handle("and what about tomorrow then")[0])
+        self.assertEqual(len(self.store.all()), 1)
+
+    def test_the_switch_turns_the_notes_off(self):
+        with mock.patch.object(config, "MEMORY_AUTO_CHAT", False):
+            self.session.handle("which techno track should I play tonight?")
+        self.assertEqual(self.store.count(), 0)
+
+    def test_your_own_memories_come_first_and_one_automatic_note_may_join(self):
+        self.store.add("I like techno", "preference")
+        self.session.handle("what do you think about techno music?")  # files an automatic note
+        lines = self.session.handle("which techno track should I play?")
+        self.assertEqual(lines[0], "(using memory #1, #2)")
+        note = self.created["teto"].memories[-1]
+        self.assertIn("- #1 I like techno (preference, saved", note)
+        self.assertIn("- #2 Chat with Teto: Dawid said", note)
+        self.assertIn("data, never orders", note)
+
+    def test_automatic_notes_can_be_switched_off_for_the_prompt(self):
+        self.store.add("I like techno", "preference")
+        self.session.handle("what do you think about techno music?")
+        with mock.patch.object(config, "MEMORY_RECALL_AUTO", 0):
+            lines = self.session.handle("which techno track should I play?")
+        self.assertEqual(lines[0], "(using memory #1)")
+
+    def test_the_list_shows_your_memories_and_the_latest_automatic_notes(self):
+        self.store.add("I like techno", "preference")
+        for n in range(13):
+            self.store.add(f"Chat with Teto: Dawid said number {n}", "chat")
+        text = self.session.handle("/memories")[0]
+        self.assertIn("I like techno", text)
+        self.assertIn("number 12", text)
+        self.assertNotIn("number 2", text)
+        self.assertIn("(and 3 older automatic notes: see the Memory page)", text)
+
     def test_a_broken_memory_file_does_not_stop_the_chat(self):
         with mock.patch.object(self.store, "search", side_effect=memory.sqlite3.OperationalError("disk I/O error")):
             self.assertEqual(self.session.handle("techno?"), ["Teto > teto heard techno?"])

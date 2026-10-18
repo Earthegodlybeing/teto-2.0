@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 import agents
+import automemory
 import autopilot
 import chain
 import config
@@ -1168,8 +1169,11 @@ def _main(argv):
         print(f"[error] {exc}")
         return 1
     with desk:
-        window = MainWindow(engine, signals, live=live, runner=gui_core.JobRunner(signals.event.emit),
-                            rvc=build_rvc(signals.event.emit))  # fmt: skip
+        runner = gui_core.JobRunner(
+            signals.event.emit,
+            on_finish=automemory.job_hook(getattr(engine.session, "memory", None), lambda job_id: gui_core.JOB_BY_ID[job_id].title),
+        )  # every finished job leaves a short note in her memory (automemory.py)
+        window = MainWindow(engine, signals, live=live, runner=runner, rvc=build_rvc(signals.event.emit))
         window.show()
         engine.refresh()
         if config.VOICE_AUTOSTART:

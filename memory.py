@@ -1,8 +1,10 @@
 """memory.py - Teto's long-term memory: things you told her to keep, in a local SQLite file.
 
 Separate from the chat history (agents.Agent.history, the last 12 turns, gone on restart).
-A memory is only saved when you ask ("/remember ...", "remember that ..."); nothing is saved
-behind your back, and secrets (passwords, keys, card numbers) are refused.
+What you ask to keep ("/remember ...", "remember that ...") is saved as a note, fact, preference or decision.
+Since 2026-10-18 (Dawid asked for it) automemory.py also files short automatic notes of kinds "chat", "job" and
+"social" (an Instagram chat); they are marked as such, can be forgotten like any memory, and the oldest ones are
+trimmed (config.MEMORY_AUTO_KEEP). Secrets (passwords, keys, card numbers) are always refused.
 
     store = MemoryStore()                       # data/memory.sqlite3 (git-ignored)
     store.add("Dawid prefers short answers")    # -> (id, True); the same text again -> (id, False)
@@ -18,13 +20,15 @@ Manual test:  python memory.py "search words"     (prints the matches from your 
 import re
 import sqlite3
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).parent / "data" / "memory.sqlite3"
 MAX_TEXT = 500  # one memory is a fact or a note, not a document
-KINDS = ("note", "fact", "preference", "decision")
+KINDS = ("note", "fact", "preference", "decision")  # what a person can ask to keep
+AUTO_KINDS = ("chat", "job", "social")  # what Teto files by herself (automemory.py)
 
 # Never stored, whatever the wording: it would sit in a plain file and be sent to the model.
 _SECRET = re.compile(
@@ -56,6 +60,10 @@ class Memory:
     created: str  # ISO date and time, UTC
     updated: str
 
+    @property
+    def is_auto(self):
+        return self.kind in AUTO_KINDS
+
     def line(self):
         return f"#{self.id} {self.text} ({self.kind}, saved {self.created[:10]})"
 
@@ -77,6 +85,7 @@ class MemoryStore:
         self.path = Path(path) if str(path) != ":memory:" else path
         if isinstance(self.path, Path):
             self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()  # the window, a job's reader thread and the chat all write
         self._db = sqlite3.connect(str(self.path), check_same_thread=False)  # the GUI calls from a worker thread
         self._db.row_factory = sqlite3.Row
         self._db.execute(
@@ -117,7 +126,7 @@ class MemoryStore:
             raise MemoryProblem("there is nothing to remember")
         if len(text) > MAX_TEXT:
             raise MemoryProblem(f"that is too long for one memory ({len(text)} characters, max {MAX_TEXT})")
-        if kind not in KINDS:
+        if kind not in KINDS and kind not in AUTO_KINDS:
             raise MemoryProblem(f"kind must be one of {', '.join(KINDS)}")
         if is_secret(text):
             raise MemoryProblem(
@@ -128,37 +137,40 @@ class MemoryStore:
 
     def add(self, text, kind="note", source="you"):
         """(id, True) for a new memory, (id of the old one, False) if the same text is already kept."""
-        text = self._check(text, kind)
-        canonical = _canonical(text)
-        old = self._db.execute("SELECT id FROM memories WHERE canonical = ?", (canonical,)).fetchone()
-        if old is not None:
-            return old["id"], False
-        now = _now()
-        cursor = self._db.execute(
-            "INSERT INTO memories (text, canonical, kind, source, created, updated) VALUES (?, ?, ?, ?, ?, ?)",
-            (text, canonical, kind, source, now, now),
-        )
-        self._db.commit()
-        return cursor.lastrowid, True
+        with self._lock:
+            text = self._check(text, kind)
+            canonical = _canonical(text)
+            old = self._db.execute("SELECT id FROM memories WHERE canonical = ?", (canonical,)).fetchone()
+            if old is not None:
+                return old["id"], False
+            now = _now()
+            cursor = self._db.execute(
+                "INSERT INTO memories (text, canonical, kind, source, created, updated) VALUES (?, ?, ?, ?, ?, ?)",
+                (text, canonical, kind, source, now, now),
+            )
+            self._db.commit()
+            return cursor.lastrowid, True
 
     def update(self, memory_id, text):
-        old = self.get(memory_id)
-        text = self._check(text, old.kind)
-        try:
-            self._db.execute(
-                "UPDATE memories SET text = ?, canonical = ?, updated = ? WHERE id = ?",
-                (text, _canonical(text), _now(), memory_id),
-            )
-        except sqlite3.IntegrityError as exc:
-            raise MemoryProblem("another memory already says exactly that") from exc
-        self._db.commit()
-        return self.get(memory_id)
+        with self._lock:
+            old = self.get(memory_id)
+            text = self._check(text, old.kind)
+            try:
+                self._db.execute(
+                    "UPDATE memories SET text = ?, canonical = ?, updated = ? WHERE id = ?",
+                    (text, _canonical(text), _now(), memory_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise MemoryProblem("another memory already says exactly that") from exc
+            self._db.commit()
+            return self.get(memory_id)
 
     def delete(self, memory_id):
-        memory = self.get(memory_id)
-        self._db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
-        self._db.commit()
-        return memory
+        with self._lock:
+            memory = self.get(memory_id)
+            self._db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            self._db.commit()
+            return memory
 
     # -- reading ---------------------------------------------------------------------------------
 
@@ -167,37 +179,64 @@ class MemoryStore:
         return Memory(row["id"], row["text"], row["kind"], row["source"], row["created"], row["updated"])
 
     def get(self, memory_id):
-        row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
-        if row is None:
-            raise MemoryProblem(f"there is no memory #{memory_id}")
-        return self._memory(row)
+        with self._lock:
+            row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            if row is None:
+                raise MemoryProblem(f"there is no memory #{memory_id}")
+            return self._memory(row)
 
     def all(self):
-        return [self._memory(r) for r in self._db.execute("SELECT * FROM memories ORDER BY id")]
+        with self._lock:
+            return [self._memory(r) for r in self._db.execute("SELECT * FROM memories ORDER BY id")]
 
     def count(self):
-        return self._db.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
 
-    def search(self, query, limit=3):
-        """The memories that share words with the query, best first. [] when none do: never a guess."""
+    def search(self, query, limit=3, kinds=None):
+        """The memories that share words with the query, best first. [] when none do: never a guess.
+        kinds = only these kinds (e.g. KINDS for what a person asked to keep, AUTO_KINDS for the automatic notes)."""
         words = [w for w in re.findall(r"\w+", query.casefold()) if len(w) > 2 and w not in _STOP]
         if not words:
             return []
-        if self.fts:
-            match = " OR ".join(f'"{w}"*' for w in dict.fromkeys(words))  # quoted: user text is never FTS syntax
+        kinds = tuple(kinds) if kinds is not None else None
+        with self._lock:
+            if self.fts:
+                match = " OR ".join(f'"{w}"*' for w in dict.fromkeys(words))  # quoted: user text is never FTS syntax
+                where = "memories_fts MATCH ?"
+                args = [match]
+                if kinds is not None:
+                    where += f" AND m.kind IN ({', '.join('?' * len(kinds))})"
+                    args += kinds
+                rows = self._db.execute(
+                    "SELECT m.* FROM memories_fts f JOIN memories m ON m.id = f.rowid "
+                    f"WHERE {where} ORDER BY bm25(memories_fts) LIMIT ?",
+                    (*args, limit),
+                ).fetchall()
+                return [self._memory(r) for r in rows]
+            scored = []
+            for memory in self.all():
+                if kinds is not None and memory.kind not in kinds:
+                    continue
+                text = memory.text.casefold()
+                hits = sum(w in text for w in dict.fromkeys(words))
+                if hits:
+                    scored.append((-hits, memory.id, memory))
+            return [m for _, _, m in sorted(scored)[:limit]]
+
+    def prune(self, kinds, keep):
+        """Delete the oldest memories of these kinds beyond the newest `keep`. Returns how many went."""
+        kinds = tuple(kinds)
+        with self._lock:
+            marks = ", ".join("?" * len(kinds))
             rows = self._db.execute(
-                "SELECT m.* FROM memories_fts f JOIN memories m ON m.id = f.rowid "
-                "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?",
-                (match, limit),
+                f"SELECT id FROM memories WHERE kind IN ({marks}) ORDER BY id DESC LIMIT -1 OFFSET ?",
+                (*kinds, max(0, int(keep))),
             ).fetchall()
-            return [self._memory(r) for r in rows]
-        scored = []
-        for memory in self.all():
-            text = memory.text.casefold()
-            hits = sum(w in text for w in dict.fromkeys(words))
-            if hits:
-                scored.append((-hits, memory.id, memory))
-        return [m for _, _, m in sorted(scored)[:limit]]
+            for row in rows:
+                self._db.execute("DELETE FROM memories WHERE id = ?", (row["id"],))
+            self._db.commit()
+            return len(rows)
 
 
 def _main(argv):

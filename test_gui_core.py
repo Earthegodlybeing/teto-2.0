@@ -360,6 +360,60 @@ class JobRunnerTests(unittest.TestCase):
         self.assertFalse(self.runner.stop("t"))
 
 
+class JobNoteTests(unittest.TestCase):
+    """A finished job reports to on_finish (for its note in her memory), after the exit event."""
+
+    SCRIPT = "import sys, time\nprint('working')\nprint('all done: 3 sent')\nif len(sys.argv) > 1:\n    time.sleep(60)\n    sys.exit(2)\n"
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.folder.cleanup)
+        Path(self.folder.name, "job.py").write_text(self.SCRIPT, encoding="utf-8")
+        self.finished = []
+        self.called = threading.Event()
+
+        def on_finish(*args):
+            self.finished.append(args)
+            self.called.set()
+
+        self.events = []
+        self.runner = gui_core.JobRunner(lambda kind, payload: self.events.append(payload), root=self.folder.name,
+                                         on_finish=on_finish)  # fmt: skip
+        self.job = gui_core.Job("n", "Note job", "Checks", "job.py", "about", "", browser=False)
+
+    def test_a_job_that_ends_by_itself_reports_its_end(self):
+        self.runner.start(self.job, [])
+        self.assertTrue(self.called.wait(10))
+        job_id, code, seconds, last, stopped = self.finished[0]
+        self.assertEqual((job_id, code, stopped), ("n", 0, False))
+        self.assertIn("all done: 3 sent", last)
+        self.assertGreaterEqual(seconds, 0)
+        self.assertIn({"id": "n", "exit": 0}, self.events)
+
+    def test_a_job_stopped_by_you_says_so(self):
+        self.runner.start(self.job, ["wait"])
+        threading.Event().wait(1.0)
+        self.assertTrue(self.runner.stop("n"))
+        self.assertTrue(self.called.wait(10))
+        _, code, _, _, stopped = self.finished[0]
+        self.assertTrue(stopped)
+        self.assertNotEqual(code, 0)
+
+    def test_a_note_that_fails_does_not_break_the_end_of_the_job(self):
+        def broken(*args):
+            self.called.set()
+            raise RuntimeError("disk full")
+
+        runner = gui_core.JobRunner(lambda kind, payload: self.events.append(payload), root=self.folder.name,
+                                    on_finish=broken)  # fmt: skip
+        runner.start(self.job, [])
+        self.assertTrue(self.called.wait(10))
+        self.assertIn({"id": "n", "exit": 0}, self.events)
+
+
 class VoiceListenerTests(unittest.TestCase):
     """The listener process is a tiny stand-in script printing what voice_worker.py would print."""
 

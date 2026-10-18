@@ -35,6 +35,7 @@ import sys
 import time
 from pathlib import Path
 
+import automemory
 import cdp
 import hands
 import models
@@ -504,6 +505,13 @@ def run(argv, *, host, page_class, app, log_name, system):
         return 1
     chat = models.ModelManager(notify=print).chat
     path = LOGS / f"{log_name}-{time.strftime('%Y%m%d-%H%M%S')}.md"
+    write_log = make_logger(path)
+    exchanges = []  # what happened, for the short note in her memory (automemory.py)
+
+    def log(title, they, action, text):
+        exchanges.append({"title": title, "they": they, "action": action, "text": text})
+        write_log(title, they, action, text)
+
     with manager:
         web = wiki_eval._build_autopilot(manager, chat).browser
         web.max_type = TYPE_LIMIT
@@ -516,13 +524,20 @@ def run(argv, *, host, page_class, app, log_name, system):
                          minutes=options["minutes"], once=options["once"], signature=options["signature"],
                          gap=0.0 if ask else MIN_GAP_SECONDS, skip_existing=not ask and not options["once"],
                          intro=INTRO if options["intro"] else "", system=system,
-                         log=make_logger(path))  # fmt: skip
+                         log=log)  # fmt: skip
         except (WhatsAppError, cdp.CDPError) as exc:
             print(f"[stopped] {exc}")
             return 1
         except KeyboardInterrupt:
             print("\n[stopped] Ctrl+C")
             return 0
+        finally:  # however the run ended, it leaves one very short note (only for the apps in config.MEMORY_AUTO_SOCIAL)
+            note = automemory.remember_social(
+                automemory.open_store(), app, exchanges,
+                ask=lambda messages: chat(messages, model=TETO, temperature=0.3, max_tokens=90),
+            )  # fmt: skip
+            if note:
+                print(f"(saved a short note of this chat in her memory: #{note})")
     print(f"\ndone: {sent} message(s) sent (the log is in {path}; {app} chat text, keep it private)")
     return 0
 

@@ -17,6 +17,7 @@ Limit: stop() halts desktop actions and denies a pending question, but a model r
 is already being generated cannot be interrupted (the HTTP call just finishes).
 """
 import codecs
+import contextlib
 import html
 import os
 import queue
@@ -24,6 +25,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -339,12 +341,15 @@ class JobRunner:
     """Starts job scripts as separate processes (their own safety gates stay in charge) and streams their
     output back through emit("job", ...). One process per job id."""
 
-    def __init__(self, emit, *, popen=subprocess.Popen, python=sys.executable, root=HERE):
+    def __init__(self, emit, *, popen=subprocess.Popen, python=sys.executable, root=HERE, on_finish=None):
         self._emit = emit
         self._popen = popen
         self._python = python
         self._root = Path(root)
+        self._on_finish = on_finish  # on_finish(job_id, exit code, seconds, last output, stopped by you) when a job ends
         self._procs = {}
+        self._started = {}
+        self._stopped = set()
         self._lock = threading.Lock()
 
     def running(self):
@@ -367,23 +372,35 @@ class JobRunner:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags,
             )  # fmt: skip
             self._procs[job.id] = proc
+            self._started[job.id] = time.monotonic()
+            self._stopped.discard(job.id)
         threading.Thread(target=self._read, args=(job.id, proc), daemon=True).start()
         return True
 
     def _read(self, job_id, proc):
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         stream = proc.stdout
+        last = ""  # the end of the output, for the job's memory note
         while True:
             chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
             if not chunk:
                 break
             text = decoder.decode(chunk)
             if text:
+                last = (last + text)[-1500:]
                 self._emit("job", {"id": job_id, "text": text.replace("\r\n", "\n")})
         tail = decoder.decode(b"", final=True)
         if tail:
+            last = (last + tail)[-1500:]
             self._emit("job", {"id": job_id, "text": tail})
-        self._emit("job", {"id": job_id, "exit": proc.wait()})
+        code = proc.wait()
+        self._emit("job", {"id": job_id, "exit": code})
+        if self._on_finish is not None:
+            with self._lock:
+                seconds = time.monotonic() - self._started.get(job_id, time.monotonic())
+                stopped = job_id in self._stopped
+            with contextlib.suppress(Exception):  # a note that cannot be filed must never break the job's end
+                self._on_finish(job_id, code, seconds, last.replace("\r\n", "\n"), stopped)
 
     def answer(self, job_id, text):
         """Type a line into the job (for its y / n questions). False when it is not running."""
@@ -404,6 +421,8 @@ class JobRunner:
             proc = self._procs.get(job_id)
         if proc is None or proc.poll() is not None:
             return False
+        with self._lock:
+            self._stopped.add(job_id)  # so its memory note says "stopped by you", not "failed"
         proc.kill()
         return True
 
