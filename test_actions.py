@@ -61,10 +61,13 @@ class ParseTests(unittest.TestCase):
     def test_type_rules(self):
         ok = parse_action({"action": "type", "text": "hello world"}, SCREEN)
         self.assertEqual(ok.text, "hello world")
-        bad = ["", "line\nbreak", "tab\there", "x" * 201, "zażółć", 123]
+        bad = ["", "line\nbreak", "tab\there", "x" * 201, 123, "\u200b\x00", "hi 😀"]  # emoji: see actions._text
         for text in bad:
             with self.subTest(text=text), self.assertRaises(ActionError):
                 parse_action({"action": "type", "text": text}, SCREEN)
+        for text in ("zażółć gęślą jaźń", "Chúc mừng năm mới", "Grüße", "Привет ✓"):  # any language may be typed
+            with self.subTest(text=text):
+                self.assertEqual(parse_action({"action": "type", "text": text}, SCREEN).text, text)
 
     def test_press_normalisation(self):
         cases = {

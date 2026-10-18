@@ -70,9 +70,11 @@ def build(
     sleeps=None,
     screen_factory=None,
     app_index=None,
+    type_char=None,
 ):
     backend = FakeBackend(size=SIZE)
-    manager = hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None)
+    manager = hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None, type_char=type_char,
+                          sleep=lambda seconds: None)  # fmt: skip
     sequence = list(titles or [title])
 
     def foreground():  # successive calls walk through titles; the last one repeats
@@ -551,10 +553,18 @@ class KeyboardTests(unittest.TestCase):
         self.assertEqual(backend.calls, [])
 
     def test_text_that_cannot_be_typed_is_explained(self):
-        controller, backend, _ = build()
+        controller, backend, _ = build()  # a keyboard without Unicode typing (not Windows)
         report = controller.handle("type zażółć")
         self.assertFalse(report.ok)
         self.assertIn("Could not do that", report.message)
+        self.assertEqual(backend.calls, [])
+
+    def test_polish_text_is_typed_where_unicode_typing_exists(self):
+        typed = []
+        controller, backend, _ = build(type_char=typed.append)
+        report = controller.handle("type zażółć gęślą jaźń")
+        self.assertTrue(report.ok, report.message)
+        self.assertEqual("".join(typed), "zażółć gęślą jaźń")
         self.assertEqual(backend.calls, [])
 
     def test_scroll(self):

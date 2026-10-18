@@ -103,9 +103,10 @@ def _text(value):
         raise ActionError(f"text is longer than {MAX_TYPE_CHARS} characters")
     if not value.isprintable():
         raise ActionError("text has control characters; use a press action for Enter/Tab")
-    if not value.isascii():
-        raise ActionError("only ASCII text can be typed for now (pyautogui limitation)")
-    return value
+    if any(ord(char) > 0xFFFF for char in value):
+        # Checked live 2026-10-18: an emoji typed as Unicode key events landed at the START of a Qt text box.
+        raise ActionError("emoji cannot be typed on the desktop (letters of any language can; the Teto browser types emoji)")
+    return value  # any language: hands.py types letters like ż or ế as Unicode key events
 
 
 def _keys(data):

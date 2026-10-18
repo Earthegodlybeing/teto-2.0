@@ -2,8 +2,10 @@
 
 Run with:  python -m unittest -v
 """
+import ctypes
 import logging
 import unittest
+from unittest import mock
 
 import actions
 import hands
@@ -52,8 +54,9 @@ class FakeBackend:
         self._act("scroll", amount)
 
 
-def make_hands(backend, *, confirm=lambda _: True, dry_run=False):
-    return hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None)
+def make_hands(backend, *, confirm=lambda _: True, dry_run=False, type_char=None):
+    return hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None, type_char=type_char,
+                       sleep=lambda seconds: None)  # fmt: skip
 
 
 def parse(**data):
@@ -177,6 +180,82 @@ class HandsTests(unittest.TestCase):
         self.assertEqual(
             convert(["press", "ctrl+l"]), {"action": "press", "key": "ctrl+l"}
         )
+
+
+class UnicodeTypingTests(unittest.TestCase):
+    """Letters pyautogui cannot type (ż, ế, emoji) go out as Unicode key events, one character at a time."""
+
+    def setUp(self):
+        self.backend = FakeBackend()
+        self.typed = []
+
+    def test_ascii_still_goes_through_pyautogui(self):
+        h = make_hands(self.backend, type_char=self.typed.append)
+        h.execute(parse(action="type", text="hello world"), confirmed=True)
+        self.assertEqual((self.backend.calls, self.typed), ([("write", "hello world")], []))
+
+    def test_polish_and_vietnamese_text_is_typed_character_by_character(self):
+        h = make_hands(self.backend, type_char=self.typed.append)
+        result = h.execute(parse(action="type", text="cześć, Tết ✓"), confirmed=True)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual("".join(self.typed), "cześć, Tết ✓")
+        self.assertEqual(self.backend.calls, [])  # not through pyautogui.write (it would drop the letters)
+
+    def test_without_unicode_typing_it_says_so_and_types_nothing(self):
+        h = make_hands(self.backend)
+        with self.assertRaises(hands.HandsError) as caught:
+            h.execute(parse(action="type", text="zażółć"), confirmed=True)
+        self.assertIn("ASCII", str(caught.exception))
+        self.assertEqual(self.backend.calls, [])
+
+    def test_the_abort_hotkey_stops_in_the_middle(self):
+        h = make_hands(self.backend)
+
+        def type_char(char):
+            self.typed.append(char)
+            if len(self.typed) == 2:
+                h.abort()  # Ctrl+Alt+Q pressed while typing
+
+        h._type_char = type_char
+        with self.assertRaises(hands.Aborted):
+            h.execute(parse(action="type", text="żółw jest"), confirmed=True)
+        self.assertEqual(self.typed, ["ż", "ó"])
+
+    def test_the_failsafe_corner_stops_typing_too(self):
+        backend = FakeBackend()
+        checks = []
+
+        def fail_safe_check():
+            checks.append(1)
+            if len(checks) == 3:
+                raise FakeBackend.FailSafeException
+
+        backend.failSafeCheck = fail_safe_check
+        h = make_hands(backend, type_char=self.typed.append)
+        with self.assertRaises(hands.Aborted):
+            h.execute(parse(action="type", text="ąęśćź"), confirmed=True)
+        self.assertEqual(self.typed, ["ą", "ę"])
+        self.assertTrue(h.aborted)
+
+    def test_typing_still_asks_first_unless_confirmed(self):
+        h = make_hands(self.backend, confirm=lambda description: False, type_char=self.typed.append)
+        result = h.execute(parse(action="type", text="zażółć"))
+        self.assertFalse(result.ok)
+        self.assertEqual(self.typed, [])
+
+    def test_a_fake_backend_never_gets_the_real_keyboard(self):
+        with mock.patch.object(hands.sys, "platform", "win32"):
+            h = make_hands(self.backend)
+        self.assertIsNone(h._type_char)  # tests on Windows must never type into the real window in front
+
+    def test_key_events_press_and_release_each_utf16_unit(self):
+        down, up = hands.KEYEVENTF_UNICODE, hands.KEYEVENTF_UNICODE | hands.KEYEVENTF_KEYUP
+        self.assertEqual(hands.unicode_events("ż"), [(0x017C, down), (0x017C, up)])
+        self.assertEqual(hands.unicode_events("😀"), [(0xD83D, down), (0xD83D, up), (0xDE00, down), (0xDE00, up)])
+
+    def test_the_input_record_has_the_size_windows_expects(self):
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            self.assertEqual(ctypes.sizeof(hands._INPUT), 40)  # SendInput refuses records of the wrong size
 
 
 if __name__ == "__main__":

@@ -327,8 +327,14 @@ Status against the 2026-10-14 "Jarvis capability" spec (ChatGPT's list, checked 
   counts as a search field): now asks (policy.ADDRESS_FIELD / LOOKS_LIKE_ADDRESS).
 - main.py: after Ctrl+Alt+Q every later console request failed until restart: run_line resets.
 - llm.py: calls to the local LM Studio never go through a proxy (llm._open).
-Known, not fixed: desktop typing is ASCII-only (pyautogui; the browser route types any text);
-every model call still asks LM Studio once what is loaded (for the swap warning).
+Known, not fixed: every model call still asks LM Studio once what is loaded (for the swap warning).
+FIXED 2026-10-18 (audit): desktop typing was ASCII-only (pyautogui drops ż, ế...). Now hands.py types any text
+that is not plain ASCII as Unicode key events (Windows SendInput + KEYEVENTF_UNICODE, one character at a time,
+abort hotkey and failsafe corner checked between characters); plain ASCII still goes through pyautogui.write.
+Only the REAL backend gets the real keyboard (Hands(backend=None) on Windows): a fake backend in a test never
+does, so tests on the PC cannot type into the window in front. Checked live on the PC into a test window of its
+own: Polish, Vietnamese and German letters arrive exactly; an EMOJI (two UTF-16 units) landed at the START of the
+box, so actions._text refuses characters beyond U+FFFF on the desktop (the Teto browser still types emoji).
 
 ## Gotchas
 - Chromium browsers expose page content to UI Automation only when started with
