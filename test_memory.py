@@ -2,8 +2,10 @@
 
 Run with:  python -m unittest -v
 """
+import sqlite3
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -160,3 +162,70 @@ class AutomaticNotesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExpiryTests(unittest.TestCase):
+    def setUp(self):
+        self.store = memory.MemoryStore(":memory:")
+        self.addCleanup(self.store.close)
+        self.mine = self.store.add("Dawid likes techno music", "preference")[0]
+        self.chat = self.store.add("Chat with Teto: Dawid said techno", "chat")[0]
+        self.job = self.store.add('Job "Tests" ended ok after 3 min', "job")[0]
+        self.later = datetime.now(UTC) + timedelta(days=15)
+
+    def test_a_new_memory_counts_as_used_when_it_is_saved(self):
+        self.assertTrue(self.store.get(self.chat).used.startswith(str(datetime.now(UTC).year)))
+
+    def test_nothing_expires_early(self):
+        soon = datetime.now(UTC) + timedelta(days=13)
+        self.assertEqual(self.store.expire(memory.AUTO_KINDS, 14, now=soon), [])
+        self.assertEqual(self.store.count(), 3)
+
+    def test_unused_automatic_notes_expire_and_your_own_memories_stay(self):
+        gone = self.store.expire(memory.AUTO_KINDS, 14, now=self.later)
+        self.assertEqual([m.id for m in gone], [self.chat, self.job])
+        self.assertEqual([m.id for m in self.store.all()], [self.mine])
+
+    def test_using_a_memory_starts_its_clock_again(self):
+        self.assertEqual(self.store.touch([self.chat], now=(self.later - timedelta(days=1)).isoformat(timespec="seconds")), 1)
+        gone = self.store.expire(memory.AUTO_KINDS, 14, now=self.later)
+        self.assertEqual([m.id for m in gone], [self.job])  # the chat note was used a day ago
+        self.assertEqual(self.store.touch([]), 0)
+        self.assertEqual(self.store.touch([999]), 0)
+
+    def test_correcting_a_memory_counts_as_using_it(self):
+        self.store.touch([self.chat, self.job], now=(datetime.now(UTC) - timedelta(days=20)).isoformat(timespec="seconds"))
+        self.store.update(self.job, 'Job "Tests" ended ok after 4 min')
+        gone = self.store.expire(memory.AUTO_KINDS, 14)
+        self.assertEqual([m.id for m in gone], [self.chat])
+
+    def test_zero_days_or_no_kinds_means_never(self):
+        self.assertEqual(self.store.expire(memory.AUTO_KINDS, 0, now=self.later), [])
+        self.assertEqual(self.store.expire((), 14, now=self.later), [])
+        self.assertEqual(self.store.expire(memory.KINDS, None, now=self.later), [])
+        self.assertEqual(self.store.count(), 3)
+
+    def test_the_search_index_forgets_expired_notes_too(self):
+        self.store.expire(memory.AUTO_KINDS, 14, now=self.later)
+        self.assertEqual([m.id for m in self.store.search("techno")], [self.mine])
+
+    def test_a_memory_file_from_before_the_clock_existed_is_upgraded(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "old.sqlite3"
+        first = memory.MemoryStore(path)
+        first.add("Chat with Teto: hello there", "chat", source="auto")
+        first.close()
+        stamp = (datetime.now(UTC) - timedelta(days=20)).isoformat(timespec="seconds")
+        old = sqlite3.connect(str(path))  # make it look like a file written before this column existed
+        old.execute("ALTER TABLE memories DROP COLUMN used")
+        old.execute("UPDATE memories SET created = ?, updated = ?", (stamp, stamp))
+        old.commit()
+        old.close()
+        store = memory.MemoryStore(path)
+        self.addCleanup(store.close)
+        self.assertEqual(store.get(1).used, "")  # unknown: the clock counts from `updated`
+        self.assertEqual([m.id for m in store.expire(memory.AUTO_KINDS, 14)], [1])
+        again = memory.MemoryStore(path)  # opening it a second time does not fail either
+        self.addCleanup(again.close)
+        self.assertEqual(again.count(), 0)

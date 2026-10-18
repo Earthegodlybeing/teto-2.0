@@ -13,6 +13,12 @@ the memory's own secret filter still applies (a note that looks like a password 
 are cut short; the oldest automatic notes are trimmed beyond config.MEMORY_AUTO_KEEP. Switches in config.py:
 MEMORY_AUTO_CHAT, MEMORY_AUTO_JOBS, MEMORY_AUTO_SOCIAL (a tuple of app names, empty = off), MEMORY_AUTO_KEEP.
 
+Forgetting by age (Dawid, 2026-10-18: "when a memory doesn't get used for a long time delete it after like 2 weeks"):
+a memory counts as used when it is saved, corrected or put into a chat prompt (main.Session._recall). sweep() deletes
+the automatic notes unused for config.MEMORY_EXPIRE_DAYS_AUTO days (14) and, only when switched on, the ones you asked
+her to keep after MEMORY_EXPIRE_DAYS_OWN days (0 = never: silently losing what you told her to keep seemed worse).
+It runs when the memory is opened (window, console, job scripts) and after every automatic note.
+
 Honest limits: the notes are written without asking the model for chat and job entries (a plain excerpt, so they are
 cheap but not clever); a friend's words end up (shortened) in the plain memory file and can be fed back into later
 prompts, so a friend could try to plant an instruction there: the memory note given to the model says that notes are
@@ -44,9 +50,25 @@ def open_store():
     if not config.MEMORY_ENABLED:
         return None
     try:
-        return memory.MemoryStore()
+        store = memory.MemoryStore()
     except (OSError, memory.sqlite3.Error):
         return None
+    sweep(store)
+    return store
+
+
+def sweep(store, now=None):
+    """Forget what was not used for too long (see the top of this file). The memories that went (a list, usually
+    empty). Never raises."""
+    if store is None:
+        return []
+    gone = []
+    try:
+        gone += store.expire(memory.AUTO_KINDS, config.MEMORY_EXPIRE_DAYS_AUTO, now=now)
+        gone += store.expire(memory.KINDS, config.MEMORY_EXPIRE_DAYS_OWN, now=now)
+    except (memory.sqlite3.Error, OSError, ValueError, TypeError):
+        pass
+    return gone
 
 
 def save(store, kind, text, source):
@@ -56,6 +78,7 @@ def save(store, kind, text, source):
     try:
         number, _ = store.add(text, kind, source=source)
         store.prune(memory.AUTO_KINDS, config.MEMORY_AUTO_KEEP)
+        sweep(store)
         return number
     except (memory.MemoryProblem, memory.sqlite3.Error, OSError, ValueError):
         return None

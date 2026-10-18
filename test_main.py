@@ -3,6 +3,7 @@
 Run with:  python -m unittest -v
 """
 import unittest
+from datetime import UTC, datetime
 from unittest import mock
 
 import config
@@ -296,6 +297,12 @@ class MemoryAndToolTests(unittest.TestCase):
         self.assertIn("- #1 I like techno (preference, saved", teto.memories[0])
         self.assertNotIn("RTX", teto.memories[0])
         self.assertEqual(teto.said, ["which techno track should I play?"])  # the message itself is untouched
+
+    def test_a_memory_that_goes_into_a_prompt_counts_as_used(self):
+        number, _ = self.store.add("I like techno", "preference")
+        self.store._db.execute("UPDATE memories SET used = ? WHERE id = ?", ("2020-01-01T00:00:00+00:00", number))
+        self.session.handle("which techno track should I play?")
+        self.assertTrue(self.store.get(number).used.startswith(str(datetime.now(UTC).year)))
 
     def test_no_match_means_no_memory_and_no_note(self):
         self.store.add("I like techno")

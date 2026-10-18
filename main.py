@@ -183,6 +183,7 @@ class Session:
             found = self.memory.search(text, limit=config.MEMORY_RECALL, kinds=memory.KINDS)  # what you asked to keep
             if config.MEMORY_RECALL_AUTO > 0:  # and a few automatic notes: your own memories always come first
                 found += self.memory.search(text, limit=config.MEMORY_RECALL_AUTO, kinds=memory.AUTO_KINDS)
+            self.memory.touch([m.id for m in found])  # used: the 2-week clock (automemory.sweep) starts again
             return found
         except memory.sqlite3.Error:  # a broken memory file must not stop the chat
             return []
@@ -210,10 +211,12 @@ def _open_memory():
     if not config.MEMORY_ENABLED:
         return None
     try:
-        return memory.MemoryStore()
+        store = memory.MemoryStore()
     except (OSError, memory.sqlite3.Error) as exc:
         print(f"[error] long-term memory is off: {exc}")
         return None
+    automemory.sweep(store)  # forget what was not used for 2 weeks
+    return store
 
 
 def _main(argv):

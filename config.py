@@ -119,6 +119,8 @@ MEMORY_AUTO_CHAT = True  # after every chat answer: a short note of what was sai
 MEMORY_AUTO_JOBS = True  # when a job started from the window ends: what ran and how it ended
 MEMORY_AUTO_SOCIAL = ("Instagram",)  # auto-chat runs that leave one very short summary ("WhatsApp" can be added; () = off)
 MEMORY_AUTO_KEEP = 200  # the oldest automatic notes beyond this many are deleted (your own memories are never trimmed)
+MEMORY_EXPIRE_DAYS_AUTO = 14  # an automatic note that no chat prompt used for this many days is deleted (0 = never)
+MEMORY_EXPIRE_DAYS_OWN = 0  # the same for what YOU asked her to keep; 0 = never (set 14 if you want those to expire too)
 
 # Tools that run without a model (toolbox.py). Permissions: "none" (calculator, time),
 # "read" (files inside FILE_ROOTS), "memory" (long-term memory). Remove one to switch it off.

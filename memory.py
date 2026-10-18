@@ -4,7 +4,10 @@ Separate from the chat history (agents.Agent.history, the last 12 turns, gone on
 What you ask to keep ("/remember ...", "remember that ...") is saved as a note, fact, preference or decision.
 Since 2026-10-18 (Dawid asked for it) automemory.py also files short automatic notes of kinds "chat", "job" and
 "social" (an Instagram chat); they are marked as such, can be forgotten like any memory, and the oldest ones are
-trimmed (config.MEMORY_AUTO_KEEP). Secrets (passwords, keys, card numbers) are always refused.
+trimmed (config.MEMORY_AUTO_KEEP). Since 2026-10-18 every memory also has a "last used" time (set when it is saved or
+corrected, and when it goes into a chat prompt: touch); expire() deletes the ones that were not used for a number of
+days (automemory.sweep applies config.MEMORY_EXPIRE_DAYS_AUTO / _OWN). Secrets (passwords, keys, card numbers) are
+always refused.
 
     store = MemoryStore()                       # data/memory.sqlite3 (git-ignored)
     store.add("Dawid prefers short answers")    # -> (id, True); the same text again -> (id, False)
@@ -22,7 +25,7 @@ import sqlite3
 import sys
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).parent / "data" / "memory.sqlite3"
@@ -59,6 +62,7 @@ class Memory:
     source: str  # where it came from: "you (/remember)", "you (remember that ...)"
     created: str  # ISO date and time, UTC
     updated: str
+    used: str = ""  # when it was last saved, corrected or put into a prompt ("" = never recorded: see `updated`)
 
     @property
     def is_auto(self):
@@ -92,6 +96,9 @@ class MemoryStore:
             "CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY, text TEXT NOT NULL, canonical TEXT NOT NULL "
             "UNIQUE, kind TEXT NOT NULL, source TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL)"
         )
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(memories)")}
+        if "used" not in columns:  # a memory file made before 2026-10-18: old rows count from `updated`
+            self._db.execute("ALTER TABLE memories ADD COLUMN used TEXT")
         self.fts = self._make_index()
         self._db.commit()
 
@@ -145,8 +152,8 @@ class MemoryStore:
                 return old["id"], False
             now = _now()
             cursor = self._db.execute(
-                "INSERT INTO memories (text, canonical, kind, source, created, updated) VALUES (?, ?, ?, ?, ?, ?)",
-                (text, canonical, kind, source, now, now),
+                "INSERT INTO memories (text, canonical, kind, source, created, updated, used) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (text, canonical, kind, source, now, now, now),
             )
             self._db.commit()
             return cursor.lastrowid, True
@@ -157,8 +164,8 @@ class MemoryStore:
             text = self._check(text, old.kind)
             try:
                 self._db.execute(
-                    "UPDATE memories SET text = ?, canonical = ?, updated = ? WHERE id = ?",
-                    (text, _canonical(text), _now(), memory_id),
+                    "UPDATE memories SET text = ?, canonical = ?, updated = ?, used = ? WHERE id = ?",
+                    (text, _canonical(text), _now(), _now(), memory_id),
                 )
             except sqlite3.IntegrityError as exc:
                 raise MemoryProblem("another memory already says exactly that") from exc
@@ -176,7 +183,8 @@ class MemoryStore:
 
     @staticmethod
     def _memory(row):
-        return Memory(row["id"], row["text"], row["kind"], row["source"], row["created"], row["updated"])
+        return Memory(row["id"], row["text"], row["kind"], row["source"], row["created"], row["updated"],
+                      row["used"] or "")  # fmt: skip
 
     def get(self, memory_id):
         with self._lock:
@@ -223,6 +231,36 @@ class MemoryStore:
                 if hits:
                     scored.append((-hits, memory.id, memory))
             return [m for _, _, m in sorted(scored)[:limit]]
+
+    def touch(self, memory_ids, now=None):
+        """Mark these memories as used just now (the clock that expire() reads). Returns how many were marked."""
+        ids = [int(i) for i in memory_ids]
+        if not ids:
+            return 0
+        with self._lock:
+            cursor = self._db.execute(
+                f"UPDATE memories SET used = ? WHERE id IN ({', '.join('?' * len(ids))})", (now or _now(), *ids)
+            )
+            self._db.commit()
+            return cursor.rowcount
+
+    def expire(self, kinds, days, now=None):
+        """Delete the memories of these kinds that were not used for `days` days. Returns them (so the caller can say
+        what went). days <= 0 or no kinds = nothing expires. `now` is for tests (a datetime)."""
+        kinds = tuple(kinds)
+        if not kinds or days is None or days <= 0:
+            return []
+        cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).isoformat(timespec="seconds")
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT * FROM memories WHERE kind IN ({', '.join('?' * len(kinds))}) "
+                "AND COALESCE(used, updated) < ? ORDER BY id",  # old files: no `used` yet, `updated` counts
+                (*kinds, cutoff),
+            ).fetchall()
+            for row in rows:
+                self._db.execute("DELETE FROM memories WHERE id = ?", (row["id"],))
+            self._db.commit()
+            return [self._memory(row) for row in rows]
 
     def prune(self, kinds, keep):
         """Delete the oldest memories of these kinds beyond the newest `keep`. Returns how many went."""

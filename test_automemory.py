@@ -3,6 +3,7 @@
 Run with:  python -m unittest -v
 """
 import unittest
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 import automemory
@@ -198,3 +199,40 @@ class SocialTests(StoreTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SweepTests(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.mine = self.store.add("Dawid likes techno music", "preference")[0]
+        self.chat = self.store.add("Chat with Teto: Dawid said techno", "chat")[0]
+        self.later = datetime.now(UTC) + timedelta(days=15)
+
+    def test_unused_automatic_notes_go_after_two_weeks_and_your_own_memories_stay(self):
+        gone = automemory.sweep(self.store, now=self.later)
+        self.assertEqual([m.id for m in gone], [self.chat])
+        self.assertEqual([m.id for m in self.store.all()], [self.mine])
+
+    def test_nothing_goes_before_the_time_is_up(self):
+        self.assertEqual(automemory.sweep(self.store, now=datetime.now(UTC) + timedelta(days=13)), [])
+
+    def test_your_own_memories_can_be_made_to_expire_too(self):
+        with mock.patch.object(config, "MEMORY_EXPIRE_DAYS_OWN", 14):
+            gone = automemory.sweep(self.store, now=self.later)
+        self.assertEqual({m.id for m in gone}, {self.mine, self.chat})
+        self.assertEqual(self.store.count(), 0)
+
+    def test_the_switch_can_turn_expiry_off(self):
+        with mock.patch.object(config, "MEMORY_EXPIRE_DAYS_AUTO", 0):
+            self.assertEqual(automemory.sweep(self.store, now=self.later), [])
+
+    def test_no_store_or_a_broken_store_is_not_a_problem(self):
+        self.assertEqual(automemory.sweep(None), [])
+        self.store.close()
+        self.assertEqual(automemory.sweep(self.store, now=self.later), [])
+
+    def test_saving_a_note_also_forgets_old_ones(self):
+        self.store._db.execute("UPDATE memories SET used = ?, updated = ? WHERE id = ?",
+                               ("2020-01-01T00:00:00+00:00",) * 2 + (self.chat,))  # fmt: skip
+        automemory.save(self.store, "job", "Job x ended ok", "auto")
+        self.assertEqual([m.kind for m in self.store.all()], ["preference", "job"])
