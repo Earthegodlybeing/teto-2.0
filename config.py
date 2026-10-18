@@ -158,3 +158,21 @@ RVC_DEVICE = "auto"  # "auto" (graphics card if it has room, else the processor)
 RVC_PITCH = 0  # half tones up (+) or down (-); the Windows voice is female, so 0 is usually right
 RVC_F0 = "rmvpe"  # pitch finder: "rmvpe" (best), "harvest", "crepe", "pm" (fastest)
 RVC_INDEX_RATE = 0.5  # 0..1: how much of her recorded voice colour is mixed in (higher = more Teto, more artefacts)
+
+# AI Stacks (aistack.py, the AI Stacks page of the window; Dawid, 2026-10-18): a team of models, coordinated by code.
+# Teto talks to you, Miku is the controller, the others are specialists. The page can change the routes, switch models
+# off and set "ask first"; those choices are kept in data/aistack.json and win over the defaults below.
+STACK_CONTROLLER = "miku"  # shown as the coordinator (the rules themselves are code, not a model)
+STACK_ROSTER = {  # the models of the team: a name from MODEL_ALIASES (or an exact LM Studio id) and what it is for
+    "teto": "Talks with you. Fast, small questions and quick answers.",
+    "miku": "Controller. Coding and normal tasks; gives second opinions.",
+    "neru": "Heavy debugging and hard reasoning. A big model: slow to load.",
+}
+STACK_ROUTES = {"easy": "teto", "medium": "miku", "hard": "neru"}  # which model takes which difficulty
+STACK_ASK_FIRST = ("neru",)  # models that are only used after your explicit yes (a slow load, ~90 s)
+STACK_REVIEW = "hard"  # second opinion from another model: "off", "hard" (hard tasks only) or "all"
+STACK_MAX_ATTEMPTS = 3  # answers tried per task (escalating to a stronger tier each time the answer is not good)
+STACK_RETRIES = 1  # extra tries of one model call that failed (timeout, server error) before another model is used
+STACK_TEMPERATURE = 0.3
+STACK_MAX_TOKENS = {"easy": 700, "medium": 2048, "hard": 4096}
+STACK_HISTORY = 50  # finished tasks kept in memory

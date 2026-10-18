@@ -56,6 +56,33 @@ def make_session(ok=True, dry_run=False):
     return Session(controller, make_agent, dry_run=dry_run), created, controller
 
 
+class StackCommandTests(unittest.TestCase):
+    class FakeStack:
+        def __init__(self):
+            self.commands = []
+
+        def command(self, text):
+            self.commands.append(text)
+            return [f"(stack got: {text})"]
+
+    def test_stack_goes_to_the_ai_team_and_never_to_a_model_or_the_desktop(self):
+        controller = FakeController()
+        stack = self.FakeStack()
+        session = Session(controller, lambda name: self.fail("no chat"), stack=stack)
+        self.assertEqual(session.handle("/stack why does my script crash?"), ["(stack got: why does my script crash?)"])
+        self.assertEqual(session.handle("/stack"), ["(stack got: )"])
+        self.assertEqual(session.handle("/STACK approve 2"), ["(stack got: approve 2)"])
+        self.assertEqual((stack.commands, controller.requests), (["why does my script crash?", "", "approve 2"], []))
+
+    def test_a_word_that_only_starts_with_stack_is_not_the_command(self):
+        session, _, _ = make_session()
+        self.assertNotIn("AI Stacks", " ".join(session.handle("/stacking is fun")))
+
+    def test_without_a_team_it_says_where_it_lives(self):
+        session = Session(FakeController(), lambda name: self.fail("no chat"))
+        self.assertEqual(session.handle("/stack hello there"), ["(AI Stacks runs in the window: python gui.py)"])
+
+
 class PlainEnglishTaskTests(unittest.TestCase):
     TEXT = "hey teto, text knoxy on instagram, message hi"
 

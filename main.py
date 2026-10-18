@@ -53,11 +53,12 @@ class Session:
 
     def __init__(
         self, controller, make_agent=agents.get_agent, *, dry_run=False, manager=None, notify=None,
-        memory=None, tools=None,
+        memory=None, tools=None, stack=None,
     ):
         self.controller = controller
         self.memory = memory  # memory.MemoryStore, or None: no long-term memory
         self.tools = tools  # toolbox.Registry, or None: no tool commands
+        self.stack = stack  # aistack.Stack (the AI team), or None: /stack is not available
         self.manager = manager
         self.dry_run = dry_run
         self._notify = notify  # shows a line at once (the window); None = add it to the reply
@@ -118,6 +119,10 @@ class Session:
             if self.manager is None:
                 return ["(model manager is not running)"]
             return self.manager.status_lines()
+        if text.lower() == "/stack" or text.lower().startswith("/stack "):
+            if self.stack is None:
+                return ["(AI Stacks runs in the window: python gui.py)"]
+            return self.stack.command(text[6:].strip())
         if text.lower() == "/mode" or text.lower().startswith("/mode "):
             return self.set_chat_mode(text[5:])
         if text.lower() == "/reset":

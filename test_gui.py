@@ -9,11 +9,15 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # no real window needed
 
 try:
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     import gui
 except ImportError:  # PySide6 not installed
     gui = None
+
+import aistack
+from test_aistack import BAD_CODE, FakeLM
 
 
 class FakeBridge:
@@ -777,3 +781,217 @@ class RealVoiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class AIStacksPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, with_stack=True):
+        self.lm = FakeLM()
+        self.chat_events = []
+        session = FakeSession()
+        self.stack = None
+        if with_stack:
+            self.stack = aistack.Stack(
+                self.lm.chat, emit=lambda kind, payload: self.chat_events.append((kind, payload)),
+                settings=aistack.Settings(None), available=self.lm.available, loaded=self.lm.loaded,
+                resolve=self.lm.resolve, autostart=False,
+            )  # fmt: skip
+            self.addCleanup(self.stack.close)
+            session.stack = self.stack
+        window = gui.MainWindow(gui_engine(session), gui.Signals(), live=False, runner=FakeRunner(),
+                                voice=FakeVoice(), play=lambda: None, speaker=FakeSpeaker())  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window
+
+    def type_task(self, window, text, tier="Auto"):
+        window.stack_input.setText(text)
+        window.stack_tier.setCurrentText(tier)
+        window.stack_run.click()
+
+    def select(self, window, number):
+        for row in range(window.stack_table.rowCount()):
+            if window.stack_table.item(row, 0).data(Qt.ItemDataRole.UserRole) == number:
+                window.stack_table.selectRow(row)
+                return
+        self.fail(f"task #{number} is not in the table")
+
+    def test_it_is_the_fifth_page_with_its_own_button(self):
+        window = self.make()
+        self.assertEqual(gui.PAGES[-1], "AI Stacks")
+        window.nav["AI Stacks"].click()
+        self.assertEqual(window.pages.currentIndex(), gui.PAGES.index("AI Stacks"))
+        self.assertEqual([window.stack_tabs.tabText(i) for i in range(4)], ["Pipeline", "Models", "Routing", "Approvals"])
+
+    def test_opening_the_page_starts_no_task_and_calls_no_model(self):
+        window = self.make()
+        window.nav["AI Stacks"].click()
+        window.fill_stack_models(self.stack.roster())
+        self.assertEqual(self.stack.tasks(), [])
+        self.assertEqual(self.lm.calls, [])
+        self.assertEqual(window.stack_table.rowCount(), 0)
+
+    def test_run_sends_a_task_and_the_page_shows_the_real_result(self):
+        window = self.make()
+        self.type_task(window, "what is the capital of Poland?")
+        self.assertEqual(window.stack_input.text(), "")
+        self.assertEqual(window.stack_table.rowCount(), 1)
+        self.assertEqual(window.stack_table.item(0, 1).text(), "queued")
+        self.stack.drain()
+        window.refresh_stack()
+        self.assertEqual([window.stack_table.item(0, c).text() for c in range(4)], ["1", "done", "easy", "teto"])
+        self.select(window, 1)
+        details = window.stack_details.toPlainText()
+        for part in ("REQUEST", "what is the capital of Poland?", "easy tasks go to teto", "sent to teto", "RESULT"):
+            self.assertIn(part, details)
+
+    def test_the_tier_box_forces_the_tier_and_an_empty_box_runs_nothing(self):
+        window = self.make()
+        self.type_task(window, "   ")
+        self.assertEqual(self.stack.tasks(), [])
+        self.type_task(window, "what is the capital of Poland?", "Medium")
+        self.assertEqual(self.stack.task(1).tier_reason, "you chose the tier")
+        self.stack.drain()
+        self.assertEqual(self.stack.task(1).answered_by, "miku")
+
+    def test_a_vague_task_shows_the_question_and_you_answer_it_here(self):
+        window = self.make()
+        self.type_task(window, "fix it")
+        self.select(window, 1)
+        self.assertEqual(window.stack_table.item(0, 1).text(), "needs your answer")
+        self.assertTrue(window.stack_answer_button.isEnabled())
+        self.assertIn("TETO ASKS YOU", window.stack_details.toPlainText())
+        self.assertEqual(window.nav["AI Stacks"].text(), "AI Stacks  (1)")
+        window.answer_stack(ask=lambda: ("my python script prints nothing", True))
+        self.assertEqual(self.stack.task(1).status, "queued")
+        self.assertEqual(window.nav["AI Stacks"].text(), "AI Stacks")
+        self.stack.drain()
+        window.refresh_stack()
+        self.assertEqual(window.stack_table.item(0, 1).text(), "done")
+
+    def test_a_model_that_asks_first_waits_for_the_buttons_on_the_approvals_tab(self):
+        window = self.make()
+        self.type_task(window, "why does my loop crash at the end?")
+        self.stack.drain()
+        window.refresh_stack()
+        self.assertEqual(window.stack_table.item(0, 1).text(), "waits for your approval")
+        self.assertEqual(self.lm.calls, [])
+        self.assertEqual(window.stack_tabs.tabText(3), "Approvals (1)")
+        self.assertEqual(window.stack_approval_list.count(), 1)
+        self.assertIn("WAITING", window.stack_approval_list.item(0).text())
+        self.assertFalse(window.stack_allow_button.isEnabled())  # nothing is chosen yet
+        window.stack_approval_list.setCurrentRow(0)
+        self.assertTrue(window.stack_allow_button.isEnabled())
+        window.stack_allow_button.click()
+        self.assertEqual(self.stack.approvals()[0].status, "approved")
+        self.stack.drain()
+        window.refresh_stack()
+        self.assertEqual(window.stack_table.item(0, 1).text(), "done")
+        self.assertFalse(window.stack_allow_button.isEnabled())
+
+    def test_refusing_keeps_the_big_model_out(self):
+        window = self.make()
+        self.type_task(window, "why does my loop crash at the end?")
+        self.stack.drain()
+        window.refresh_stack()
+        window.stack_approval_list.setCurrentRow(0)
+        window.stack_refuse_button.click()
+        self.stack.drain()
+        self.assertNotIn("neru", self.lm.models_called())
+        self.assertEqual(self.stack.task(1).answered_by, "miku")
+
+    def test_cancel_and_retry_buttons_follow_the_state_of_the_selected_task(self):
+        window = self.make()
+        self.type_task(window, "what is the capital of Poland?")
+        self.select(window, 1)
+        self.assertTrue(window.stack_cancel_button.isEnabled())
+        self.assertFalse(window.stack_retry_button.isEnabled())
+        window.stack_cancel_button.click()
+        self.assertEqual(window.stack_table.item(0, 1).text(), "cancelled")
+        self.assertFalse(window.stack_cancel_button.isEnabled())
+        self.assertTrue(window.stack_retry_button.isEnabled())
+        window.stack_retry_button.click()
+        self.stack.drain()
+        window.refresh_stack()
+        self.assertEqual(window.stack_table.item(0, 1).text(), "done")
+
+    def test_a_failed_task_shows_why_it_escalated_and_why_it_failed(self):
+        window = self.make()
+        self.stack.set_ask_first("neru", False)
+        for alias in ("teto", "miku", "neru"):
+            self.lm.replies[alias] = [BAD_CODE]
+        self.type_task(window, "what is the capital of Poland?")
+        self.stack.drain()
+        window.refresh_stack()
+        self.select(window, 1)
+        details = window.stack_details.toPlainText()
+        self.assertEqual(window.stack_table.item(0, 1).text(), "failed")
+        self.assertIn("escalating to the medium tier", details)
+        self.assertIn("syntax error on line 1", details)
+        self.assertIn("ENDED: gave up", details)
+
+    def test_the_models_tab_shows_the_real_state_and_the_switches_work(self):
+        window = self.make()
+        self.lm.offered = ["id-teto", "id-miku"]
+        window.fill_stack_models(self.stack.roster())
+        table = window.stack_models
+        self.assertEqual(table.rowCount(), 3)
+        self.assertEqual([table.item(r, 3).text() for r in range(3)],
+                         ["available, loaded", "available, not loaded (a swap first)", "not found in LM Studio"])  # fmt: skip
+        self.assertEqual(table.item(2, 5).checkState(), Qt.CheckState.Checked)  # neru asks first
+        table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+        self.assertFalse(self.stack.settings.enabled["miku"])
+        table.item(2, 5).setCheckState(Qt.CheckState.Unchecked)
+        self.assertFalse(self.stack.settings.ask_first["neru"])
+
+    def test_filling_the_table_is_not_taken_for_a_click(self):
+        window = self.make()
+        window.fill_stack_models(self.stack.roster())
+        self.assertTrue(all(self.stack.settings.enabled.values()))
+        self.assertTrue(self.stack.settings.ask_first["neru"])
+
+    def test_the_routing_tab_changes_the_routes_and_the_second_opinion(self):
+        window = self.make()
+        self.assertEqual({t: b.currentText() for t, b in window.route_boxes.items()},
+                         {"easy": "teto", "medium": "miku", "hard": "neru"})  # fmt: skip
+        window.route_boxes["easy"].setCurrentText("miku")
+        window.route_boxes["easy"].activated.emit(window.route_boxes["easy"].currentIndex())
+        self.assertEqual(self.stack.settings.routes["easy"], "miku")
+        window.review_box.setCurrentIndex(window.review_box.findData("all"))
+        window.review_box.activated.emit(window.review_box.currentIndex())
+        self.assertEqual(self.stack.settings.review, "all")
+
+    def test_stack_events_redraw_the_page_and_lines_reach_the_chat(self):
+        window = self.make()
+        self.stack.submit("what is the capital of Poland?")
+        window.on_event("stack", {"task": 1})
+        self.assertEqual(window.stack_table.rowCount(), 1)
+        window.on_event("lines", ["Teto > AI Stacks task #1 is done (teto): Warsaw"])
+        self.assertIn("AI Stacks task #1 is done", self.text(window))
+        window.on_event("stackroster", self.stack.roster())
+        self.assertEqual(window.stack_models.rowCount(), 3)
+        window.on_event("stackroster", ["[error] boom"])
+        self.assertIn("boom", window.stack_note.text())
+
+    def text(self, window):
+        return window.log_text()
+
+    def test_without_a_stack_the_page_says_so_and_nothing_breaks(self):
+        window = self.make(with_stack=False)
+        window.nav["AI Stacks"].click()
+        self.assertFalse(window.stack_tabs.isEnabled())
+        self.assertIn("not running", window.stack_note.text())
+        window.run_stack_task()
+        window.refresh_stack()
+
+    def test_the_stack_chip_puts_the_command_in_the_box(self):
+        window = self.make()
+        window.chips["/stack"].click()
+        self.assertEqual(window.prompt.toPlainText(), "/stack ")
+
+
+def gui_engine(session):
+    return FakeEngine(session=session)
