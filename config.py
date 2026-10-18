@@ -82,6 +82,21 @@ KNOWN_WINDOWS = (
     "file explorer", "settings", "notepad", "spotify", "discord",
 )
 
+# Starting installed apps by name (apps.py): "open spotify" when no button called that is on screen.
+APPS_ENABLED = True
+APPS_CACHE_SECONDS = 600  # how long the list of installed apps is kept before it is read again
+APPS_LIST_TIMEOUT = 20  # seconds PowerShell may take to list them
+APPS_FUZZY_CUTOFF = 0.8  # spelling-alike names ("spotfy") are only started after you say yes
+APPS_LAUNCH_WAIT = 8.0  # seconds to wait for the app's window after starting it
+APPS_LAUNCH_POLL = 0.5
+# What people say -> the Start menu name (compared after lower-casing).
+APP_ALIASES = {
+    "vs code": "visual studio code", "vscode": "visual studio code", "code": "visual studio code",
+    "chrome": "google chrome", "edge": "microsoft edge", "calc": "calculator", "explorer": "file explorer",
+    "word": "microsoft word", "excel": "microsoft excel", "powerpoint": "microsoft powerpoint",
+    "opera": "opera gx",
+}  # fmt: skip
+
 # Windows that are Teto herself: keys typed while one of these is in front would go into her.
 OWN_WINDOW_TITLES = ("Teto 2.0",)
 

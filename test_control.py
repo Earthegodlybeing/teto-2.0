@@ -12,6 +12,7 @@ from unittest import mock
 
 from PIL import Image
 
+import apps
 import config
 import control
 import hands
@@ -68,6 +69,7 @@ def build(
     clock=None,
     sleeps=None,
     screen_factory=None,
+    app_index=None,
 ):
     backend = FakeBackend(size=SIZE)
     manager = hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None)
@@ -95,6 +97,7 @@ def build(
         window_at=window_at,
         planner=planner,
         notify=notify,
+        app_index=app_index,
         **({"clock": clock} if clock else {}),
     )
     return controller, backend, manager
@@ -1077,3 +1080,159 @@ class SpelledAlikeClickTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeIndex:
+    """Stands in for apps.AppIndex: a fixed list, and a record of what was started."""
+
+    def __init__(self, names=("Spotify", "Visual Studio Code", "Windows PowerShell", "Notepad"), fail=None, broken=False):
+        self.list = [apps.App(name, f"id-{i}") for i, name in enumerate(names)]
+        self.started = []
+        self.fail = fail
+        self.broken = broken
+
+    def find(self, query):
+        if self.broken:
+            raise apps.AppError("no list")
+        return apps.match(query, self.list)
+
+    def start(self, app):
+        if self.fail:
+            raise apps.AppError(self.fail)
+        self.started.append(app.name)
+
+
+class AppLaunchTests(unittest.TestCase):
+    def test_an_app_that_is_not_on_screen_is_started_by_name(self):
+        index = FakeIndex()
+        controller, backend, _ = build(app_index=index, titles=["Notes", "Spotify Free"])
+        report = controller.handle("open spotify")
+        self.assertTrue(report.ok, report.message)
+        self.assertEqual(index.started, ["Spotify"])
+        self.assertEqual(backend.calls, [])  # started by code, no clicking
+        self.assertIn("started 'Spotify'", report.message)
+        self.assertIn("its window is up", report.message)
+
+    def test_a_button_on_screen_still_wins(self):
+        index = FakeIndex(names=("File Explorer",))
+        controller, backend, _ = build(app_index=index)
+        report = controller.handle("open file explorer")
+        self.assertTrue(report.ok)
+        self.assertEqual(index.started, [])
+        self.assertEqual(len(backend.calls), 1)
+
+    def test_aliases_work(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index)
+        self.assertTrue(controller.handle("open vs code").ok)
+        self.assertEqual(index.started, ["Visual Studio Code"])
+
+    def test_a_window_that_never_shows_is_reported_honestly(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index)
+        report = controller.handle("open notepad")
+        self.assertTrue(report.ok)
+        self.assertIn("can't see its window yet", report.message)
+
+    def test_the_window_is_found_by_its_title(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, windows=["Untitled - Notepad"])
+        self.assertIn("its window is up", controller.handle("open notepad").message)
+
+    def test_shells_and_admin_tools_ask_first(self):
+        asked = []
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, confirm=lambda q: asked.append(q) or False)
+        report = controller.handle("open windows powershell")
+        self.assertFalse(report.ok)
+        self.assertTrue(report.refused)
+        self.assertEqual(index.started, [])
+        self.assertIn("PowerShell", asked[0])
+        self.assertIn("can change the PC", asked[0])
+
+    def test_saying_yes_starts_it(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, confirm=lambda q: True)
+        self.assertTrue(controller.handle("open windows powershell").ok)
+        self.assertEqual(index.started, ["Windows PowerShell"])
+
+    def test_a_spelling_guess_asks_first(self):
+        asked = []
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, confirm=lambda q: asked.append(q) or False)
+        report = controller.handle("open spotfy")
+        self.assertFalse(report.ok)
+        self.assertIn("spelled alike", asked[0])
+        self.assertEqual(index.started, [])
+
+    def test_several_matches_ask_which(self):
+        index = FakeIndex(names=("Microsoft Word", "Microsoft Excel", "Notepad"))
+        controller, _, _ = build(app_index=index)
+        report = controller.handle("open microsoft")
+        self.assertFalse(report.ok)
+        self.assertEqual(set(report.choices), {"Microsoft Word", "Microsoft Excel"})
+        self.assertEqual(index.started, [])
+
+    def test_dry_run_starts_nothing(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, dry_run=True)
+        report = controller.handle("open spotify")
+        self.assertTrue(report.ok)
+        self.assertIn("dry run", report.message)
+        self.assertEqual(index.started, [])
+
+    def test_a_path_or_command_is_never_started(self):
+        index = FakeIndex()
+        picks = []
+        controller, _, _ = build(app_index=index, pick=lambda target, elements: picks.append(target))
+        for request in (r"open C:\Windows\System32\cmd.exe", "open cmd /c calc", "open ..\\evil.exe"):
+            controller.handle(request)
+        self.assertEqual(index.started, [])
+
+    def test_unknown_names_fall_through_to_the_picker(self):
+        index = FakeIndex()
+        picked = []
+
+        def pick(target, elements):
+            picked.append(target)
+
+        controller, _, _ = build(app_index=index, pick=pick)
+        report = controller.handle("open the weather widget")
+        self.assertFalse(report.ok)
+        self.assertEqual(picked, ["weather widget"])
+
+    def test_an_unreadable_list_falls_back_to_the_old_behaviour(self):
+        controller, _, _ = build(app_index=FakeIndex(broken=True))
+        report = controller.handle("open spotify")
+        self.assertFalse(report.ok)
+        self.assertIn("couldn't find 'spotify' on screen", report.message)
+
+    def test_a_failed_start_is_reported(self):
+        controller, _, _ = build(app_index=FakeIndex(fail="it is not installed any more"))
+        report = controller.handle("open spotify")
+        self.assertFalse(report.ok)
+        self.assertIn("not installed any more", report.message)
+
+    def test_inside_a_named_window_the_launcher_is_not_used(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, windows=["Notes"])
+        controller.handle("in notes, open spotify")
+        self.assertEqual(index.started, [])
+
+    def test_the_switch_in_config_turns_it_off(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index)
+        with mock.patch.object(config, "APPS_ENABLED", False):
+            controller.handle("open spotify")
+        self.assertEqual(index.started, [])
+
+    def test_in_agent_mode_the_user_must_have_named_the_app(self):
+        asked = []
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, confirm=lambda q: asked.append(q) or False)
+        controller._agent_goal = "play something on youtube"
+        report = controller.handle("open spotify")
+        self.assertFalse(report.ok)
+        self.assertIn("you did not name it", asked[0])
+        controller._agent_goal = "play lo-fi on spotify"
+        self.assertTrue(controller.handle("open spotify").ok)

@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import actions
+import apps
 import chain
 import config
 import hands
@@ -204,6 +205,7 @@ class Controller:
         planner=None,
         notify=None,
         clock=time.monotonic,
+        app_index=None,
     ):
         self.hands = manager
         self._snapshot = snapshot
@@ -219,6 +221,7 @@ class Controller:
         self._planner = planner  # callable(request) -> list of step strings, or None
         self._notify = notify or (lambda text: None)
         self._clock = clock
+        self.app_index = app_index  # apps.AppIndex (installed apps by name), or None: only what is on screen
         self.autopilot = None  # autopilot.Autopilot, set by the program that builds us
         self._agent_goal = None  # the goal while a model-chosen step is running
         self._field = None  # name of the thing we clicked last (where typing would go)
@@ -449,6 +452,10 @@ class Controller:
             url = intents.to_url(intent.target, self.sites) if intent.kind == "open" else None
             if url:
                 return self._open_url(url)
+            if intent.kind == "open" and not intent.window:
+                started = self._open_app(intent.target)
+                if started is not None:
+                    return started
             try:
                 element = self._ask_picker(intent.target, before.elements, kinds)
             except llm.LLMError as exc:
@@ -464,6 +471,50 @@ class Controller:
             element = found.best.element
             fuzzy = found.best.fuzzy  # "play" matched "Pay now" only by spelling: a guess, same rules as AI picks
         return self._click_element(element, intent, before, ai_pick, scope, fuzzy)
+
+    def _open_app(self, name):
+        """Start the installed app called `name` (apps.py). None = no such app / no list: carry on as before."""
+        if self.app_index is None or not config.APPS_ENABLED:
+            return None
+        try:
+            found = self.app_index.find(name)
+        except apps.AppError as exc:
+            self.trace.log(kind="apps", ok=False, message=str(exc))
+            return None
+        if found.status == "none":
+            return None
+        if found.status == "ambiguous":
+            names = tuple(app.name for app in found.apps)
+            return Report(False, f"That matches several apps: {'; '.join(names)}. Which one?", names)
+        app = found.apps[0]
+        decision = policy.app_risk(app.name, fuzzy=found.fuzzy, goal=self._agent_goal)
+        question = f"start the app '{app.name}'" + (f" ({'; '.join(decision.reasons)})" if decision.reasons else "")
+        if self.hands.dry_run:
+            return Report(True, f"[dry run] would {question}")
+        if not decision.auto and not self.hands.confirm(question):
+            return Report(False, f"Cancelled: {question}", refused=True)
+        before = self._foreground_title()
+        try:
+            self.app_index.start(app)
+        except apps.AppError as exc:
+            return Report(False, str(exc))
+        self._field = None  # whatever we clicked before is gone
+        self._searched = False
+        shown = self._wait_for_window(app.name, before)
+        return Report(True, f"started '{app.name}'" + (" (its window is up)" if shown else " (I can't see its window yet)"))
+
+    def _wait_for_window(self, name, before):
+        """True once a window with the app's name is on screen, or the window in front changed."""
+        pattern = re.escape(name.split(" (")[0])
+        tries = max(1, int(config.APPS_LAUNCH_WAIT / config.APPS_LAUNCH_POLL))
+        for _ in range(tries):
+            self._sleep(config.APPS_LAUNCH_POLL)
+            try:
+                if self._find_windows(pattern) or self._foreground_title() != before:
+                    return True
+            except screen.ScreenError:
+                return False
+        return False
 
     def _ask_picker(self, target, elements, kinds):
         if self._pick is None:

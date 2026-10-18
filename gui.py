@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
 
 import agents
 import aistack
+import apps
 import automemory
 import autopilot
 import chain
@@ -110,6 +111,7 @@ COMMANDS = (  # chips under the message box: they put the command into the box, 
     ("/time", "The date and time on this PC"),
     ("/memories", "Everything Teto keeps, with numbers"),
     ("/models", "Which model each voice uses and what is loaded"),
+    ("/apps", "The installed apps Teto can start by name: /apps spotify checks one"),
     ("/stack ", "Give a task to the AI team (see the AI Stacks page): /stack why does my script crash?"),
     ("/tools", "The instant tools and whether they are on"),
     ("/reset", "Clear this voice's chat history (long-term memories stay)"),
@@ -1495,6 +1497,7 @@ def build_engine(emit, *, live):
         pick=functools.partial(picker.pick, chat=model_manager.chat),
         planner=functools.partial(chain.plan, chat=model_manager.chat),
         notify=lambda text: emit("notice", text),  # step-by-step progress of a chain
+        app_index=apps.AppIndex(),  # "open spotify" starts the installed app (apps.py)
     )
     browser = webcontrol.WebController(  # the separate "Teto browser" (see cdp.py)
         desk,

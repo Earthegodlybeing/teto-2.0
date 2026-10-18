@@ -8,6 +8,7 @@ import functools
 import sys
 
 import agents
+import apps
 import automemory
 import autopilot
 import chain
@@ -123,6 +124,8 @@ class Session:
             if self.stack is None:
                 return ["(AI Stacks runs in the window: python gui.py)"]
             return self.stack.command(text[6:].strip())
+        if text.lower() == "/apps" or text.lower().startswith("/apps "):
+            return apps.lines(getattr(self.controller, "app_index", None), text[5:])
         if text.lower() == "/mode" or text.lower().startswith("/mode "):
             return self.set_chat_mode(text[5:])
         if text.lower() == "/reset":
@@ -240,6 +243,7 @@ def _main(argv):
             pick=pick,
             planner=functools.partial(chain.plan, chat=model_manager.chat),
             notify=print,  # step-by-step progress of a chain
+            app_index=apps.AppIndex(),  # "open spotify" starts the installed app (apps.py)
         )
         browser = webcontrol.WebController(  # the separate "Teto browser" (see cdp.py)
             manager,

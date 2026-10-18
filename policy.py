@@ -168,3 +168,28 @@ def url_risk(url, known_urls):
     if url in known_urls:
         return Decision(AUTO)
     return _ask("this address is not one of your known sites")
+
+
+# Starting these is not like starting a game: a shell, an admin tool or an installer can change the PC.
+RISKY_APP = re.compile(
+    r"powershell|command prompt|\bcmd\b|terminal|\bshell\b|regedit|registry|task scheduler|services"
+    r"|computer management|device manager|disk management|event viewer|group policy|\bmsconfig\b|system configuration"
+    r"|windows security|defender|firewall|\bbios\b|\bwsl\b|ubuntu|\bdiskpart\b|\bsetup\b|\binstall\w*"
+    r"|\bupdate\b|\bscript\b|\bpython\b|\bnode\b",
+    re.IGNORECASE,
+)
+
+
+def app_risk(name, *, fuzzy=False, goal=None):
+    """Starting an installed app (apps.py). goal: the user's own request when a MODEL chose the app
+    (the autopilot); the app must be named in it, or Teto asks."""
+    if not config.AUTO_APPROVE_SAFE:
+        return _ask("auto-approve is off")
+    reasons = []
+    if RISKY_APP.search(name) or SENSITIVE_WINDOW.search(name):
+        reasons.append("this app can change the PC or holds passwords or money")
+    if fuzzy:
+        reasons.append("a guess, not the name you said (only spelled alike)")
+    if goal is not None and not set(matching.normalize_name(name).split()) & set(matching.normalize_name(goal).split()):
+        reasons.append("the AI chose this app; you did not name it")
+    return _ask(*reasons) if reasons else Decision(AUTO)

@@ -6,6 +6,7 @@ import unittest
 from datetime import UTC, datetime
 from unittest import mock
 
+import apps
 import config
 import control
 import llm
@@ -81,6 +82,23 @@ class StackCommandTests(unittest.TestCase):
     def test_without_a_team_it_says_where_it_lives(self):
         session = Session(FakeController(), lambda name: self.fail("no chat"))
         self.assertEqual(session.handle("/stack hello there"), ["(AI Stacks runs in the window: python gui.py)"])
+
+
+class AppsCommandTests(unittest.TestCase):
+    def test_apps_lists_and_checks_names_without_starting_anything(self):
+        started = []
+        controller = FakeController()
+        controller.app_index = apps.AppIndex(
+            reader=lambda: [apps.App("Spotify", "s"), apps.App("Notepad", "n")], starter=started.append
+        )
+        session = Session(controller, lambda name: self.fail("no chat"))
+        self.assertIn("2 installed apps", session.handle("/apps")[0])
+        self.assertEqual(session.handle("/apps spotify"), ["(would start: Spotify)"])
+        self.assertEqual((started, controller.requests), ([], []))
+
+    def test_without_an_index_it_says_it_is_off(self):
+        session = Session(FakeController(), lambda name: self.fail("no chat"))
+        self.assertEqual(session.handle("/apps"), ["(starting apps by name is off)"])
 
 
 class PlainEnglishTaskTests(unittest.TestCase):
