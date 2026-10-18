@@ -22,6 +22,7 @@ import memory
 import models
 import picker
 import router
+import settings
 import toolbox
 import webcontrol
 
@@ -229,6 +230,8 @@ def _open_memory():
 
 def _main(argv):
     live = "--live" in argv
+    for note in settings.Store().use_saved():  # what you saved on the window's Settings page
+        print(f"(settings: {note})")
     try:
         manager = hands.Hands(dry_run=not live)
     except hands.HandsError as exc:

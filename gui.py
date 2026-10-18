@@ -13,6 +13,7 @@ Pages (the rail on the left):
   Memory  what Teto keeps long-term: search, add, change, forget
   Models  which LM Studio model each voice uses and what is loaded
   AI Stacks  the AI team (aistack.py): models and their state, routing, the live pipeline of every task, approvals
+  Settings   voice, listening, safety, memory and limits; Save keeps them in data/settings.json (settings.py)
 "Stop everything" (bottom left, always visible) halts the chat's desktop actions AND ends every running job.
 Chat requests run in a background thread, so the window never freezes during a model swap; a reply the model
 is already writing cannot be interrupted. This window is on screen too, so say "in opera, click ..." to aim.
@@ -62,11 +63,13 @@ import chain
 import config
 import control
 import gui_core
+import gui_settings
 import hands
 import memory as memory_module
 import models
 import picker
 import rvc_client
+import settings
 import speech
 import toolbox
 import voice_core
@@ -116,7 +119,10 @@ COMMANDS = (  # chips under the message box: they put the command into the box, 
     ("/tools", "The instant tools and whether they are on"),
     ("/reset", "Clear this voice's chat history (long-term memories stay)"),
 )
-PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks")
+PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Settings")
+# Saving one of these reloads her real voice; these change the speaking voice at once.
+RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_F0", "RVC_DEVICE")
+SPEAKER_KEYS = {"SPEAK_VOICE": "voice", "SPEAK_RATE": "rate", "SPEAK_VOLUME": "volume"}
 
 
 def make_style(fonts):
@@ -148,11 +154,22 @@ QLabel#about {{ color: {t['dim']}; }}
 QLabel#acts {{ color: {t['fail']}; }}
 QLabel#small, QLabel#busy {{ color: {t['dim']}; font-size: 12px; }}
 QTextBrowser {{ padding: 10px 16px; }}
-QPlainTextEdit, QLineEdit, QSpinBox, QComboBox, QListWidget, QTableWidget {{ padding: 6px; }}
-QTextBrowser, QPlainTextEdit, QLineEdit, QSpinBox, QComboBox, QListWidget, QTableWidget {{
+QPlainTextEdit, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QListWidget, QTableWidget {{ padding: 6px; }}
+QTextBrowser, QPlainTextEdit, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QListWidget, QTableWidget {{
     background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 6px;
     selection-background-color: #4a3a52; }}
-QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{ border-color: {t['dim']}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
+    border-color: {t['dim']}; }}
+QScrollArea#settingsScroll, QWidget#settingsInner {{ background: transparent; border: none; }}
+QFrame#card {{ background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 8px; }}
+QFrame#card QLabel, QFrame#card QCheckBox, QFrame#card QWidget {{ background: transparent; }}
+QFrame#card QLineEdit, QFrame#card QSpinBox, QFrame#card QDoubleSpinBox, QFrame#card QComboBox {{
+    background: {t['bg']}; }}
+QLabel#cardTitle {{ font-family: "{fonts['display']}"; font-size: 17px; font-weight: 600; padding-bottom: 6px; }}
+QLabel#settingName {{ color: {t['text']}; }}
+QLabel#settingHelp {{ color: {t['faint']}; font-size: 12px; }}
+QLabel#when {{ color: {t['neru']}; font-size: 11px; border: 1px solid {t['line']}; border-radius: 9px;
+    padding: 1px 8px; }}
 QPlainTextEdit#console {{ font-family: "{fonts['mono']}"; font-size: 13px; background: {t['rail']}; }}
 QPushButton {{ background: {t['raised']}; border: 1px solid {t['line']}; border-radius: 6px; padding: 7px 14px; }}
 QPushButton:hover {{ border-color: {t['dim']}; }}
@@ -170,6 +187,12 @@ QListWidget::item:selected {{ background: {t['raised']}; color: {t['text']}; }}
 QHeaderView::section {{ background: {t['rail']}; color: {t['dim']}; border: none; padding: 6px; }}
 QTableWidget {{ gridline-color: {t['line']}; }}
 QCheckBox {{ spacing: 8px; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 4px;
+    background: {t['bg']}; }}
+QCheckBox::indicator:hover {{ border-color: {t['text']}; }}
+QCheckBox::indicator:checked {{ background: {t['ok']}; border-color: {t['ok']}; }}
+QCheckBox::indicator:unchecked:disabled {{ border-color: {t['line']}; background: {t['panel']}; }}
+QCheckBox::indicator:checked:disabled {{ background: {t['faint']}; border-color: {t['faint']}; }}
 QTableWidget::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 3px;
     background: {t['panel']}; }}
 QTableWidget::indicator:checked {{ background: {t['ok']}; border-color: {t['ok']}; }}
@@ -274,7 +297,8 @@ class JobView:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None, rvc=None):
+    def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None, rvc=None,
+                 settings_store=None, make_rvc=None):  # fmt: skip
         super().__init__()
         self.engine = engine
         self.signals = signals
@@ -283,6 +307,8 @@ class MainWindow(QMainWindow):
         self.voice = voice or gui_core.VoiceListener(signals.event.emit, args=voice_args())
         self.play = play or play_wake_sound  # called with no arguments when "hey Teto" is heard
         self.rvc = rvc  # rvc_client.RvcClient (her real voice), or None: the plain Windows voice only
+        self._make_rvc = make_rvc or (lambda: build_rvc(signals.event.emit))  # a new one after its settings change
+        self.settings_store = settings_store or settings.Store(None)  # data/settings.json (None: kept nowhere)
         self.speaker = speaker or speech.Speaker(
             signals.event.emit, voice=config.SPEAK_VOICE, rate=config.SPEAK_RATE, volume=config.SPEAK_VOLUME,
             converter=rvc,
@@ -305,6 +331,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._memory_page())
         self.pages.addWidget(self._models_page())
         self.pages.addWidget(self._stack_page())
+        self.pages.addWidget(self._settings_page())
 
         root = QHBoxLayout()
         root.setContentsMargins(0, 0, 0, 0)
@@ -550,11 +577,14 @@ class MainWindow(QMainWindow):
         if not self.speak_button.isChecked():
             return
         bodies = [body for body in map(speech.chat_body, lines) if body]
-        if not bodies:
-            return
+        if bodies:
+            self.say_aloud("\n".join(bodies))
+
+    def say_aloud(self, text):
+        """Say text with the microphone muted meanwhile (it comes back when she is done, see on_speech)."""
         self.voice.send("mute")  # before the first word, so she never hears herself
         self._speaking = True  # set first: a start failure is reported at once and must find it set
-        if not self.speaker.say("\n".join(bodies)) and self._speaking:
+        if not self.speaker.say(text) and self._speaking:
             self._speaking = False  # nothing to say after cleaning (all smileys, say): listen again
             self.voice.send("unmute")
 
@@ -619,6 +649,9 @@ class MainWindow(QMainWindow):
             self._voice_off()
             self.add_line("(voice listening is off)", "note")
             return
+        set_args = getattr(self.voice, "set_args", None)
+        if set_args is not None:
+            set_args(voice_args())  # the Settings page may have changed them since the window opened
         problem = self.voice.start()
         if problem:
             self._voice_off()
@@ -1433,6 +1466,42 @@ class MainWindow(QMainWindow):
             mode = self.review_box.currentData()
             self._stack_do(lambda: self.stack.set_review(mode), f"Second opinion: {self.review_box.currentText()}.")
 
+    # -- Settings page -------------------------------------------------------------------------------
+    def _settings_page(self):
+        self.settings_page = gui_settings.SettingsPage(
+            self.settings_store, confirm=lambda text: ask_yes_no(self, "Settings", text)
+        )
+        self.settings_page.saved.connect(self.settings_saved)
+        self.settings_page.test_voice.connect(self.test_voice)
+        return self.settings_page
+
+    def settings_saved(self, changed):
+        """Do now what a saved change needs: the speaking voice, her real voice, a note about the rest."""
+        for key, attribute in SPEAKER_KEYS.items():
+            if key in changed:
+                setattr(self.speaker, attribute, getattr(config, key))
+        if any(key in changed for key in RVC_KEYS):
+            self.restart_rvc()
+        if any(settings.BY_KEY[key].when == settings.VOICE_ON for key in changed) and self.voice_button.isChecked():
+            self.add_line("(the new listening settings are used the next time you switch Voice on)", "note")
+
+    def restart_rvc(self):
+        """Her real voice again, with the settings in config now (off: the plain voice only)."""
+        if self.rvc is not None:
+            self.rvc.stop()
+        self.rvc = self._make_rvc() if config.SPEAK_RVC else None
+        if hasattr(self.speaker, "converter"):
+            self.speaker.converter = self.rvc
+        if self.rvc is None:
+            self.add_line("(her real voice is off: the plain Windows voice speaks)", "note")
+        elif self.speak_button.isChecked():
+            self.add_line("(reloading her real voice with the new settings)", "note")
+            self.start_rvc()
+
+    def test_voice(self):
+        """One sentence with the settings in effect (the Test voice button), even when Speak is off."""
+        self.say_aloud(gui_settings.TEST_SENTENCE)
+
     # -- events from worker threads ------------------------------------------------------------------
     def on_event(self, kind, payload):
         if kind == "lines":
@@ -1564,6 +1633,8 @@ def build_rvc(emit):
 
 def _main(argv):
     live = "--live" in argv
+    store = settings.Store()  # made before the saved values are applied: it remembers config.py's defaults
+    notes = store.use_saved()  # data/settings.json (the Settings page) into config, before anything reads it
     app = QApplication(sys.argv[:1])
     signals = Signals()
     try:
@@ -1576,7 +1647,10 @@ def _main(argv):
             signals.event.emit,
             on_finish=automemory.job_hook(getattr(engine.session, "memory", None), lambda job_id: gui_core.JOB_BY_ID[job_id].title),
         )  # every finished job leaves a short note in her memory (automemory.py)
-        window = MainWindow(engine, signals, live=live, runner=runner, rvc=build_rvc(signals.event.emit))
+        window = MainWindow(engine, signals, live=live, runner=runner, rvc=build_rvc(signals.event.emit),
+                            settings_store=store)  # fmt: skip
+        for note in notes:
+            window.add_line(f"(settings: {note})", "note")
         window.show()
         engine.refresh()
         if config.VOICE_AUTOSTART:

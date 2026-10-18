@@ -17,6 +17,8 @@ except ImportError:  # PySide6 not installed
     gui = None
 
 import aistack
+import config
+import settings
 from test_aistack import BAD_CODE, FakeLM
 
 
@@ -110,7 +112,11 @@ class FakeVoice:
         self.started = 0
         self.stops = 0
         self.sent = []
+        self.args = None  # what set_args() got last (the options of the next start)
         self._running = False
+
+    def set_args(self, args):
+        self.args = list(args)
 
     def send(self, word):
         self.sent.append(word)
@@ -853,7 +859,7 @@ class AIStacksPageTests(unittest.TestCase):
 
     def test_it_is_the_fifth_page_with_its_own_button(self):
         window = self.make()
-        self.assertEqual(gui.PAGES[-1], "AI Stacks")
+        self.assertEqual(gui.PAGES[4], "AI Stacks")
         window.nav["AI Stacks"].click()
         self.assertEqual(window.pages.currentIndex(), gui.PAGES.index("AI Stacks"))
         self.assertEqual([window.stack_tabs.tabText(i) for i in range(4)], ["Pipeline", "Models", "Routing", "Approvals"])
@@ -1023,6 +1029,128 @@ class AIStacksPageTests(unittest.TestCase):
         window = self.make()
         window.chips["/stack"].click()
         self.assertEqual(window.prompt.toPlainText(), "/stack ")
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class SettingsPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        before = {s.key: getattr(config, s.key) for s in settings.SETTINGS}  # Save changes config: put it back
+        self.addCleanup(lambda: [setattr(config, key, value) for key, value in before.items()])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "settings.json"
+        self.made = []  # real-voice clients made after a settings change
+
+        def make_rvc():
+            self.made.append(FakeRvc())
+            return self.made[-1]
+
+        self.rvc, self.speaker, self.voice = FakeRvc(), FakeSpeaker(), FakeVoice()
+        self.window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=self.voice,
+                                     speaker=self.speaker, rvc=self.rvc, settings_store=settings.Store(self.path),
+                                     make_rvc=make_rvc)  # fmt: skip
+        self.addCleanup(self.window.deleteLater)
+        self.page = self.window.settings_page
+
+    def test_it_is_the_last_page_with_its_own_button(self):
+        self.assertEqual(gui.PAGES[-1], "Settings")
+        self.window.nav["Settings"].click()
+        self.assertIs(self.window.pages.currentWidget(), self.page)
+
+    def test_the_page_shows_what_is_in_effect_and_nothing_waits_for_save(self):
+        values = self.page.values()
+        self.assertEqual(values["SPEAK_RATE"], config.SPEAK_RATE)
+        self.assertEqual(values["CHAT_MODE"], config.CHAT_MODE)
+        self.assertEqual(values["TRUSTED_SITES"], ", ".join(config.TRUSTED_SITES))
+        self.assertEqual(self.page.pending(), [])
+        self.assertFalse(self.page.save_button.isEnabled())
+
+    def test_save_keeps_the_change_applies_it_and_says_when_it_works(self):
+        self.page.widgets["SPEAK_RATE"].setValue(5)
+        self.page.widgets["CHAT_MODE"].setCurrentIndex(self.page.widgets["CHAT_MODE"].findData("auto"))
+        self.assertTrue(self.page.save_button.isEnabled())
+        self.page.save_button.click()
+        import json
+
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"CHAT_MODE": "auto", "SPEAK_RATE": 5})
+        self.assertEqual((config.SPEAK_RATE, config.CHAT_MODE), (5, "auto"))
+        self.assertEqual(self.speaker.rate, 5)  # the speaking voice changes at once
+        self.assertIn("Saved 2 changes", self.page.status.text())
+        self.assertIn("after a restart", self.page.status.text().lower())
+        self.assertFalse(self.page.save_button.isEnabled())
+
+    def test_a_value_that_does_not_fit_is_refused_and_nothing_is_written(self):
+        sites = config.TRUSTED_SITES
+        self.page.widgets["TRUSTED_SITES"].setText("instagram.com, not a site")
+        self.page.save_button.click()
+        self.assertIn("Not saved", self.page.status.text())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(config.TRUSTED_SITES, sites)
+
+    def test_undo_and_defaults(self):
+        self.page.widgets["SPEAK_VOLUME"].setValue(30)
+        self.page.undo_button.click()
+        self.assertEqual(self.page.values()["SPEAK_VOLUME"], config.SPEAK_VOLUME)
+        self.page.widgets["SPEAK_VOLUME"].setValue(30)
+        self.page.save()
+        self.page._confirm = lambda text: True
+        self.page.defaults_button.click()
+        self.assertEqual(self.page.values()["SPEAK_VOLUME"], self.page.store.defaults["SPEAK_VOLUME"])
+        self.assertEqual(config.SPEAK_VOLUME, 30)  # only shown, not kept, until Save
+        self.page.save()
+        self.assertEqual(config.SPEAK_VOLUME, self.page.store.defaults["SPEAK_VOLUME"])
+
+    def test_a_new_pitch_reloads_her_real_voice(self):
+        self.page.widgets["RVC_PITCH"].setValue(3)
+        self.page.save()
+        self.assertEqual(config.RVC_PITCH, 3)
+        self.assertEqual(self.rvc.stopped, 1)  # the old one is stopped
+        self.assertEqual(len(self.made), 1)  # a new one with the new pitch
+        self.assertIs(self.window.rvc, self.made[0])
+        self.assertTrue(self.window.speak_button.isChecked())  # Speak is on by default, so it loads at once
+        self.assertEqual(self.made[0].starts, 1)
+        self.assertIn("reloading her real voice", self.window.log_text())
+
+    def test_switching_the_real_voice_off_stops_it(self):
+        self.page.widgets["SPEAK_RVC"].setChecked(False)
+        self.page.save()
+        self.assertEqual(self.rvc.stopped, 1)
+        self.assertIsNone(self.window.rvc)
+        self.assertEqual(self.made, [])
+        self.assertIn("real voice is off", self.window.log_text())
+
+    def test_test_voice_says_one_sentence_even_with_speak_off(self):
+        self.window.speak_button.setChecked(False)
+        self.window.toggle_speak(False)
+        self.page.test_button.click()
+        self.assertEqual(self.speaker.said, [gui.gui_settings.TEST_SENTENCE])
+        self.assertIn("mute", self.voice.sent)
+
+    def test_listening_settings_are_used_the_next_time_voice_is_switched_on(self):
+        language = self.page.widgets["VOICE_LANGUAGE"]
+        language.setCurrentIndex(language.findData("pl"))
+        self.page.save()
+        self.window.toggle_voice(True)
+        self.assertIn("pl", self.voice.args)
+        self.assertEqual(self.voice.args[self.voice.args.index("--language") + 1], "pl")
+
+    def test_without_a_file_the_page_still_works_and_writes_nothing(self):
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(),
+                                speaker=FakeSpeaker())  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        self.assertIsNone(window.settings_store.path)
+        self.assertIn("no settings file", window.settings_page.about.text())
+        self.assertIn("settings.json", self.page.about.text())  # the window with a file says where it is
+        window.settings_page.widgets["SPEAK_RATE"].setValue(-2)
+        self.assertEqual(window.settings_page.save(), ["SPEAK_RATE"])
+        self.assertEqual(config.SPEAK_RATE, -2)  # applied (and put back by the clean-up), but kept nowhere
 
 
 def gui_engine(session):

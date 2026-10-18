@@ -7,9 +7,12 @@ Options: --ask (show every draft and wait for y/n), --once, --minutes N, --no-si
 import sys
 
 import run_wiki_live
+import settings
 import whatsapp_chat
 
 if __name__ == "__main__":
+    for note in settings.Store().use_saved():  # the window's Settings page (memory notes after the run, ...)
+        print(f"(settings: {note})")
     if not run_wiki_live.ensure_teto_browser():
         sys.exit(1)
     sys.exit(whatsapp_chat._main(sys.argv[1:]))

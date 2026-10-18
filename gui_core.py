@@ -449,6 +449,10 @@ class VoiceListener:
         self._proc = None
         self._lock = threading.Lock()
 
+    def set_args(self, args):
+        """Options for the next start (the Settings page can change them while the window is open)."""
+        self._args = list(args)
+
     def missing(self):
         """Why the voice add-on cannot start (not installed), else None."""
         if not self._python.exists():

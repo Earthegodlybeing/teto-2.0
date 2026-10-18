@@ -8,8 +8,11 @@ import sys
 
 import instagram_chat
 import run_wiki_live
+import settings
 
 if __name__ == "__main__":
+    for note in settings.Store().use_saved():  # the window's Settings page (memory notes after the run, ...)
+        print(f"(settings: {note})")
     if not run_wiki_live.ensure_teto_browser():
         sys.exit(1)
     sys.exit(instagram_chat._main(sys.argv[1:]))
