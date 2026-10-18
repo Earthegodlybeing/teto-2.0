@@ -1153,5 +1153,27 @@ class SettingsPageTests(unittest.TestCase):
         self.assertEqual(config.SPEAK_RATE, -2)  # applied (and put back by the clean-up), but kept nowhere
 
 
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class RailIconTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_every_page_has_a_drawing_that_is_not_empty(self):
+        for name in gui.PAGES:
+            with self.subTest(name):
+                image = gui.gui_icons.pixmap(name, "#ffffff").toImage()
+                drawn = sum(image.pixelColor(x, y).alpha() > 0 for x in range(image.width()) for y in range(image.height()))
+                self.assertGreater(drawn, 30)  # some lines, not an empty square
+                self.assertFalse(gui.gui_icons.icon(name, dim="#555555", bright="#ffffff").isNull())
+
+    def test_the_rail_buttons_show_them(self):
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(),
+                                speaker=FakeSpeaker())  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        for name in gui.PAGES:
+            self.assertFalse(window.nav[name].icon().isNull(), name)
+
+
 def gui_engine(session):
     return FakeEngine(session=session)

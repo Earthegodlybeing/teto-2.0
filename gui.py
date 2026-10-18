@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -63,6 +63,7 @@ import chain
 import config
 import control
 import gui_core
+import gui_icons
 import gui_settings
 import hands
 import memory as memory_module
@@ -139,7 +140,7 @@ QFrame#rail, QFrame#rail QLabel {{ background: {t['rail']}; }}
 QLabel#brand {{ font-family: "{fonts['display']}"; font-size: 24px; font-weight: 600; color: {t['text']};
     padding: 18px 16px 2px 16px; }}
 QLabel#brandsub {{ color: {t['faint']}; font-size: 12px; padding: 0 16px 14px 16px; }}
-QPushButton#nav {{ text-align: left; padding: 10px 16px; border: none; border-left: 3px solid transparent;
+QPushButton#nav {{ text-align: left; padding: 10px 16px 10px 14px; border: none; border-left: 3px solid transparent;
     border-radius: 0; background: transparent; color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 16px; }}
 QPushButton#nav:hover {{ color: {t['text']}; background: {t['panel']}; }}
 QPushButton#nav:checked {{ color: {t['text']}; border-left-color: {t['teto']}; background: {t['panel']}; }}
@@ -201,6 +202,16 @@ QTabBar::tab {{ background: {t['rail']}; color: {t['dim']}; padding: 8px 18px; b
     border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px; }}
 QTabBar::tab:selected {{ background: {t['panel']}; color: {t['text']}; }}
 QToolTip {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['line']}; }}
+QFrame#divider {{ background: {t['line']}; margin: 0 16px; }}
+QScrollBar:vertical {{ background: transparent; width: 11px; margin: 2px 1px 2px 0; border: none; }}
+QScrollBar:horizontal {{ background: transparent; height: 11px; margin: 0 2px 1px 2px; border: none; }}
+QScrollBar::handle:vertical {{ background: {t['line']}; border-radius: 4px; min-height: 32px; margin: 0 2px; }}
+QScrollBar::handle:horizontal {{ background: {t['line']}; border-radius: 4px; min-width: 32px; margin: 2px 0; }}
+QScrollBar::handle:hover {{ background: {t['faint']}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; background: none; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
+QComboBox QAbstractItemView {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['line']};
+    selection-background-color: #4a3a52; outline: none; padding: 4px; }}
 """
 
 
@@ -372,11 +383,18 @@ class MainWindow(QMainWindow):
             button = QPushButton(name)
             button.setObjectName("nav")
             button.setCheckable(True)
+            button.setIcon(gui_icons.icon(name, dim=THEME["dim"], bright=THEME["text"]))
+            button.setIconSize(QSize(gui_icons.SIZE, gui_icons.SIZE))
             button.clicked.connect(functools.partial(self.show_page, name))
             group.addButton(button)
             self.nav[name] = button
             layout.addWidget(button)
         layout.addStretch(1)
+        divider = QFrame()
+        divider.setObjectName("divider")
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        layout.addSpacing(10)
         self.mode = _label("Live" if self.live else "Dry run", "modeLive" if self.live else "modeDry")
         self.mode.setToolTip("Live: chat requests really click and type. Dry run: they only describe. "
                              "Jobs always act for real.")  # fmt: skip
@@ -444,7 +462,7 @@ class MainWindow(QMainWindow):
             group.addButton(button)
             self.mode_buttons[name] = button
             top.addWidget(button)
-        self.voice_about = _label("", "small")
+        self.voice_about = _label("", "small", wrap=True)  # two short lines rather than cut off next to the buttons
         top.addSpacing(10)
         top.addWidget(self.voice_about, 1)
         self.voice_button = QPushButton("Voice: off")
