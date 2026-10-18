@@ -168,6 +168,9 @@ QListWidget::item:selected {{ background: {t['raised']}; color: {t['text']}; }}
 QHeaderView::section {{ background: {t['rail']}; color: {t['dim']}; border: none; padding: 6px; }}
 QTableWidget {{ gridline-color: {t['line']}; }}
 QCheckBox {{ spacing: 8px; }}
+QTableWidget::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 3px;
+    background: {t['panel']}; }}
+QTableWidget::indicator:checked {{ background: {t['ok']}; border-color: {t['ok']}; }}
 QTabWidget::pane {{ border: 1px solid {t['line']}; border-radius: 6px; top: -1px; }}
 QTabBar::tab {{ background: {t['rail']}; color: {t['dim']}; padding: 8px 18px; border: 1px solid {t['line']};
     border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px; }}
@@ -1115,8 +1118,8 @@ class MainWindow(QMainWindow):
         self.stack_details.setReadOnly(True)
         self.stack_details.setPlaceholderText("Pick a task to see its request, every handoff between models, the "
                                               "checks, the reasons for escalating and the result.")  # fmt: skip
-        body.addWidget(self.stack_table, 4)
-        body.addWidget(self.stack_details, 5)
+        body.addWidget(self.stack_table, 5)
+        body.addWidget(self.stack_details, 4)
         layout.addLayout(body, 1)
         buttons = QHBoxLayout()
         self.stack_answer_button = QPushButton("Answer the question...")
