@@ -69,6 +69,22 @@ class FakeWorker:
         self.end(-9)
 
 
+class RespellTests(unittest.TestCase):
+    def test_whole_words_in_any_case_are_replaced(self):
+        self.assertEqual(kokoro_client.respell("Hi Dawid, dawid. DAWID!", {"Dawid": "Dahvid"}),
+                         "Hi Dahvid, Dahvid. Dahvid!")  # fmt: skip
+
+    def test_parts_of_other_words_are_left_alone(self):
+        self.assertEqual(kokoro_client.respell("Dawidek and Dawid_x", {"Dawid": "Dahvid"}), "Dawidek and Dawid_x")
+
+    def test_an_empty_or_odd_list_changes_nothing(self):
+        for table in (None, {}, {"": "x"}, {"Dawid": 5}, {3: "x"}):
+            self.assertEqual(kokoro_client.respell("Hi Dawid", table), "Hi Dawid")
+
+    def test_special_characters_in_a_word_are_taken_literally(self):
+        self.assertEqual(kokoro_client.respell("C++ and Cxx", {"C++": "C plus plus"}), "C plus plus and Cxx")
+
+
 class DecodeTests(unittest.TestCase):
     def test_events_are_decoded(self):
         self.assertEqual(kokoro_client.decode('@kokoro {"event": "ready", "voices": 54}\n'),
@@ -170,6 +186,20 @@ class ClientTests(unittest.TestCase):
         again = self.workers[0].requests[1]
         self.assertEqual((again["voice"], again["speed"]), ("bf_emma", 0.9))
         self.assertNotEqual(request["id"], again["id"])
+
+    def test_words_on_the_say_as_list_are_sent_respelled(self):
+        client = self.client(say_as={"Dawid": "Dahvid"})
+        self.ready(client)
+        client.synthesize("Hi Dawid! DAWID?", "out.wav")
+        self.assertEqual(self.workers[0].requests[0]["text"], "Hi Dahvid! Dahvid?")
+
+    def test_the_end_fade_is_sent_with_every_request(self):
+        client = self.client(fade=0.3)
+        self.ready(client)
+        client.synthesize("Hi", "out.wav")
+        client.fade = 0.1  # changed from the Settings page: no restart needed
+        client.synthesize("Again", "out2.wav")
+        self.assertEqual([r["fade"] for r in self.workers[0].requests], [0.3, 0.1])
 
     def test_the_window_sees_the_events_but_not_the_answers(self):
         client = self.client()

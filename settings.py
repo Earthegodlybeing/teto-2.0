@@ -93,6 +93,10 @@ SETTINGS = (
                      ("bf_emma", "Emma (British)"), ("bf_isabella", "Isabella (British)"))),
     Setting("KOKORO_SPEED", "Teto speaking", "Natural voice speed", "float", "1.0 is normal, lower is slower.", 0.5,
             2.0, step=0.05),
+    Setting("KOKORO_END_FADE", "Teto speaking", "Sentence end fade (seconds)", "float",
+            "How long the last word of each sentence fades out. Shorter cuts the croak and breath (they make squeaks "
+            "and gurgles in her voice) but can sound cut off; longer sounds natural but lets more of them through.",
+            0.0, 0.5, step=0.01),
     Setting("SPEAK_VOICE", "Teto speaking", "Windows voice (fallback)", "text",
             "Used when the natural voice is off or not ready. Part of an installed voice name (Zira is the female US "
             "voice). Empty: the Windows default."),
@@ -105,6 +109,14 @@ SETTINGS = (
             when=RVC_RELOAD),
     Setting("RVC_INDEX_RATE", "Teto speaking", "How much of her recorded voice colour", "float",
             "Higher sounds more like Teto, but with more artefacts.", 0.0, 1.0, when=RVC_RELOAD, step=0.05),
+    Setting("RVC_RMS_MIX", "Teto speaking", "Loudness: follow the spoken words (0) or her own (1)", "float",
+            "0 keeps quiet breaths and sentence ends quiet; it helps against squeaks and glitches at the end of a "
+            "sentence.", 0.0, 1.0, when=RVC_RELOAD, step=0.05),
+    Setting("RVC_PROTECT", "Teto speaking", "Protect breaths and soft consonants", "float",
+            "Higher shields them from the conversion (0.5 is the most).", 0.0, 0.5, when=RVC_RELOAD, step=0.05),
+    Setting("RVC_STEADY_PITCH", "Teto speaking", "Steady pitch (no squeaks or gurgles)", "bool",
+            "Repairs the pitch finder's mistakes before the conversion: sudden jumps up or down, and short pitch "
+            "blips on breaths and croaky sentence ends.", when=RVC_RELOAD),
     Setting("RVC_F0", "Teto speaking", "Pitch finder", "choice", "rmvpe is the best; pm the fastest.",
             choices=(("rmvpe", "rmvpe (best)"), ("harvest", "harvest"), ("crepe", "crepe"), ("pm", "pm (fastest)")),
             when=RVC_RELOAD),

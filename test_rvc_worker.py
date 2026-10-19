@@ -3,6 +3,7 @@
 Run with:  python -m unittest -v
 """
 import json
+import math
 import struct
 import tempfile
 import unittest
@@ -164,12 +165,53 @@ class StatsTests(unittest.TestCase):
             self.assertEqual(rvc_worker.wav_stats(path)["peak"], 0.0)
 
 
+class CleanPitchTests(unittest.TestCase):
+    def test_a_steady_track_is_left_alone(self):
+        track = [0, 0] + [220.0 + n for n in range(40)] + [0, 0]
+        self.assertEqual(rvc_worker.clean_pitch(track), ([float(v) for v in track], 0))
+
+    def test_a_short_blip_of_pitch_on_a_breath_loses_its_pitch(self):
+        track = [300.0] * 30 + [0.0] * 5 + [760.0, 780.0, 790.0] + [0.0] * 10
+        cleaned, changed = rvc_worker.clean_pitch(track)
+        self.assertEqual(cleaned[35:38], [0.0, 0.0, 0.0])
+        self.assertEqual(cleaned[:30], [300.0] * 30)
+        self.assertEqual(changed, 3)
+
+    def test_jumps_far_up_or_down_get_the_local_middle_pitch(self):
+        track = [300.0] * 20 + [900.0, 600.0, 70.0] + [300.0] * 20
+        cleaned, changed = rvc_worker.clean_pitch(track)
+        self.assertEqual(cleaned[20:23], [300.0, 300.0, 300.0])
+        self.assertEqual(changed, 3)
+
+    def test_a_normal_rise_of_the_voice_stays(self):
+        track = [250.0 + 3 * n for n in range(40)]  # 250 Hz up to 367 Hz: a question, not a mistake
+        self.assertEqual(rvc_worker.clean_pitch(track)[1], 0)
+
+    def test_empty_and_silent_tracks(self):
+        self.assertEqual(rvc_worker.clean_pitch([]), ([], 0))
+        self.assertEqual(rvc_worker.clean_pitch([0, 0, -1]), ([0.0, 0.0, 0.0], 0))
+
+    def test_the_coarse_pitch_matches_the_librarys_formula(self):
+        self.assertEqual(rvc_worker.coarse_pitch([0.0, 50.0, 1100.0, 5000.0]), [1, 1, 255, 255])
+        middle = rvc_worker.coarse_pitch([300.0])[0]
+        mel = 1127 * math.log(1 + 300 / 700)
+        low, high = 1127 * math.log(1 + 50 / 700), 1127 * math.log(1 + 1100 / 700)
+        self.assertEqual(middle, round((mel - low) * 254 / (high - low) + 1))
+
+
 class ArgumentTests(unittest.TestCase):
     def test_defaults_point_at_the_voice_models_folder(self):
         args = rvc_worker.parse([])
         self.assertTrue(args.model.endswith("teto.pth"))
         self.assertTrue(args.index.endswith("teto.index"))
         self.assertEqual((args.device, args.f0, args.pitch), ("auto", "rmvpe", 0))
+        self.assertEqual((args.rms_mix_rate, args.protect), (0.25, 0.33))  # the library's own defaults
+        self.assertTrue(args.steady_pitch)
+        self.assertFalse(rvc_worker.parse(["--no-steady-pitch"]).steady_pitch)
+
+    def test_loudness_and_protection_can_be_set(self):
+        args = rvc_worker.parse(["--rms-mix-rate", "0", "--protect", "0.5"])
+        self.assertEqual((args.rms_mix_rate, args.protect), (0.0, 0.5))
 
     def test_out_of_memory_detection(self):
         self.assertTrue(rvc_worker.is_out_of_memory(RuntimeError("CUDA out of memory. Tried")))

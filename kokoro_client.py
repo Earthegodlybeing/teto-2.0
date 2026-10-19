@@ -8,12 +8,15 @@ Standard library only, because it lives in the main environment (the heavy parts
     .start() / .stop()       loading takes a few seconds, so start it early; stop ends it
     .ready                   True when a sentence can be asked for now
     .voice / .speed          sent with every request, so changing them needs no restart
+    .fade                    seconds the end of each sentence fades out (sent with every request)
+    .say_as                  {"Dawid": "Dahvid"}: words Kokoro must say differently (it reads names the English way)
     .synthesize(text, dst)   blocks until the file is written; raises KokoroError when it cannot (callers then keep
                              the Windows voice, so Teto is never silent because of this)
 """
 import codecs
 import json
 import os
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -22,6 +25,14 @@ HERE = Path(__file__).resolve().parent
 PREFIX = "@kokoro "
 MAX_RESTARTS = 2  # a worker that keeps dying is left alone; the Windows voice stays
 LOAD_WAIT = 8.0  # seconds a sentence waits for a worker that is still loading (a few seconds at the start)
+
+
+def respell(text, say_as):
+    """`text` with every whole word of `say_as` (any case) replaced by how Kokoro should say it."""
+    for word, spoken in (say_as or {}).items():
+        if isinstance(word, str) and isinstance(spoken, str) and word.strip():
+            text = re.sub(rf"(?<!\w){re.escape(word.strip())}(?!\w)", lambda _, s=spoken: s, text, flags=re.IGNORECASE)
+    return text
 
 
 class KokoroError(Exception):
@@ -46,7 +57,7 @@ def kokoro_python(root=HERE):
 
 class KokoroClient:
     def __init__(self, emit, *, popen=subprocess.Popen, root=HERE, python=None, model=None, voices=None,
-                 voice="af_heart", speed=1.0, load_wait=LOAD_WAIT):  # fmt: skip
+                 voice="af_heart", speed=1.0, fade=0.3, say_as=None, load_wait=LOAD_WAIT):  # fmt: skip
         self._emit = emit
         self._popen = popen
         self._root = Path(root)
@@ -55,6 +66,8 @@ class KokoroClient:
         self._voices = Path(voices) if voices else self._root / "voice_models" / "voices-v1.0.bin"
         self.voice = voice
         self.speed = speed
+        self.fade = fade
+        self.say_as = dict(say_as or {})
         self._load_wait = load_wait
         self._args = ["--model", str(self._model), "--voices", str(self._voices)]
         self._proc = None
@@ -185,7 +198,8 @@ class KokoroClient:
             self._next_id += 1
             ident = self._next_id
             self._waiting[ident] = slot
-        request = {"id": ident, "text": text, "out": str(target), "voice": self.voice, "speed": self.speed}
+        request = {"id": ident, "text": respell(text, self.say_as), "out": str(target), "voice": self.voice,
+                   "speed": self.speed, "fade": self.fade}  # fmt: skip
         try:
             proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
             proc.stdin.flush()

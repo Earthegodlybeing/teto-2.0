@@ -129,14 +129,21 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.workers, [])
 
     def test_the_options_become_worker_arguments(self):
-        client = self.client(device="cpu", pitch=2, f0="harvest", index_rate=0.7)
+        client = self.client(device="cpu", pitch=2, f0="harvest", index_rate=0.7, rms_mix_rate=0.0, protect=0.5)
         client.start()
         argv = self.argv
         self.assertEqual(argv[argv.index("--device") + 1], "cpu")
         self.assertEqual(argv[argv.index("--pitch") + 1], "2")
         self.assertEqual(argv[argv.index("--f0") + 1], "harvest")
         self.assertEqual(argv[argv.index("--index-rate") + 1], "0.7")
+        self.assertEqual(argv[argv.index("--rms-mix-rate") + 1], "0.0")
+        self.assertEqual(argv[argv.index("--protect") + 1], "0.5")
         self.assertTrue(argv[argv.index("--model") + 1].endswith("teto.pth"))
+        self.assertNotIn("--no-steady-pitch", argv)  # the pitch repair is on unless switched off
+
+    def test_the_pitch_repair_can_be_switched_off(self):
+        self.client(steady_pitch=False).start()
+        self.assertIn("--no-steady-pitch", self.argv)
 
     def test_it_is_not_ready_until_the_worker_says_so(self):
         client = self.client()

@@ -123,12 +123,12 @@ COMMANDS = (  # chips under the message box: they put the command into the box, 
 )
 PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Settings")
 # Saving one of these reloads her real voice; these change the speaking voice at once.
-RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_F0", "RVC_DEVICE")
+RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_RMS_MIX", "RVC_PROTECT", "RVC_STEADY_PITCH", "RVC_F0", "RVC_DEVICE")
 SPEAKER_KEYS = {"SPEAK_VOICE": "voice", "SPEAK_RATE": "rate", "SPEAK_VOLUME": "volume"}
 # The natural voice (Kokoro): switching it on or off starts or stops its process; the voice and speed go with every
 # sentence, so they work at once.
 KOKORO_KEYS = ("SPEAK_KOKORO",)
-KOKORO_CLIENT_KEYS = {"KOKORO_VOICE": "voice", "KOKORO_SPEED": "speed"}
+KOKORO_CLIENT_KEYS = {"KOKORO_VOICE": "voice", "KOKORO_SPEED": "speed", "KOKORO_END_FADE": "fade"}
 
 
 def make_style(fonts):
@@ -1704,6 +1704,7 @@ def build_rvc(emit):
     return rvc_client.RvcClient(
         emit, root=root, model=root / config.RVC_MODEL, index=root / config.RVC_INDEX, device=config.RVC_DEVICE,
         f0=config.RVC_F0, pitch=config.RVC_PITCH, index_rate=config.RVC_INDEX_RATE,
+        rms_mix_rate=config.RVC_RMS_MIX, protect=config.RVC_PROTECT, steady_pitch=config.RVC_STEADY_PITCH,
     )  # fmt: skip
 
 
@@ -1714,7 +1715,8 @@ def build_kokoro(emit):
     root = Path(__file__).resolve().parent
     return kokoro_client.KokoroClient(
         emit, root=root, model=root / config.KOKORO_MODEL, voices=root / config.KOKORO_VOICES,
-        voice=config.KOKORO_VOICE, speed=config.KOKORO_SPEED,
+        voice=config.KOKORO_VOICE, speed=config.KOKORO_SPEED, fade=config.KOKORO_END_FADE,
+        say_as=config.KOKORO_SAY_AS,
     )  # fmt: skip
 
 

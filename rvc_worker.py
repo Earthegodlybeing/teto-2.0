@@ -31,6 +31,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 MIN_FREE_GB = 1.5  # the model, the helper model and the work space need about this much on the graphics card
+DEFAULT_RMS_MIX = 0.25  # the library's own defaults, kept unless config.py says otherwise
+DEFAULT_PROTECT = 0.33
+PITCH_MIN_RUN = 4  # pitch frames (10 ms each): a shorter voiced blip is a breath or a click, not a vowel
+PITCH_WINDOW = 25  # frames on each side for the local middle pitch (a quarter of a second)
+PITCH_JUMP = 1.6  # more than this factor away from the local middle = a mistake of the pitch finder
+F0_MIN, F0_MAX = 50, 1100  # the library's pitch range (for the coarse pitch it feeds the model)
 SELFTEST_TEXT = "Hi! I'm Teto. This is my real voice, running on your graphics card."
 
 
@@ -74,10 +80,53 @@ def wav_stats(path):
     return {"seconds": round(frames / rate, 2), "sample_rate": rate, "peak": round(peak, 3), "rms": round(rms, 4)}
 
 
+def clean_pitch(values, *, min_run=PITCH_MIN_RUN, window=PITCH_WINDOW, jump=PITCH_JUMP):
+    """The pitch track (Hz per frame, 0 = no pitch) without the pitch finder's mistakes -> (list, frames changed).
+
+    Two kinds of mistakes make the squeaks and the gurgle: a breath or a croak at the end of a sentence gets a short
+    blip of pitch (it loses the pitch: the converter then treats it as a breath), and a croaky or noisy frame jumps
+    far up or down (it gets the local middle pitch instead)."""
+    f0 = [float(v) if v > 0 else 0.0 for v in values]
+    changed = 0
+    start = None
+    for number in range(len(f0) + 1):
+        voiced = number < len(f0) and f0[number] > 0
+        if voiced and start is None:
+            start = number
+        elif not voiced and start is not None:
+            if number - start < min_run:
+                f0[start:number] = [0.0] * (number - start)
+                changed += number - start
+            start = None
+    result = list(f0)
+    for number, value in enumerate(f0):
+        if value <= 0:
+            continue
+        near = sorted(v for v in f0[max(0, number - window) : number + window + 1] if v > 0)
+        middle = near[len(near) // 2]
+        if value > middle * jump or value < middle / jump:
+            result[number] = middle
+            changed += 1
+    return result, changed
+
+
+def coarse_pitch(f0):
+    """The library's coarse pitch (1..255 per frame, 1 = none) for a pitch track in Hz (same formula)."""
+    low, high = (1127 * math.log(1 + f / 700) for f in (F0_MIN, F0_MAX))
+    out = []
+    for value in f0:
+        mel = 1127 * math.log(1 + max(float(value), 0.0) / 700)
+        if mel > 0:
+            mel = (mel - low) * 254 / (high - low) + 1
+        out.append(round(min(255.0, max(1.0, mel))))
+    return out
+
+
 class Engine:
     """The loaded Teto voice. convert(source, target) writes a wave file."""
 
-    def __init__(self, model, index, *, device, f0="rmvpe", pitch=0, index_rate=0.5):
+    def __init__(self, model, index, *, device, f0="rmvpe", pitch=0, index_rate=0.5, rms_mix_rate=DEFAULT_RMS_MIX,
+                 protect=DEFAULT_PROTECT, steady_pitch=True):  # fmt: skip
         import torch
         from rvc_python.infer import RVCInference
 
@@ -89,13 +138,36 @@ class Engine:
         self.rvc = RVCInference(models_dir=str(ROOT / "voice_models"), device=device)
         self.rvc.load_model(str(model), version=self.version, index_path=self.index)
         self.rvc.set_params(f0method=f0, f0up_key=int(pitch), index_rate=float(index_rate))
+        # convert() reads these two from the object: 0 = keep the loudness of the input (quiet tails stay quiet),
+        # 1 = the converter's own loudness; protect shields breaths and consonants (0.5 = most, 0 = none)
+        self.rvc.rms_mix_rate = float(rms_mix_rate)
+        self.rvc.protect = float(protect)
         self.sample_rate = self.rvc.vc.tgt_sr
+        self.pitch_fixed = 0  # frames clean_pitch changed in the last conversion
+        if steady_pitch:
+            self._steady_pitch()
+
+    def _steady_pitch(self):
+        """Run clean_pitch on every pitch track the library finds, before the voice model uses it."""
+        import numpy as np
+
+        pipeline = self.rvc.vc.pipeline
+        find = pipeline.get_f0
+
+        def get_f0(*args, **kwargs):
+            _, f0 = find(*args, **kwargs)
+            cleaned, changed = clean_pitch(f0.tolist())
+            self.pitch_fixed += changed
+            return np.asarray(coarse_pitch(cleaned), dtype=np.int32), np.asarray(cleaned, dtype=f0.dtype)
+
+        pipeline.get_f0 = get_f0
 
     def convert(self, source, target):
         import numpy as np
         from scipy.io import wavfile
 
         rvc = self.rvc
+        self.pitch_fixed = 0
         result = rvc.vc.vc_single(
             sid=0, input_audio_path=str(source), f0_up_key=rvc.f0up_key, f0_file="", f0_method=rvc.f0method,
             file_index=self.index, file_index2="", index_rate=rvc.index_rate, filter_radius=rvc.filter_radius,
@@ -143,7 +215,8 @@ def handle(engine, line):
         if is_out_of_memory(exc):
             raise
         return "error", {"id": ident, "message": f"{type(exc).__name__}: {exc}"}
-    return "done", {"id": ident, "seconds": round(time.monotonic() - started, 2), "out": str(target)}
+    return "done", {"id": ident, "seconds": round(time.monotonic() - started, 2), "out": str(target),
+                    "pitch_fixed": getattr(engine, "pitch_fixed", 0)}  # fmt: skip
 
 
 def serve(engine, lines, send=emit):
@@ -204,6 +277,11 @@ def parse(argv):
     parser.add_argument("--f0", default="rmvpe", help="pitch finder: rmvpe, harvest, crepe, pm")
     parser.add_argument("--pitch", type=int, default=0, help="half tones up (+) or down (-)")
     parser.add_argument("--index-rate", type=float, default=0.5)
+    parser.add_argument("--rms-mix-rate", type=float, default=DEFAULT_RMS_MIX,
+                        help="0 follows the loudness of the input, 1 the converter's own")
+    parser.add_argument("--protect", type=float, default=DEFAULT_PROTECT, help="0 .. 0.5: shield breaths and consonants")
+    parser.add_argument("--no-steady-pitch", dest="steady_pitch", action="store_false",
+                        help="keep the pitch finder's raw track (octave jumps and blips at sentence ends included)")
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--play", action="store_true", help="with --selftest: play both voices")
@@ -241,7 +319,8 @@ def main(argv=None):
     started = time.monotonic()
     try:
         engine = Engine(args.model, args.index, device=device, f0=args.f0, pitch=args.pitch,
-                        index_rate=args.index_rate)  # fmt: skip
+                        index_rate=args.index_rate, rms_mix_rate=args.rms_mix_rate, protect=args.protect,
+                        steady_pitch=args.steady_pitch)  # fmt: skip
         warm_up(engine)
     except Exception as exc:  # noqa: BLE001 - reported, not a traceback wall
         if is_out_of_memory(exc) and device != "cpu":

@@ -44,7 +44,8 @@ def rvc_python(root=HERE):
 
 class RvcClient:
     def __init__(self, emit, *, popen=subprocess.Popen, root=HERE, python=None, model=None, index=None,
-                 device="auto", f0="rmvpe", pitch=0, index_rate=0.5):  # fmt: skip
+                 device="auto", f0="rmvpe", pitch=0, index_rate=0.5, rms_mix_rate=0.25, protect=0.33,
+                 steady_pitch=True):  # fmt: skip
         self._emit = emit
         self._popen = popen
         self._root = Path(root)
@@ -52,8 +53,11 @@ class RvcClient:
         self._model = Path(model) if model else self._root / "voice_models" / "teto.pth"
         self._index = Path(index) if index else self._root / "voice_models" / "teto.index"
         self._args = ["--device", str(device), "--f0", str(f0), "--pitch", str(int(pitch)),
-                      "--index-rate", str(float(index_rate)), "--model", str(self._model),
+                      "--index-rate", str(float(index_rate)), "--rms-mix-rate", str(float(rms_mix_rate)),
+                      "--protect", str(float(protect)), "--model", str(self._model),
                       "--index", str(self._index)]  # fmt: skip
+        if not steady_pitch:
+            self._args.append("--no-steady-pitch")
         self._proc = None
         self._ready = False
         self._restarts = 0
@@ -187,6 +191,7 @@ class RvcClient:
         event = slot[1] or {}
         if event.get("event") != "done":
             raise RvcError(str(event.get("message", "the conversion failed")))
+        return event  # the worker's "done" event (seconds, pitch_fixed)
 
     def stop(self):
         with self._lock:

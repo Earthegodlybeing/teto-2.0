@@ -4,6 +4,8 @@ Run with:  python -m unittest -v
 """
 import io
 import json
+import math
+import random
 import tempfile
 import unittest
 import wave
@@ -55,6 +57,35 @@ class SplitTextTests(unittest.TestCase):
         self.assertEqual(kokoro_worker.split_text(""), [])
 
 
+class FadeTests(unittest.TestCase):
+    def test_the_fade_is_a_number_kept_in_range(self):
+        self.assertEqual(kokoro_worker.clean_fade(None), kokoro_worker.KEEP_TAIL_SECONDS)
+        self.assertEqual(kokoro_worker.clean_fade(0.2), 0.2)
+        self.assertEqual(kokoro_worker.clean_fade(-1), 0.0)
+        self.assertEqual(kokoro_worker.clean_fade(9), kokoro_worker.MAX_FADE)
+        for bad in ("long", True, float("nan")):
+            with self.assertRaises(kokoro_worker.SynthError):
+                kokoro_worker.clean_fade(bad)
+
+
+class SplitSentencesTests(unittest.TestCase):
+    def test_every_sentence_is_its_own_piece(self):
+        text = "Hi Dawid! This is how I sound now. Tell me if you like it."
+        self.assertEqual(kokoro_worker.split_sentences(text),
+                         ["Hi Dawid!", "This is how I sound now.", "Tell me if you like it."])  # fmt: skip
+
+    def test_a_number_with_a_dot_is_not_a_sentence_end(self):
+        self.assertEqual(kokoro_worker.split_sentences("It is 3.5 meters long."), ["It is 3.5 meters long."])
+
+    def test_a_long_sentence_is_still_cut_to_the_limit(self):
+        pieces = kokoro_worker.split_sentences(" ".join(["word"] * 100) + ".", limit=50)
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(len(piece) <= 50 for piece in pieces))
+
+    def test_nothing_to_say_gives_no_pieces(self):
+        self.assertEqual(kokoro_worker.split_sentences("  ... "), [])
+
+
 class CleanTests(unittest.TestCase):
     def test_voice_names(self):
         self.assertEqual(kokoro_worker.clean_voice("af_heart"), "af_heart")
@@ -87,17 +118,92 @@ class WaveTests(unittest.TestCase):
 
     def test_pieces_are_written_with_a_pause_between_them(self):
         target = self.folder / "a.wav"
-        kokoro_worker.write_wave(target, [[0.1] * 2400, [0.1] * 2400], 24000, pause=0.1)
+        kokoro_worker.write_wave(target, [[0.1] * 2400, [0.1] * 2400], 24000, pause=0.1, end_silence=0)
         with wave.open(str(target), "rb") as handle:
             self.assertEqual((handle.getnchannels(), handle.getsampwidth(), handle.getframerate()), (1, 2, 24000))
             self.assertEqual(handle.getnframes(), 2400 + 2400 + 2400)  # the pause is 0.1 s = 2400 frames
 
+    def test_a_silence_is_added_after_the_last_piece(self):
+        target = self.folder / "a.wav"
+        kokoro_worker.write_wave(target, [[0.1] * 2400], 24000)
+        with wave.open(str(target), "rb") as handle:
+            self.assertEqual(handle.getnframes(), 2400 + int(24000 * kokoro_worker.END_SILENCE_SECONDS))
+
     def test_the_stats_of_a_file(self):
         target = self.folder / "a.wav"
-        kokoro_worker.write_wave(target, [[0.5] * 24000], 24000)
+        kokoro_worker.write_wave(target, [[0.5] * 24000], 24000, end_silence=0)
         stats = kokoro_worker.wav_stats(target)
         self.assertEqual((stats["seconds"], stats["sample_rate"]), (1.0, 24000))
         self.assertAlmostEqual(stats["peak"], 0.5, places=2)
+
+
+def vowel(seconds, rate=24000, pitch=200.0, level=0.3):
+    return [level * math.sin(2 * math.pi * pitch * n / rate) for n in range(int(seconds * rate))]
+
+
+def breath(seconds, rate=24000, level=0.04):
+    rng = random.Random(7)
+    return [level * rng.uniform(-1, 1) for _ in range(int(seconds * rate))]
+
+
+class TrimTailTests(unittest.TestCase):
+    RATE = 24000
+
+    def loud_at_end(self, samples, seconds=0.05):
+        part = samples[-int(seconds * self.RATE) :]
+        return max(abs(v) for v in part)
+
+    def test_a_breath_after_the_last_vowel_is_cut_to_a_short_faded_rest(self):
+        samples = vowel(0.5) + breath(0.5)
+        trimmed = kokoro_worker.trim_tail(samples, self.RATE)
+        self.assertLess(len(trimmed), len(samples))
+        self.assertLessEqual(len(trimmed), int((0.5 + kokoro_worker.KEEP_TAIL_SECONDS + 0.03) * self.RATE))
+        self.assertGreaterEqual(len(trimmed), int(0.48 * self.RATE))
+        self.assertLess(abs(trimmed[-1]), 0.01)  # faded to silence, no click
+
+    def test_the_fade_length_can_be_chosen(self):
+        samples = vowel(0.5) + breath(0.3)
+        short = kokoro_worker.trim_tail(samples, self.RATE, keep=0.05)
+        long = kokoro_worker.trim_tail(samples, self.RATE, keep=0.25)
+        self.assertLess(len(short), len(long))
+        self.assertAlmostEqual(len(long) - len(short), int(0.2 * self.RATE), delta=int(0.03 * self.RATE))
+
+    def test_the_vowel_itself_is_kept_whole(self):
+        samples = vowel(0.5) + breath(0.2)
+        trimmed = kokoro_worker.trim_tail(samples, self.RATE)
+        self.assertEqual(trimmed[: int(0.4 * self.RATE)], samples[: int(0.4 * self.RATE)])
+
+    def test_a_piece_that_ends_on_a_vowel_is_left_alone(self):
+        samples = vowel(0.5)
+        self.assertEqual(kokoro_worker.trim_tail(samples, self.RATE), samples)
+
+    def test_a_croak_after_the_last_vowel_is_cut_too(self):
+        rng = random.Random(3)
+        croak = []  # irregular low pulses (about 70 Hz), softer than the vowel: Kokoro's croaky end
+        while len(croak) < int(0.18 * self.RATE):
+            gap = int(self.RATE / rng.uniform(55, 90))
+            croak.extend([0.12] + [0.12 * rng.uniform(-0.3, 0.3) for _ in range(gap - 1)])
+        samples = vowel(0.4) + croak
+        trimmed = kokoro_worker.trim_tail(samples, self.RATE)
+        self.assertLessEqual(len(trimmed), int((0.4 + kokoro_worker.KEEP_TAIL_SECONDS + 0.03) * self.RATE))
+        self.assertGreaterEqual(len(trimmed), int(0.38 * self.RATE))
+
+    def test_quiet_silence_after_the_vowel_is_cut_too(self):
+        samples = vowel(0.3) + [0.0] * int(0.3 * self.RATE)
+        trimmed = kokoro_worker.trim_tail(samples, self.RATE)
+        self.assertLess(len(trimmed), int((0.3 + kokoro_worker.KEEP_TAIL_SECONDS + 0.03) * self.RATE))
+
+    def test_no_pitch_anywhere_means_nothing_is_cut(self):
+        samples = breath(0.6)  # a whisper: better whole than gone
+        self.assertEqual(kokoro_worker.trim_tail(samples, self.RATE), samples)
+
+    def test_empty_and_tiny_inputs_do_not_crash(self):
+        self.assertEqual(kokoro_worker.trim_tail([], self.RATE), [])
+        self.assertEqual(kokoro_worker.trim_tail([0.1, -0.1], self.RATE), [0.1, -0.1])
+
+    def test_it_also_works_on_a_different_sample_rate(self):
+        samples = vowel(0.5, rate=16000) + breath(0.5, rate=16000)
+        self.assertLess(len(kokoro_worker.trim_tail(samples, 16000)), len(samples))
 
 
 class EngineTests(unittest.TestCase):
