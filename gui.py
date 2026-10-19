@@ -66,6 +66,7 @@ import gui_core
 import gui_icons
 import gui_settings
 import hands
+import kokoro_client
 import memory as memory_module
 import models
 import picker
@@ -124,6 +125,10 @@ PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Settings")
 # Saving one of these reloads her real voice; these change the speaking voice at once.
 RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_F0", "RVC_DEVICE")
 SPEAKER_KEYS = {"SPEAK_VOICE": "voice", "SPEAK_RATE": "rate", "SPEAK_VOLUME": "volume"}
+# The natural voice (Kokoro): switching it on or off starts or stops its process; the voice and speed go with every
+# sentence, so they work at once.
+KOKORO_KEYS = ("SPEAK_KOKORO",)
+KOKORO_CLIENT_KEYS = {"KOKORO_VOICE": "voice", "KOKORO_SPEED": "speed"}
 
 
 def make_style(fonts):
@@ -309,7 +314,7 @@ class JobView:
 
 class MainWindow(QMainWindow):
     def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None, rvc=None,
-                 settings_store=None, make_rvc=None):  # fmt: skip
+                 settings_store=None, make_rvc=None, kokoro=None, make_kokoro=None):  # fmt: skip
         super().__init__()
         self.engine = engine
         self.signals = signals
@@ -319,10 +324,12 @@ class MainWindow(QMainWindow):
         self.play = play or play_wake_sound  # called with no arguments when "hey Teto" is heard
         self.rvc = rvc  # rvc_client.RvcClient (her real voice), or None: the plain Windows voice only
         self._make_rvc = make_rvc or (lambda: build_rvc(signals.event.emit))  # a new one after its settings change
+        self.kokoro = kokoro  # kokoro_client.KokoroClient (the natural words), or None: the Windows voice speaks them
+        self._make_kokoro = make_kokoro or (lambda: build_kokoro(signals.event.emit))
         self.settings_store = settings_store or settings.Store(None)  # data/settings.json (None: kept nowhere)
         self.speaker = speaker or speech.Speaker(
             signals.event.emit, voice=config.SPEAK_VOICE, rate=config.SPEAK_RATE, volume=config.SPEAK_VOLUME,
-            converter=rvc,
+            converter=rvc, source=kokoro,
         )  # reads her chat replies aloud (speech.py)
         self._speaking = False  # the microphone is muted because Teto is talking
         self._speech_error = None  # the last speech problem shown (shown once, not at every reply)
@@ -637,11 +644,41 @@ class MainWindow(QMainWindow):
             self.add_line(f"(the real voice stopped, code {event.get('code')}"
                           f"{': ' + tail[-1] if tail else ''}; plain voice until it is back)", "note")  # fmt: skip
 
+    def start_kokoro(self):
+        """Load the natural voice in the background (a few seconds); until then the Windows voice speaks the words."""
+        if self.kokoro is None:
+            return
+        problem = self.kokoro.start()
+        if problem:
+            self.add_line(f"({problem}; the Windows voice speaks the words)", "note")
+
+    def on_kokoro(self, event):
+        """What the natural-voice worker reports (kokoro_client.KokoroClient events)."""
+        kind = event.get("event")
+        if kind == "loading":
+            self.add_line("(loading her natural voice, a few seconds; the Windows voice speaks until then)", "note")
+        elif kind == "ready":
+            self.add_line("(her natural voice is ready)", "note")
+        elif kind == "note":
+            self.add_line(f"({event.get('message', '')})", "note")
+        elif kind == "error":
+            self.add_line(f"(natural voice problem: {event.get('message', 'unknown')}; the Windows voice speaks the words)",
+                          "note")  # fmt: skip
+        elif kind == "exit" and event.get("current"):
+            tail = event.get("tail") or []
+            self.add_line(f"(the natural voice stopped, code {event.get('code')}"
+                          f"{': ' + tail[-1] if tail else ''}; the Windows voice speaks the words until it is back)",
+                          "note")  # fmt: skip
+
     def on_speech(self, event):
         """The speech process ended (speech.Speaker events)."""
-        if event.get("event") == "fallback":  # still talking, just not with her real voice
+        if event.get("event") == "fallback":  # still talking, just not with her best voice
             if self._speaking:
-                self.add_line(f"(her real voice is not ready: {event.get('message', '?')}; this one is the plain voice)", "note")
+                if event.get("voice") == "natural":
+                    self.add_line(f"(her natural voice is not ready: {event.get('message', '?')}; the Windows voice "
+                                  "speaks the words this time)", "note")  # fmt: skip
+                else:
+                    self.add_line(f"(her real voice is not ready: {event.get('message', '?')}; this one is the plain voice)", "note")
             return
         if not self._speaking:
             return  # a late report from speech that was stopped or replaced
@@ -1498,6 +1535,11 @@ class MainWindow(QMainWindow):
         for key, attribute in SPEAKER_KEYS.items():
             if key in changed:
                 setattr(self.speaker, attribute, getattr(config, key))
+        for key, attribute in KOKORO_CLIENT_KEYS.items():
+            if key in changed and self.kokoro is not None:
+                setattr(self.kokoro, attribute, getattr(config, key))
+        if any(key in changed for key in KOKORO_KEYS):
+            self.restart_kokoro()
         if any(key in changed for key in RVC_KEYS):
             self.restart_rvc()
         if any(settings.BY_KEY[key].when == settings.VOICE_ON for key in changed) and self.voice_button.isChecked():
@@ -1516,6 +1558,18 @@ class MainWindow(QMainWindow):
             self.add_line("(reloading her real voice with the new settings)", "note")
             self.start_rvc()
 
+    def restart_kokoro(self):
+        """The natural voice on or off, as in config now (on: a new client, loaded in the background)."""
+        if self.kokoro is not None:
+            self.kokoro.stop()
+        self.kokoro = self._make_kokoro() if config.SPEAK_KOKORO else None
+        if hasattr(self.speaker, "source"):
+            self.speaker.source = self.kokoro
+        if self.kokoro is None:
+            self.add_line("(her natural voice is off: the Windows voice speaks the words)", "note")
+        elif self.speak_button.isChecked():
+            self.start_kokoro()
+
     def test_voice(self):
         """One sentence with the settings in effect (the Test voice button), even when Speak is off."""
         self.say_aloud(gui_settings.TEST_SENTENCE)
@@ -1530,6 +1584,8 @@ class MainWindow(QMainWindow):
             self.on_speech(payload)
         elif kind == "rvc":
             self.on_rvc(payload)
+        elif kind == "kokoro":
+            self.on_kokoro(payload)
         elif kind == "notice":
             self.add_line(payload, "note")
         elif kind == "state":
@@ -1590,6 +1646,8 @@ class MainWindow(QMainWindow):
         self.speaker.stop()
         if self.rvc is not None:
             self.rvc.stop()
+        if self.kokoro is not None:
+            self.kokoro.stop()
         self.voice.stop()
         super().closeEvent(event)
 
@@ -1649,6 +1707,17 @@ def build_rvc(emit):
     )  # fmt: skip
 
 
+def build_kokoro(emit):
+    """Her natural voice (kokoro_client.py), or None when it is switched off in config.py."""
+    if not config.SPEAK_KOKORO:
+        return None
+    root = Path(__file__).resolve().parent
+    return kokoro_client.KokoroClient(
+        emit, root=root, model=root / config.KOKORO_MODEL, voices=root / config.KOKORO_VOICES,
+        voice=config.KOKORO_VOICE, speed=config.KOKORO_SPEED,
+    )  # fmt: skip
+
+
 def _main(argv):
     live = "--live" in argv
     store = settings.Store()  # made before the saved values are applied: it remembers config.py's defaults
@@ -1666,13 +1735,15 @@ def _main(argv):
             on_finish=automemory.job_hook(getattr(engine.session, "memory", None), lambda job_id: gui_core.JOB_BY_ID[job_id].title),
         )  # every finished job leaves a short note in her memory (automemory.py)
         window = MainWindow(engine, signals, live=live, runner=runner, rvc=build_rvc(signals.event.emit),
-                            settings_store=store)  # fmt: skip
+                            kokoro=build_kokoro(signals.event.emit), settings_store=store)  # fmt: skip
         for note in notes:
             window.add_line(f"(settings: {note})", "note")
         window.show()
         engine.refresh()
         if config.VOICE_AUTOSTART:
             window.start_voice()
+        if config.SPEAK and window.kokoro is not None:
+            window.start_kokoro()
         if config.SPEAK and window.rvc is not None:
             window.start_rvc()
         return app.exec()

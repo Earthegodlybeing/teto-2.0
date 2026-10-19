@@ -1177,3 +1177,148 @@ class RailIconTests(unittest.TestCase):
 
 def gui_engine(session):
     return FakeEngine(session=session)
+
+
+
+class FakeKokoro:
+    """Stands in for kokoro_client.KokoroClient."""
+
+    def __init__(self, problem=None):
+        self.problem = problem
+        self.starts = 0
+        self.stopped = 0
+        self.voice = "af_heart"
+        self.speed = 1.0
+
+    def start(self):
+        self.starts += 1
+        return self.problem
+
+    def stop(self):
+        self.stopped += 1
+        return True
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class NaturalVoiceTests(unittest.TestCase):
+    """Her natural speaking voice (Kokoro): loaded in the background, reported in the log, switched in Settings."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        before = {s.key: getattr(config, s.key) for s in settings.SETTINGS}  # Save changes config: put it back
+        self.addCleanup(lambda: [setattr(config, key, value) for key, value in before.items()])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "settings.json"
+        self.made = []
+
+    def make(self, kokoro=None, speaker=None, store=None):
+        def make_kokoro():
+            self.made.append(FakeKokoro())
+            return self.made[-1]
+
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(),
+                                play=lambda: None, speaker=speaker or FakeSpeaker(), kokoro=kokoro,
+                                make_kokoro=make_kokoro, settings_store=store)  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window
+
+    def test_without_it_starting_does_nothing(self):
+        window = self.make()
+        before = window.log_text()
+        window.start_kokoro()
+        self.assertEqual(window.log_text(), before)
+
+    def test_it_is_started_in_the_background(self):
+        kokoro = FakeKokoro()
+        self.make(kokoro).start_kokoro()
+        self.assertEqual(kokoro.starts, 1)
+
+    def test_a_start_problem_is_shown_and_the_windows_voice_stays(self):
+        window = self.make(FakeKokoro("the natural voice is not installed yet: run  python setup_kokoro.py  once"))
+        window.start_kokoro()
+        self.assertIn("setup_kokoro.py", window.log_text())
+        self.assertIn("Windows voice", window.log_text())
+
+    def test_its_events_are_told_in_plain_words(self):
+        window = self.make(FakeKokoro())
+        window.on_event("kokoro", {"event": "loading"})
+        window.on_event("kokoro", {"event": "ready", "voices": 54})
+        window.on_event("kokoro", {"event": "error", "message": "model broken"})
+        window.on_event("kokoro", {"event": "exit", "code": 1, "tail": ["boom"], "current": True})
+        window.on_event("kokoro", {"event": "exit", "code": 0, "tail": [], "current": False})  # an old worker: silent
+        text = window.log_text()
+        self.assertIn("loading her natural voice", text)
+        self.assertIn("natural voice is ready", text)
+        self.assertIn("natural voice problem: model broken", text)
+        self.assertIn("the natural voice stopped, code 1: boom", text)
+        self.assertEqual(text.count("stopped"), 1)
+
+    def test_a_natural_fallback_has_its_own_words_and_does_not_end_the_speech(self):
+        window = self.make(FakeKokoro())
+        voice = window.voice
+        window.on_event("lines", ["Teto > Hello"])
+        window.on_event("speech", {"event": "fallback", "voice": "natural", "message": "still loading"})
+        self.assertIn("natural voice is not ready: still loading", window.log_text())
+        self.assertEqual(voice.sent, ["mute"])
+        window.on_event("speech", {"event": "done"})
+        self.assertEqual(voice.sent, ["mute", "unmute"])
+
+    def test_closing_the_window_stops_the_worker(self):
+        kokoro = FakeKokoro()
+        self.make(kokoro).close()
+        self.assertEqual(kokoro.stopped, 1)
+
+    def test_the_default_speaker_gets_the_source(self):
+        kokoro = FakeKokoro()
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(),
+                                kokoro=kokoro)  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        self.assertIs(window.speaker.source, kokoro)
+
+    def test_the_config_builds_a_client_or_nothing(self):
+        client = gui.build_kokoro(lambda kind, event: None)
+        self.assertIsInstance(client, gui.kokoro_client.KokoroClient)
+        self.assertEqual((client.voice, client.speed), (config.KOKORO_VOICE, config.KOKORO_SPEED))
+        config.SPEAK_KOKORO = False
+        self.assertIsNone(gui.build_kokoro(lambda *a: None))
+
+    def test_a_new_voice_and_speed_reach_the_running_client_at_once(self):
+        kokoro, speaker = FakeKokoro(), FakeSpeaker()
+        window = self.make(kokoro, speaker, settings.Store(self.path))
+        page = window.settings_page
+        page.widgets["KOKORO_VOICE"].setCurrentIndex(page.widgets["KOKORO_VOICE"].findData("af_bella"))
+        page.widgets["KOKORO_SPEED"].setValue(1.2)
+        page.save()
+        self.assertEqual((kokoro.voice, kokoro.speed), ("af_bella", 1.2))
+        self.assertEqual(kokoro.stopped, 0)  # no reload for these
+        self.assertEqual(self.made, [])
+
+    def test_switching_it_off_stops_it_and_the_speaker_forgets_it(self):
+        kokoro, speaker = FakeKokoro(), FakeSpeaker()
+        speaker.source = kokoro
+        window = self.make(kokoro, speaker, settings.Store(self.path))
+        window.settings_page.widgets["SPEAK_KOKORO"].setChecked(False)
+        window.settings_page.save()
+        self.assertEqual(kokoro.stopped, 1)
+        self.assertIsNone(window.kokoro)
+        self.assertIsNone(speaker.source)
+        self.assertIn("natural voice is off", window.log_text())
+
+    def test_switching_it_on_makes_a_new_client_and_starts_it(self):
+        config.SPEAK_KOKORO = False  # it was off ...
+        speaker = FakeSpeaker()
+        speaker.source = None  # (the real Speaker has this attribute from the start)
+        window = self.make(None, speaker, settings.Store(self.path))
+        window.settings_page.widgets["SPEAK_KOKORO"].setChecked(True)
+        window.settings_page.save()  # ... and is switched on
+        self.assertEqual(len(self.made), 1)
+        self.assertIs(window.kokoro, self.made[0])
+        self.assertIs(speaker.source, self.made[0])
+        self.assertEqual(self.made[0].starts, 1)  # Speak is on, so it loads at once

@@ -1,16 +1,18 @@
 """speech.py - Teto talks: her chat replies are read aloud, with her real voice when it is ready.
 
 The Windows built-in voice (SAPI, System.Speech, a short hidden PowerShell process, no install) speaks the text. With a
-converter (rvc_client.RvcClient, her real Teto voice via RVC) the speech is written to a wave file, converted into the
-Teto voice and then played; when the converter cannot do it the plain voice is played instead. Every step is a process
-that can be killed, so she can be stopped at any moment.
+source (kokoro_client.KokoroClient, the natural offline voice Kokoro) that one speaks the words instead, and when it
+cannot (still loading, not installed, crashed) the Windows voice does. With a converter (rvc_client.RvcClient, her real
+Teto voice via RVC) the speech is written to a wave file, converted into the Teto voice and then played; when the
+converter cannot do it the unconverted voice is played instead. Every step is a process that can be killed, so she can
+be stopped at any moment.
 
   speakable(text)    what is worth saying: no smileys, markdown, code or links, cut after a full sentence
   chat_body(line)    "Teto > hello" -> "hello"; None for any line that is not a chat answer
   Speaker            say(text) / stop() / speaking; emit("speech", {"event": "done"|"error"|"fallback", ...})
   python speech.py "Hello"   say something with the plain voice (to hear whether the voice works)
 
-Honest limits: the plain voice sounds like Windows, not like Teto; it speaks English well and other languages badly
+Honest limits: the Windows voice sounds like Windows, not like Teto; it speaks English well and other languages badly
 (it only has the voices installed in Windows); the Teto voice keeps the wording and rhythm of the Windows voice; the
 text goes to PowerShell Base64-encoded, so nothing in a reply can become a command.
 """
@@ -150,14 +152,18 @@ class Speaker:
     With a `converter` (rvc_client.RvcClient: convert(source, target) raising an exception when it cannot) the
     Windows voice is written to a wave file, converted into the Teto voice and then played. When the converter
     cannot do it (still loading, crashed) the plain voice is played instead and {"event": "fallback", "message": ...}
-    is reported once per reason, so she is never silent because of the real voice."""
+    is reported once per reason, so she is never silent because of the real voice. A `source` (a client with
+    synthesize(text, target) raising an exception when it cannot) writes the wave file instead of the Windows voice;
+    when it cannot, the Windows voice writes it and {"event": "fallback", "voice": "natural", "message": ...} is
+    reported once per reason."""
 
     def __init__(self, emit, *, popen=subprocess.Popen, voice="Zira", rate=0, volume=100, converter=None,
-                 work_dir=None):  # fmt: skip
+                 source=None, work_dir=None):  # fmt: skip
         self._emit = emit
         self._popen = popen
         self.voice, self.rate, self.volume = voice, rate, volume
         self.converter = converter
+        self.source = source  # kokoro_client.KokoroClient: speaks the words instead of the Windows voice, when it can
         self._work_dir = work_dir
         self._proc = None
         self._job = None
@@ -176,7 +182,7 @@ class Speaker:
         if not spoken:
             return False
         self.stop()
-        if self.converter is not None:
+        if self.converter is not None or self.source is not None:
             job = _Job()
             with self._lock:
                 self._job = job
@@ -262,21 +268,46 @@ class Speaker:
                     pass
         self._finish(job, problem)
 
-    def _speak_through_converter(self, job, spoken, plain, teto):
-        """The problem (text) that ended it early, else None."""
+    def _cancelled(self, job):
+        with self._lock:
+            return job.cancelled
+
+    def _write_words(self, job, spoken, plain):
+        """Write the spoken sentence into `plain`: Kokoro when it can, else the Windows voice (said once per reason).
+        None when it is written, else the problem (text) that ended it."""
+        source = self.source
+        if source is not None:
+            try:
+                source.synthesize(spoken, plain)
+                return None
+            except Exception as exc:  # noqa: BLE001 - whatever goes wrong there, the Windows voice still speaks
+                reason = "natural: " + (str(exc) or type(exc).__name__)
+                if reason not in self._told:
+                    self._told.add(reason)
+                    self._emit("speech", {"event": "fallback", "voice": "natural", "message": reason[9:]})
+                if self._cancelled(job):
+                    return "stopped"
         ok, message = self._run(job, command(spoken, voice=self.voice, rate=self.rate, volume=self.volume,
                                              wav=str(plain)))  # fmt: skip
-        if not ok:
-            return message
+        return None if ok else message
+
+    def _speak_through_converter(self, job, spoken, plain, teto):
+        """The problem (text) that ended it early, else None."""
+        problem = self._write_words(job, spoken, plain)
+        if problem:
+            return problem
+        if self._cancelled(job):
+            return "stopped"
         playing = plain
-        try:
-            self.converter.convert(plain, teto)
-            playing = teto
-        except Exception as exc:  # noqa: BLE001 - whatever goes wrong there, the plain voice still speaks
-            reason = str(exc) or type(exc).__name__
-            if reason not in self._told:
-                self._told.add(reason)
-                self._emit("speech", {"event": "fallback", "message": reason})
+        if self.converter is not None:
+            try:
+                self.converter.convert(plain, teto)
+                playing = teto
+            except Exception as exc:  # noqa: BLE001 - whatever goes wrong there, the plain voice still speaks
+                reason = str(exc) or type(exc).__name__
+                if reason not in self._told:
+                    self._told.add(reason)
+                    self._emit("speech", {"event": "fallback", "message": reason})
         ok, message = self._run(job, play_command(playing))
         return None if ok else message
 

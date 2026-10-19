@@ -174,6 +174,16 @@ RVC_PITCH = 0  # half tones up (+) or down (-); the Windows voice is female, so 
 RVC_F0 = "rmvpe"  # pitch finder: "rmvpe" (best), "harvest", "crepe", "pm" (fastest)
 RVC_INDEX_RATE = 0.5  # 0..1: how much of her recorded voice colour is mixed in (higher = more Teto, more artefacts)
 
+# Her natural speaking voice (Dawid, 2026-10-19: "i would like a better thing than zira ... kokoro"): kokoro_client.py ->
+# kokoro_worker.py in .venv_kokoro, built once with  python setup_kokoro.py . Kokoro (offline, English, on the processor,
+# nothing leaves this PC) speaks the words with natural rhythm instead of the Windows voice above; RVC then makes it the
+# Teto voice. The Windows voice stays as the fallback (still loading, not installed, crashed).
+SPEAK_KOKORO = True  # False = the Windows voice speaks the words (no Kokoro process is started)
+KOKORO_MODEL = "voice_models/kokoro-v1.0.onnx"  # the two model files (setup_kokoro.py downloads them; git ignores the folder)
+KOKORO_VOICES = "voice_models/voices-v1.0.bin"
+KOKORO_VOICE = "af_heart"  # af_heart, af_bella, af_nicole, af_sarah, af_sky ... (a = American, b = British; f = female)
+KOKORO_SPEED = 1.0  # 0.5 (slow) .. 2.0 (fast)
+
 # AI Stacks (aistack.py, the AI Stacks page of the window; Dawid, 2026-10-18): a team of models, coordinated by code.
 # Teto talks to you, Miku is the controller, the others are specialists. The page can change the routes, switch models
 # off and set "ask first"; those choices are kept in data/aistack.json and win over the defaults below.

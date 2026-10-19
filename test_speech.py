@@ -401,5 +401,163 @@ class TetoVoiceTests(unittest.TestCase):
         self.assertEqual(self.procs, [])
 
 
+class FakeSource:
+    """Stands in for kokoro_client.KokoroClient: synthesize(text, target) writes a file or raises."""
+
+    def __init__(self, fail=None, hold=None):
+        self.fail = fail
+        self.hold = hold  # a threading.Event the call waits for (to stop her while Kokoro is still working)
+        self.calls = []
+
+    def synthesize(self, text, target):
+        self.calls.append((text, str(target)))
+        if self.hold is not None:
+            self.hold.wait(5)
+        if self.fail:
+            raise RuntimeError(self.fail)
+        with open(target, "wb") as handle:
+            handle.write(b"kokoro")
+
+
+class NaturalVoiceTests(unittest.TestCase):
+    """Kokoro writes the words, the Windows voice only steps in when it cannot (fake processes everywhere)."""
+
+    def setUp(self):
+        self.events = []
+        self.cond = threading.Condition()
+        self.procs = []
+        self.programs = []
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def emit(self, kind, event):
+        with self.cond:
+            self.events.append((kind, event))
+            self.cond.notify_all()
+
+    def popen(self, argv, **kwargs):
+        with self.cond:
+            proc = FakeProc()
+            self.procs.append(proc)
+            self.programs.append(base64.b64decode(argv[-1]).decode("utf-16-le"))
+            self.cond.notify_all()
+        return proc
+
+    def speaker(self, source, converter=None):
+        return speech.Speaker(self.emit, popen=self.popen, source=source, converter=converter, work_dir=self.folder)
+
+    def wait_for_procs(self, count):
+        with self.cond:
+            self.assertTrue(self.cond.wait_for(lambda: len(self.procs) >= count, 5), self.programs)
+
+    def wait_for_events(self, count):
+        with self.cond:
+            self.assertTrue(self.cond.wait_for(lambda: len(self.events) >= count, 5), self.events)
+
+    def quiet(self):
+        threading.Event().wait(0.2)
+
+    def test_kokoro_writes_the_words_and_the_windows_voice_is_not_used(self):
+        source, converter = FakeSource(), FakeConverter()
+        speaker = self.speaker(source, converter)
+        self.assertTrue(speaker.say("Hello there"))
+        self.wait_for_procs(1)  # the player: no PowerShell step wrote the words
+        self.assertNotIn("SetOutputToWaveFile", self.programs[0])
+        self.assertIn("SoundPlayer", self.programs[0])
+        self.assertEqual(source.calls[0][0], "Hello there.")
+        self.assertEqual(converter.calls[0][0], source.calls[0][1])  # RVC converts what Kokoro wrote
+        self.assertIn(f"SoundPlayer('{converter.calls[0][1]}')", self.programs[0])
+        self.procs[0].finish()
+        self.wait_for_events(1)
+        self.assertEqual(self.events, [("speech", {"event": "done"})])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_kokoro_without_a_converter_plays_its_own_file(self):
+        source = FakeSource()
+        speaker = self.speaker(source)
+        speaker.say("Hello there")
+        self.wait_for_procs(1)
+        self.assertIn(f"SoundPlayer('{source.calls[0][1]}')", self.programs[0])
+        self.procs[0].finish()
+        self.wait_for_events(1)
+        self.assertEqual(self.events, [("speech", {"event": "done"})])
+
+    def test_when_kokoro_cannot_the_windows_voice_writes_the_words_and_it_is_said_once(self):
+        source, converter = FakeSource(fail="the natural voice is still loading"), FakeConverter()
+        speaker = self.speaker(source, converter)
+        speaker.say("First one")
+        self.wait_for_procs(1)
+        self.assertIn("SetOutputToWaveFile", self.programs[0])  # the Windows voice wrote the words
+        self.procs[0].finish()
+        self.wait_for_procs(2)  # ... RVC still converted them, then the player
+        self.assertEqual(len(converter.calls), 1)
+        self.procs[1].finish()
+        self.wait_for_events(2)
+        self.assertEqual(self.events[0], ("speech", {"event": "fallback", "voice": "natural",
+                                                     "message": "the natural voice is still loading"}))  # fmt: skip
+        self.assertEqual(self.events[1], ("speech", {"event": "done"}))
+        speaker.say("Second one")
+        self.wait_for_procs(3)
+        self.procs[2].finish()
+        self.wait_for_procs(4)
+        self.procs[3].finish()
+        self.wait_for_events(3)
+        self.assertEqual(self.events[2], ("speech", {"event": "done"}))  # no second note for the same reason
+
+    def test_a_new_reason_is_said_again(self):
+        source = FakeSource(fail="the natural voice is still loading")
+        speaker = self.speaker(source)
+        speaker.say("One")
+        self.wait_for_procs(1)
+        self.procs[0].finish()
+        self.wait_for_procs(2)
+        self.procs[1].finish()
+        self.wait_for_events(2)
+        source.fail = "the natural voice stopped"
+        speaker.say("Two")
+        self.wait_for_procs(3)
+        self.procs[2].finish()
+        self.wait_for_procs(4)
+        self.procs[3].finish()
+        self.wait_for_events(4)
+        self.assertEqual([e["message"] for _, e in self.events if e["event"] == "fallback"],
+                         ["the natural voice is still loading", "the natural voice stopped"])  # fmt: skip
+
+    def test_nothing_is_spoken_twice_when_both_voices_fail(self):
+        speaker = self.speaker(FakeSource(fail="no model"))
+        speaker.say("Hello")
+        self.wait_for_procs(1)
+        self.procs[0].finish(1, b"no voice installed\n")
+        self.wait_for_events(2)
+        self.assertEqual(self.events[0][1]["event"], "fallback")
+        self.assertEqual(self.events[1], ("speech", {"event": "error", "message": "no voice installed"}))
+
+    def test_stop_while_kokoro_is_working_ends_everything_quietly(self):
+        hold = threading.Event()
+        source, converter = FakeSource(hold=hold), FakeConverter()
+        speaker = self.speaker(source, converter)
+        speaker.say("Hello")
+        for _ in range(100):  # wait until the call is inside Kokoro
+            if source.calls:
+                break
+            self.quiet()
+        self.assertTrue(speaker.stop())
+        hold.set()
+        self.quiet()
+        self.assertEqual(self.events, [])
+        self.assertEqual(converter.calls, [])  # no wasted conversion for a sentence nobody waits for
+        self.assertEqual(self.procs, [])  # nothing was played
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_without_a_source_and_a_converter_the_old_way_is_used(self):
+        speaker = self.speaker(None)
+        speaker.say("Hello")
+        self.wait_for_procs(1)
+        self.assertIn("$s.Speak($t)", self.programs[0])  # speaks straight to the speakers, as before
+        self.assertNotIn("SetOutputToWaveFile", self.programs[0])
+        self.procs[0].finish()
+
+
 if __name__ == "__main__":
     unittest.main()
