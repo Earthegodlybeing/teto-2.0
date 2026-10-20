@@ -128,7 +128,11 @@ SETTINGS = (
             "blips on breaths and croaky sentence ends.", when=RVC_RELOAD),
     Setting("RVC_FIX_SQUEAKS", "Teto speaking", "Repair squeaks (whistles on breaths and s/h sounds)", "bool",
             "Her model was trained on singing, so it sometimes whistles where the spoken words have no note. This "
-            "puts the spoken sound back there (or turns a squeak over a note down).", when=RVC_RELOAD),
+            "puts the spoken sound back there (or turns a squeak over a note down). Off by default: Emma's voice "
+            "can be heard through it.", when=RVC_RELOAD),
+    Setting("RVC_PITCH_CEILING", "Teto speaking", "High-note ceiling (Hz, 0 = off)", "int",
+            "Very high emotional notes glitch or sound out of breath in her voice: notes above this are softly held "
+            "down (the melody stays). 380 suits very emotional speech; 0 for lively.", 0, 800, when=RVC_RELOAD),
     Setting("RVC_F0", "Teto speaking", "Pitch finder", "choice", "rmvpe is the best; pm the fastest.",
             choices=(("rmvpe", "rmvpe (best)"), ("harvest", "harvest"), ("crepe", "crepe"), ("pm", "pm (fastest)")),
             when=RVC_RELOAD),

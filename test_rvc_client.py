@@ -150,6 +150,12 @@ class ClientTests(unittest.TestCase):
         self.client(fix_squeaks=False).start()
         self.assertIn("--no-fix-squeaks", self.argv)
 
+    def test_a_pitch_ceiling_is_passed_only_when_set(self):
+        self.client().start()
+        self.assertNotIn("--pitch-ceiling", self.argv)
+        self.client(pitch_ceiling=380).start()
+        self.assertEqual(self.argv[self.argv.index("--pitch-ceiling") + 1], "380.0")
+
     def test_it_is_not_ready_until_the_worker_says_so(self):
         client = self.client()
         client.start()

@@ -176,7 +176,10 @@ RVC_INDEX_RATE = 0.5  # 0..1: how much of her recorded voice colour is mixed in 
 RVC_RMS_MIX = 0.25  # 0..1: 0 keeps the loudness of the spoken words (quiet breaths and sentence ends stay quiet), 1 uses her own
 RVC_PROTECT = 0.33  # 0..0.5: below 0.5 keeps more of the spoken breaths and consonants (0.5 = OFF, 0.33 = the library's)
 RVC_STEADY_PITCH = True  # repair the pitch finder's mistakes (octave jumps, blips on breaths and croaks) before converting
-RVC_FIX_SQUEAKS = True  # after converting: where she whistles over a breath or "s"/"h", the spoken sound is put back
+RVC_FIX_SQUEAKS = False  # after converting: where she whistles over a breath or "s"/"h", the spoken sound is put back
+# (off: Dawid heard Emma's voice sneak in through it - "the old way is better")
+RVC_PITCH_CEILING = 0  # Hz, 0 = off: notes above this are softly held down (her model was trained on a limited sung
+# range, so very high emotional notes glitch); Dawid liked 380 for very emotional speech, off for lively
 
 # Her natural speaking voice (Dawid, 2026-10-19: "i would like a better thing than zira ... kokoro"): kokoro_client.py ->
 # kokoro_worker.py in .venv_kokoro, built once with  python setup_kokoro.py . Kokoro (offline, English, on the processor,
@@ -190,7 +193,7 @@ KOKORO_SPEED = 1.0  # 0.5 (slow) .. 2.0 (fast)
 KOKORO_END_FADE = 0.3  # seconds: the end of each sentence fades out (its croak and breath would squeak/gurgle in RVC)
 # Words Kokoro reads the English way but should say differently: the word -> a spelling that sounds right (whole words,
 # any case). Dawid, 2026-10-19: "dawid sounds like down wit".
-KOKORO_SAY_AS = {"Dawid": "Dahvid"}
+KOKORO_SAY_AS = {"Dawid": "David"}  # Dawid 2026-10-20: "just put david" (the Teto voice fixes the rest)
 
 # Her emotional speaking voice (chatterbox_client.py -> chatterbox_worker.py in its own venv, made 2026-10-20 outside
 # the repo). It copies the reference clip (Kokoro's Emma) and speaks with emotion; RVC then makes it Teto. It needs

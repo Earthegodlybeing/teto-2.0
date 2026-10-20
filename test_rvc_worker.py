@@ -204,6 +204,19 @@ class CleanPitchTests(unittest.TestCase):
         self.assertEqual(middle, round((mel - low) * 254 / (high - low) + 1))
 
 
+class SoftCeilingTests(unittest.TestCase):
+    def test_notes_above_the_knee_are_held_softly_and_keep_their_order(self):
+        track = [0.0, 300.0, 380.0, 500.0, 700.0, 0.0]
+        held, changed = rvc_worker.soft_ceiling(track, 380)
+        self.assertEqual(held[:3], [0.0, 300.0, 380.0])  # at or below the knee: untouched, silence stays silence
+        self.assertEqual(changed, 2)
+        self.assertAlmostEqual(held[3], 380 * (500 / 380) ** 0.3, places=6)
+        self.assertTrue(380 < held[3] < held[4] < 460)  # still rising, but only a little
+
+    def test_off_changes_nothing(self):
+        self.assertEqual(rvc_worker.soft_ceiling([200, 900], 0), ([200.0, 900.0], 0))
+
+
 @unittest.skipIf(np is None, "numpy is not installed here")
 class FixSqueaksTests(unittest.TestCase):
     RATE, SOURCE_RATE = 40000, 24000
@@ -261,6 +274,8 @@ class ArgumentTests(unittest.TestCase):
         self.assertFalse(rvc_worker.parse(["--no-steady-pitch"]).steady_pitch)
         self.assertTrue(args.fix_squeaks)
         self.assertFalse(rvc_worker.parse(["--no-fix-squeaks"]).fix_squeaks)
+        self.assertEqual(args.pitch_ceiling, 0.0)
+        self.assertEqual(rvc_worker.parse(["--pitch-ceiling", "380"]).pitch_ceiling, 380.0)
 
     def test_loudness_and_protection_can_be_set(self):
         args = rvc_worker.parse(["--rms-mix-rate", "0", "--protect", "0.5"])

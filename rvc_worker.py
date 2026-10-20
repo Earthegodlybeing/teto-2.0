@@ -45,6 +45,7 @@ SQUEAK_TONAL = 0.55  # ... and steady like a whistle (autocorrelation 0..1)
 SQUEAK_RATIO = 1.6  # ... and, where the source has a note, this much above that note (after the pitch shift)
 SOURCE_VOICED = 0.5  # a source frame this steady has a note
 SQUEAK_DIM = 0.1  # a squeak over a sung note is turned down to this; over a breath/consonant the source sound is used
+CEILING_SOFTNESS = 0.3  # above the ceiling a note rises only this much (in log pitch): 500 Hz -> 413 with 380 Hz
 SELFTEST_TEXT = "Hi! I'm Teto. This is my real voice, running on your graphics card."
 
 
@@ -116,6 +117,24 @@ def clean_pitch(values, *, min_run=PITCH_MIN_RUN, window=PITCH_WINDOW, jump=PITC
             result[number] = middle
             changed += 1
     return result, changed
+
+
+def soft_ceiling(values, knee, softness=CEILING_SOFTNESS):
+    """The pitch track (Hz, 0 = none) with notes above `knee` held softly below it -> (list, frames changed).
+
+    Her model was trained on sung syllables in a limited range, so very high notes (an excited or loud line, after the
+    pitch shift) glitch or sound out of breath. A note above the knee keeps rising, but only knee * (f / knee) ** softness
+    (380 Hz knee: 500 -> 413, 700 -> 455), so the melody stays and the extremes go. 0 = off."""
+    if not knee or knee <= 0:
+        return [float(v) for v in values], 0
+    out, changed = [], 0
+    for value in values:
+        value = float(value)
+        if value > knee:
+            value = knee * (value / knee) ** softness
+            changed += 1
+        out.append(value)
+    return out, changed
 
 
 def coarse_pitch(f0):
@@ -206,7 +225,7 @@ class Engine:
     """The loaded Teto voice. convert(source, target) writes a wave file."""
 
     def __init__(self, model, index, *, device, f0="rmvpe", pitch=0, index_rate=0.5, rms_mix_rate=DEFAULT_RMS_MIX,
-                 protect=DEFAULT_PROTECT, steady_pitch=True, fix_squeaks=True):  # fmt: skip
+                 protect=DEFAULT_PROTECT, steady_pitch=True, fix_squeaks=True, pitch_ceiling=0):  # fmt: skip
         import torch
         from rvc_python.infer import RVCInference
 
@@ -227,11 +246,14 @@ class Engine:
         self.pitch_fixed = 0  # frames clean_pitch changed in the last conversion
         self.repair_squeaks = fix_squeaks
         self.squeaks_fixed = 0  # frames fix_squeaks repaired in the last conversion
-        if steady_pitch:
-            self._steady_pitch()
+        self.pitch_ceiling = float(pitch_ceiling or 0)
+        self.notes_held = 0  # frames soft_ceiling held down in the last conversion
+        if steady_pitch or self.pitch_ceiling:
+            self._steady_pitch(steady_pitch)
 
-    def _steady_pitch(self):
-        """Run clean_pitch on every pitch track the library finds, before the voice model uses it."""
+    def _steady_pitch(self, steady=True):
+        """Run clean_pitch (when `steady`) and soft_ceiling (when a ceiling is set) on every pitch track the library
+        finds (already shifted by the pitch setting), before the voice model uses it."""
         import numpy as np
 
         pipeline = self.rvc.vc.pipeline
@@ -239,8 +261,10 @@ class Engine:
 
         def get_f0(*args, **kwargs):
             _, f0 = find(*args, **kwargs)
-            cleaned, changed = clean_pitch(f0.tolist())
+            cleaned, changed = clean_pitch(f0.tolist()) if steady else (f0.tolist(), 0)
             self.pitch_fixed += changed
+            cleaned, held = soft_ceiling(cleaned, self.pitch_ceiling)
+            self.notes_held += held
             return np.asarray(coarse_pitch(cleaned), dtype=np.int32), np.asarray(cleaned, dtype=f0.dtype)
 
         pipeline.get_f0 = get_f0
@@ -251,6 +275,7 @@ class Engine:
 
         rvc = self.rvc
         self.pitch_fixed = 0
+        self.notes_held = 0
         result = rvc.vc.vc_single(
             sid=0, input_audio_path=str(source), f0_up_key=rvc.f0up_key, f0_file="", f0_method=rvc.f0method,
             file_index=self.index, file_index2="", index_rate=rvc.index_rate, filter_radius=rvc.filter_radius,
@@ -318,7 +343,8 @@ def handle(engine, line):
         return "error", {"id": ident, "message": f"{type(exc).__name__}: {exc}"}
     return "done", {"id": ident, "seconds": round(time.monotonic() - started, 2), "out": str(target),
                     "pitch_fixed": getattr(engine, "pitch_fixed", 0),
-                    "squeaks_fixed": getattr(engine, "squeaks_fixed", 0)}  # fmt: skip
+                    "squeaks_fixed": getattr(engine, "squeaks_fixed", 0),
+                    "notes_held": getattr(engine, "notes_held", 0)}  # fmt: skip
 
 
 def serve(engine, lines, send=emit):
@@ -383,6 +409,8 @@ def parse(argv):
                         help="0 follows the loudness of the input, 1 the converter's own")
     parser.add_argument("--protect", type=float, default=DEFAULT_PROTECT,
                         help="0 .. 0.5: below 0.5 keeps more of the spoken breaths and consonants (0.5 = off)")
+    parser.add_argument("--pitch-ceiling", type=float, default=0.0,
+                        help="Hz: notes above it are softly held down (very high emotional notes glitch); 0 = off")
     parser.add_argument("--no-fix-squeaks", dest="fix_squeaks", action="store_false",
                         help="keep the model's whistles on breaths and consonants (see fix_squeaks)")
     parser.add_argument("--no-steady-pitch", dest="steady_pitch", action="store_false",
@@ -425,7 +453,8 @@ def main(argv=None):
     try:
         engine = Engine(args.model, args.index, device=device, f0=args.f0, pitch=args.pitch,
                         index_rate=args.index_rate, rms_mix_rate=args.rms_mix_rate, protect=args.protect,
-                        steady_pitch=args.steady_pitch, fix_squeaks=args.fix_squeaks)  # fmt: skip
+                        steady_pitch=args.steady_pitch, fix_squeaks=args.fix_squeaks,
+                        pitch_ceiling=args.pitch_ceiling)  # fmt: skip
         warm_up(engine)
     except Exception as exc:  # noqa: BLE001 - reported, not a traceback wall
         if is_out_of_memory(exc) and device != "cpu":

@@ -125,7 +125,7 @@ COMMANDS = (  # chips under the message box: they put the command into the box, 
 PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Settings")
 # Saving one of these reloads her real voice; these change the speaking voice at once.
 RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_RMS_MIX", "RVC_PROTECT", "RVC_STEADY_PITCH", "RVC_FIX_SQUEAKS",
-            "RVC_F0", "RVC_DEVICE")
+            "RVC_PITCH_CEILING", "RVC_F0", "RVC_DEVICE")
 SPEAKER_KEYS = {"SPEAK_VOICE": "voice", "SPEAK_RATE": "rate", "SPEAK_VOLUME": "volume"}
 # The natural voice (Kokoro): switching it on or off starts or stops its process; the voice and speed go with every
 # sentence, so they work at once.
@@ -1780,7 +1780,7 @@ def build_rvc(emit):
         emit, root=root, model=root / config.RVC_MODEL, index=root / config.RVC_INDEX, device=config.RVC_DEVICE,
         f0=config.RVC_F0, pitch=config.RVC_PITCH, index_rate=config.RVC_INDEX_RATE,
         rms_mix_rate=config.RVC_RMS_MIX, protect=config.RVC_PROTECT, steady_pitch=config.RVC_STEADY_PITCH,
-        fix_squeaks=config.RVC_FIX_SQUEAKS,
+        fix_squeaks=config.RVC_FIX_SQUEAKS, pitch_ceiling=config.RVC_PITCH_CEILING,
     )  # fmt: skip
 
 

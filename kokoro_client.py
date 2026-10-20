@@ -9,7 +9,7 @@ Standard library only, because it lives in the main environment (the heavy parts
     .ready                   True when a sentence can be asked for now
     .voice / .speed          sent with every request, so changing them needs no restart
     .fade                    seconds the end of each sentence fades out (sent with every request)
-    .say_as                  {"Dawid": "Dahvid"}: words Kokoro must say differently (it reads names the English way)
+    .say_as                  {"Dawid": "David"}: words Kokoro must say differently (it reads names the English way)
     .synthesize(text, dst)   blocks until the file is written; raises KokoroError when it cannot (callers then keep
                              the Windows voice, so Teto is never silent because of this)
 """
