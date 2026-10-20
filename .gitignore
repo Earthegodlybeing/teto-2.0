@@ -136,3 +136,4 @@ data/
 voice_models/
 .venv_rvc/
 .venv_kokoro/
+_to_delete/
