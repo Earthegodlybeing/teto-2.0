@@ -79,6 +79,13 @@ class GateTests(unittest.TestCase):
         self.assertFalse(gate("open https://web.whatsapp.com in the Teto browser"))
         self.assertFalse(gate("do something odd"))
 
+    def test_no_cap_by_default(self):
+        gate = wa.WhatsAppGate(lambda: wa.HOST, say=lambda _: None)
+        self.assertIsNone(wa.MAX_REPLIES)
+        for _ in range(60):  # far more than the old 20
+            gate.approve()
+            self.assertTrue(gate("press enter"))
+
     def test_the_send_cap(self):
         gate = wa.WhatsAppGate(lambda: wa.HOST, say=lambda _: None, max_sends=1)
         gate.approve()
@@ -181,6 +188,25 @@ class WatchTests(unittest.TestCase):
         page = FakePage(chat(msg("false_1", "in", "a")), chat(msg("false_2", "in", "b")))
         sent, _, _ = self.run_watch(page, [("send", "x"), ("send", "y")], max_replies=1)
         self.assertEqual(sent, 1)
+
+    def test_without_a_cap_every_new_message_is_answered_until_the_time_is_over(self):
+        # Dawid 2026-10-20: "reply to unlimited messages until the time goes out" (the old cap was 20 per run)
+        clock = Clock()
+        states = []
+        for number in range(25):
+            states += [chat(msg(f"false_{number}", "in", f"m{number}"))] * 2  # one read to look, one right before sending
+        page = TimedPage(clock, *states)
+        sent, asked, _ = self.run_watch(page, [("send", f"r{n}") for n in range(25)], clock=clock, gap=20, minutes=60)
+        self.assertEqual((sent, len(page.sent)), (25, 25))
+
+    def test_the_time_still_ends_an_uncapped_run(self):
+        clock = Clock()
+        states = []
+        for number in range(25):
+            states += [chat(msg(f"false_{number}", "in", f"m{number}"))] * 2
+        page = TimedPage(clock, *states)
+        sent, _, _ = self.run_watch(page, [("send", f"r{n}") for n in range(25)], clock=clock, gap=20, minutes=2)
+        self.assertLess(sent, 25)  # 2 minutes at 20 s apart: about 6 sends, not all 25
 
     def test_a_chat_switch_stops_the_run(self):
         page = FakePage(chat(msg("false_1", "in", "hi")), chat(msg("false_2", "in", "yo"), title="Bob"))

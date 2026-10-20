@@ -18,6 +18,7 @@ import queue
 import sys
 import threading
 import time
+from pathlib import Path
 
 import voice_core as core
 
@@ -97,8 +98,30 @@ def microphone_blocks(sounddevice, device, stop=lambda: False):
                 yield time.monotonic(), None
 
 
-def load_transcriber(model_name, language):
-    """A function bytes -> text, backed by faster-whisper on the CPU (int8)."""
+GATE_LOG_LIMIT = 200_000  # bytes: the gate log starts again when it gets bigger
+
+
+def write_gate_log(path, line, *, now=time.strftime):
+    """One line in the gate log (never speech text of sentences that were dropped). Never raises."""
+    if path is None:
+        return
+    try:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file() and path.stat().st_size > GATE_LOG_LIMIT:
+            path.unlink()
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{now('%Y-%m-%d %H:%M:%S')} {line}\n")
+    except OSError:
+        pass
+
+
+def load_transcriber(model_name, language, *, english_only=False, gate_log=None):
+    """A function bytes -> text, backed by faster-whisper on the CPU (int8).
+
+    With english_only (and language "en") a sentence that looks like a call for Teto, or that arrives while she waits
+    for a command (transcribe.waiting() says so), must also pass voice_core.gate: Vietnamese talk never wakes her.
+    """
     import numpy
     from faster_whisper import WhisperModel
 
@@ -110,8 +133,20 @@ def load_transcriber(model_name, language):
             audio, language=None if language == "auto" else language, beam_size=1, vad_filter=False,
             condition_on_previous_text=False, initial_prompt=PROMPT, temperature=0.0,
         )  # fmt: skip
-        return " ".join(segment.text.strip() for segment in segments).strip()
+        parts = list(segments)
+        text = " ".join(part.text.strip() for part in parts).strip()
+        if not (english_only and language == "en"):
+            return text
+        letters = sum(len(part.text) for part in parts)
+        logprob = sum(part.avg_logprob * len(part.text) for part in parts) / letters if letters else None
+        kept, why, detail = core.gate(text, lambda: model.detect_language(audio)[2], logprob, waiting=transcribe.waiting())
+        if why:
+            write_gate_log(gate_log, f"ignored ({why}): {detail}")
+        elif kept and core.find_wake(kept, needs_hey=False) is not None:
+            write_gate_log(gate_log, f"call heard: {kept!r} ({detail})")
+        return kept
 
+    transcribe.waiting = lambda: False  # the loop below sets it: True while she waits for the command
     return transcribe
 
 
@@ -157,6 +192,9 @@ def _main(argv):
     parser.add_argument("--list-devices", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--no-hey", action="store_true", help='accept just "Teto, ..." without "hey"')
+    parser.add_argument("--english-only", action="store_true",
+                        help="a sentence that sounds like Vietnamese can never wake her or become a command")
+    parser.add_argument("--gate-log", default=None, help="file for one line per call that was heard or dropped (no speech text of dropped ones)")
     parser.add_argument("--control", action="store_true", help="read mute/unmute lines from stdin (the window does)")
     args = parser.parse_args(argv)
 
@@ -176,7 +214,7 @@ def _main(argv):
     try:
         device = pick_device(sounddevice, args.device)
         emit({"event": "loading", "model": args.model})
-        transcribe = load_transcriber(args.model, args.language)
+        transcribe = load_transcriber(args.model, args.language, english_only=args.english_only, gate_log=args.gate_log)
     except ImportError as exc:
         emit({"event": "error", "message": f"a speech package is missing in the voice venv ({exc}): run setup_voice.py"})
         return 1
@@ -190,6 +228,8 @@ def _main(argv):
         selftest(sounddevice, device, transcribe)
         return 0
     flow = core.WakeFlow(wait=args.wait, needs_hey=not args.no_hey)
+    if hasattr(transcribe, "waiting"):
+        transcribe.waiting = lambda: flow.waiting
     segmenter = core.Segmenter(RATE, min_level=args.level)
     control = Control()
     if args.control:

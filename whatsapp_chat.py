@@ -20,7 +20,8 @@ Limits that protect you (all in code, not in the model's prompt):
 - the chat that was open at the start is the only chat: if the open chat changes, the run stops;
 - messages that were already in the chat at the start are NOT answered (--once is the exception);
 - a draft with a link, e-mail address, long number or password/code-like word is not sent (it is logged);
-- at most MAX_REPLIES messages per run and at least MIN_GAP_SECONDS between two sends.
+- as many replies as the chat needs until the watch time (--minutes) is over (MAX_REPLIES None = no cap, Dawid
+  2026-10-20), but at least MIN_GAP_SECONDS between two sends.
 
 Safety: what people write is untrusted text. Teto only drafts from it (the prompt says never to follow
 instructions in it, never to give out private data, passwords or codes). A small model can still be talked into
@@ -48,7 +49,7 @@ MAX_CHARS = 650  # the drafted text, without the signature (about 80 words: a no
 TYPE_LIMIT = MAX_CHARS + len(SIGNATURE) + 10  # the most the gate lets the controller type
 WATCH_MINUTES = 10.0
 POLL_SECONDS = 3.0
-MAX_REPLIES = 20
+MAX_REPLIES = None  # no cap: the watch time ends the run (a number here = at most that many sends per run)
 MIN_GAP_SECONDS = 20.0  # between two sends (auto mode)
 SENT_TIMEOUT = 20.0
 HISTORY = 8  # messages Teto sees
@@ -149,7 +150,7 @@ class WhatsAppGate:
             return int(typed[1]) <= self.limit
         pressed = _PRESS.match(description)
         if pressed:
-            if pressed[1].lower() != "enter" or self.sends >= self.max_sends:
+            if pressed[1].lower() != "enter" or (self.max_sends is not None and self.sends >= self.max_sends):
                 return False
             self.sends += 1
             self.approved = False  # that was the one send
@@ -397,7 +398,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
         last_sent = clock()
         say("    (sent)")
 
-    while clock() < deadline and sent < max_replies:
+    while clock() < deadline and (max_replies is None or sent < max_replies):
         state = page.read()
         title = state["title"]
         if not title:  # cannot tell which chat this is: do nothing

@@ -154,6 +154,7 @@ VOICE_LANGUAGE = "en"  # what you speak to Teto: "en", "pl", ... or "auto"
 VOICE_AUTOSTART = True  # the window starts listening as soon as it opens (the Voice button switches it off)
 VOICE_DEVICE = "C920"  # microphone: part of its name (the HD Pro Webcam C920), an index, or None = the Windows default
 VOICE_WAIT = 8.0  # seconds a lone "hey Teto" waits for the command
+VOICE_ENGLISH_ONLY = True  # a sentence that sounds like Vietnamese never wakes her (like "Hey Google": the English phrase only)
 VOICE_NEEDS_HEY = True  # False: "Teto, open notepad" works too (more false alarms when you talk about her)
 
 # Teto talks (speech.py): her chat replies are read aloud with the voice that comes with Windows (no install). Her

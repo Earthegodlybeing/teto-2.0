@@ -145,6 +145,9 @@ SETTINGS = (
     Setting("VOICE_LANGUAGE", "Listening (hey Teto)", "Language you speak to her", "choice", "",
             choices=(("en", "English"), ("pl", "Polish"), ("vi", "Vietnamese"), ("de", "German"),
                      ("auto", "Find out by itself")), when=VOICE_ON),
+    Setting("VOICE_ENGLISH_ONLY", "Listening (hey Teto)", "Ignore Vietnamese speech (only the English \"hey Teto\")", "bool",
+            "On: a sentence that sounds like Vietnamese can never wake her or become a command. "
+            "logs/voice_gate.log says what was dropped.", when=VOICE_ON),
     Setting("VOICE_MODEL", "Listening (hey Teto)", "Speech model", "choice",
             "Bigger understands better but answers slower (it runs on the processor).",
             choices=(("tiny", "tiny (fastest)"), ("base", "base"), ("small", "small (best)")), when=VOICE_ON),

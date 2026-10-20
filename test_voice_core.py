@@ -54,6 +54,13 @@ class WakeTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(vc.find_wake(text))
 
+    def test_vietnamese_everyday_words_are_not_a_greeting(self):
+        # "hay" and "hãy" are common Vietnamese words: they must not start a call (Dawid 2026-10-20)
+        for text in ("hay teto open notepad", "hay, tito", "hei teto open notepad", "hãy teto"):
+            with self.subTest(text=text):
+                self.assertIsNone(vc.find_wake(text))
+        self.assertIsNotNone(vc.find_wake("Hey Teto"))
+
     def test_the_name_alone_counts_only_when_hey_is_not_needed(self):
         self.assertIsNone(vc.find_wake("Teto open notepad"))
         self.assertEqual(vc.find_wake("Teto open notepad", needs_hey=False).command, "open notepad")
@@ -71,6 +78,88 @@ class WakeTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(vc.is_noise(text))
         self.assertFalse(vc.is_noise("open notepad"))
+
+
+class EnglishOnlyTests(unittest.TestCase):
+    """Vietnamese talk must never wake her (Dawid 2026-10-20), like "Hey Google" only answers the English phrase."""
+
+    VIETNAMESE = [("vi", 0.91), ("en", 0.04), ("th", 0.02)]
+    ENGLISH = [("en", 0.93), ("vi", 0.02)]
+
+    def gate(self, text, probs, logprob=-0.4, **options):
+        asked = []
+
+        def language():
+            asked.append(True)
+            return probs
+
+        result = vc.gate(text, language, logprob, **options)
+        return result, bool(asked)
+
+    def test_a_vietnamese_sentence_that_looks_like_a_call_is_dropped(self):
+        (text, why, detail), _ = self.gate("Hey Teto, open notepad", self.VIETNAMESE)
+        self.assertEqual(text, "")
+        self.assertIn("Vietnamese", why)
+        self.assertIn("language vi 0.91", detail)
+        self.assertNotIn("notepad", detail)  # the log line never carries the speech text
+
+    def test_an_english_call_passes(self):
+        (text, why, _), _ = self.gate("Hey Teto, open notepad", self.ENGLISH)
+        self.assertEqual((text, why), ("Hey Teto, open notepad", ""))
+
+    def test_a_close_call_between_vietnamese_and_english_is_not_dropped(self):
+        for probs in ([("vi", 0.5), ("en", 0.45)], [("vi", 0.55), ("en", 0.40)]):
+            with self.subTest(probs=probs):
+                (text, why, _), _ = self.gate("hey teto", probs)
+                self.assertEqual((text, why), ("hey teto", ""))
+
+    def test_japanese_is_not_a_vietnamese_look_alike_so_the_name_Teto_survives(self):
+        (text, why, _), _ = self.gate("hey teto", [("ja", 0.8), ("en", 0.1)])
+        self.assertEqual((text, why), ("hey teto", ""))
+
+    def test_look_alikes_of_vietnamese_are_dropped_too(self):
+        for language in ("th", "zh", "km", "lo"):
+            with self.subTest(language=language):
+                (text, _, _), _ = self.gate("hey teto", [(language, 0.7), ("en", 0.1)])
+                self.assertEqual(text, "")
+
+    def test_an_unsure_call_is_dropped_and_a_sure_one_is_not(self):
+        (text, why, detail), _ = self.gate("hey teto", self.ENGLISH, logprob=-1.4)
+        self.assertEqual(text, "")
+        self.assertIn("not sure", why)
+        self.assertIn("confidence -1.40", detail)
+        (text, _, _), _ = self.gate("hey teto", self.ENGLISH, logprob=-0.9)
+        self.assertEqual(text, "hey teto")
+
+    def test_ordinary_talk_is_not_checked_and_costs_no_language_guess(self):
+        (text, why, _), asked = self.gate("did you see the game yesterday", self.VIETNAMESE, logprob=-3.0)
+        self.assertEqual((text, why, asked), ("did you see the game yesterday", "", False))
+
+    def test_while_she_waits_for_a_command_vietnamese_cannot_become_one(self):
+        (text, _, _), asked = self.gate("open the door please", self.VIETNAMESE, waiting=True)
+        self.assertEqual((text, asked), ("", True))
+        (text, _, _), _ = self.gate("open the door please", self.ENGLISH, waiting=True)
+        self.assertEqual(text, "open the door please")
+        # a command is not a call: a shaky decode alone does not drop it
+        (text, _, _), _ = self.gate("open the door please", self.ENGLISH, logprob=-2.0, waiting=True)
+        self.assertEqual(text, "open the door please")
+
+    def test_off_means_everything_passes_unchecked(self):
+        (text, why, _), asked = self.gate("hey teto", self.VIETNAMESE, english_only=False)
+        self.assertEqual((text, why, asked), ("hey teto", "", False))
+
+    def test_no_language_guess_never_blocks_her(self):
+        def broken():
+            raise RuntimeError("model said no")
+
+        self.assertEqual(vc.gate("hey teto", broken, -0.3)[:2], ("hey teto", ""))
+        self.assertEqual(vc.gate("hey teto", lambda: [], -0.3)[:2], ("hey teto", ""))
+        self.assertEqual(vc.gate("", broken, None)[:2], ("", ""))
+
+    def test_sounds_foreign_reads_odd_data_as_not_foreign(self):
+        self.assertFalse(vc.sounds_foreign([]))
+        self.assertFalse(vc.sounds_foreign(None))
+        self.assertFalse(vc.sounds_foreign([("vi", "high")]))
 
 
 class FlowTests(unittest.TestCase):

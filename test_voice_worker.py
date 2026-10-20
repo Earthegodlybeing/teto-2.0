@@ -110,6 +110,144 @@ class MuteTests(unittest.TestCase):
         self.assertEqual(got, [])
 
 
+class GateLogTests(unittest.TestCase):
+    def test_lines_are_appended_with_the_time(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "logs" / "gate.log"
+            worker.write_gate_log(path, "ignored (x)", now=lambda fmt: "T")
+            worker.write_gate_log(path, "call heard", now=lambda fmt: "T")
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines(), ["T ignored (x)", "T call heard"])
+
+    def test_a_big_log_starts_again_and_a_bad_path_never_raises(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gate.log"
+            path.write_bytes(b"x" * (worker.GATE_LOG_LIMIT + 1))
+            worker.write_gate_log(path, "fresh", now=lambda fmt: "T")
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines(), ["T fresh"])
+            worker.write_gate_log(Path(folder) / "gate.log" / "inside-a-file" / "x.log", "never raises")
+            worker.write_gate_log(None, "nothing")
+
+
+class EnglishOnlyOptionTests(unittest.TestCase):
+    def test_the_options_reach_the_speech_model_and_the_loop_tells_it_when_she_waits(self):
+        import contextlib
+        import io
+        import sys
+        from unittest import mock
+
+        def transcribe(pcm):
+            return ""
+
+        original = transcribe.waiting = lambda: False
+        out = io.StringIO()
+        microphone = mock.Mock()
+        microphone.query_devices.return_value = {"name": "Made-up microphone"}
+        with mock.patch.dict(sys.modules, {"sounddevice": microphone}), \
+                mock.patch.object(worker, "load_transcriber", return_value=transcribe) as load, \
+                mock.patch.object(worker, "microphone_blocks", return_value=iter(())), contextlib.redirect_stdout(out):
+            code = worker._main(["--english-only", "--gate-log", "gate.log"])
+        self.assertEqual(code, 0)
+        self.assertEqual(load.call_args.kwargs, {"english_only": True, "gate_log": "gate.log"})
+        self.assertIsNot(transcribe.waiting, original)  # now answers from the wake flow
+        self.assertFalse(transcribe.waiting())
+
+    def test_off_by_default(self):
+        import contextlib
+        import io
+        import sys
+        from unittest import mock
+
+        out = io.StringIO()
+        microphone = mock.Mock()
+        microphone.query_devices.return_value = {"name": "Made-up microphone"}
+        with mock.patch.dict(sys.modules, {"sounddevice": microphone}), \
+                mock.patch.object(worker, "load_transcriber", return_value=lambda pcm: "") as load, \
+                mock.patch.object(worker, "microphone_blocks", return_value=iter(())), contextlib.redirect_stdout(out):
+            worker._main([])
+        self.assertEqual(load.call_args.kwargs, {"english_only": False, "gate_log": None})
+
+
+try:
+    import numpy as _numpy  # noqa: F401 - the real speech model path needs it; a made-up model stands in for whisper
+except ImportError:  # pragma: no cover
+    _numpy = None
+
+
+@unittest.skipIf(_numpy is None, "numpy is not installed")
+class TranscriberGateTests(unittest.TestCase):
+    """load_transcriber with a made-up faster-whisper: Vietnamese that looks like a call never comes out."""
+
+    class Part:
+        def __init__(self, text, avg_logprob=-0.4):
+            self.text, self.avg_logprob = text, avg_logprob
+
+    def make(self, text, probs, *, logprob=-0.4, english_only=True):
+        import sys
+        import tempfile
+        import types
+        from pathlib import Path
+        from unittest import mock
+
+        part, asked = self.Part(text, logprob), []
+
+        class Model:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def transcribe(self, audio, **kwargs):
+                return iter([part]), None
+
+            def detect_language(self, audio):
+                asked.append(True)
+                return probs[0][0], probs[0][1], probs
+
+        fake = types.ModuleType("faster_whisper")
+        fake.WhisperModel = Model
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        log = Path(folder.name) / "gate.log"
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake}):
+            transcribe = worker.load_transcriber("base", "en", english_only=english_only, gate_log=log)
+        return transcribe, asked, log
+
+    PCM = b"\x00\x01" * 1600
+
+    def test_a_vietnamese_call_is_dropped_and_logged_without_its_words(self):
+        transcribe, asked, log = self.make("Hey Teto open the door", [("vi", 0.92), ("en", 0.03)])
+        self.assertEqual(transcribe(self.PCM), "")
+        self.assertTrue(asked)
+        line = log.read_text(encoding="utf-8")
+        self.assertIn("ignored (sounds like Vietnamese", line)
+        self.assertNotIn("door", line)
+
+    def test_an_english_call_comes_out_and_is_logged(self):
+        transcribe, _, log = self.make("Hey Teto open the door", [("en", 0.95), ("vi", 0.01)])
+        self.assertEqual(transcribe(self.PCM), "Hey Teto open the door")
+        self.assertIn("call heard: 'Hey Teto open the door'", log.read_text(encoding="utf-8"))
+
+    def test_ordinary_talk_is_left_alone_with_no_language_guess(self):
+        transcribe, asked, log = self.make("so then he said no", [("vi", 0.92), ("en", 0.03)])
+        self.assertEqual(transcribe(self.PCM), "so then he said no")
+        self.assertEqual((asked, log.exists()), ([], False))
+
+    def test_while_she_waits_for_a_command_it_is_checked(self):
+        transcribe, _, _ = self.make("mở cửa ra", [("vi", 0.92), ("en", 0.03)])
+        self.assertEqual(transcribe(self.PCM), "mở cửa ra")  # not waiting: not a call, passes (the flow ignores it)
+        transcribe.waiting = lambda: True
+        self.assertEqual(transcribe(self.PCM), "")
+
+    def test_off_returns_the_words_as_they_were_heard(self):
+        transcribe, asked, _ = self.make("Hey Teto open the door", [("vi", 0.92), ("en", 0.03)], english_only=False)
+        self.assertEqual(transcribe(self.PCM), "Hey Teto open the door")
+        self.assertEqual(asked, [])
+
+
 class ControlTests(unittest.TestCase):
     def test_mute_and_unmute_lines_are_followed(self):
         control = worker.Control()

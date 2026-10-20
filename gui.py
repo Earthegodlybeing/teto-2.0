@@ -278,6 +278,9 @@ def voice_args():
         args += ["--device", str(config.VOICE_DEVICE)]
     if not config.VOICE_NEEDS_HEY:
         args.append("--no-hey")
+    if config.VOICE_ENGLISH_ONLY:
+        args.append("--english-only")  # Vietnamese talk never wakes her
+    args += ["--gate-log", str(gui_core.HERE / "logs" / "voice_gate.log")]  # what was heard as a call or dropped
     return args
 
 

@@ -645,6 +645,13 @@ class VoiceTests(unittest.TestCase):
         self.assertIn("--no-hey", args)
         self.assertIn("--control", args)  # the window mutes the microphone while Teto talks
 
+    def test_vietnamese_never_wakes_her_unless_it_is_switched_off(self):
+        args = gui.voice_args()
+        self.assertIn("--english-only", args)
+        self.assertTrue(args[args.index("--gate-log") + 1].endswith("voice_gate.log"))
+        with mock.patch.object(gui.config, "VOICE_ENGLISH_ONLY", False):
+            self.assertNotIn("--english-only", gui.voice_args())
+
 
 @unittest.skipIf(gui is None, "PySide6 is not installed")
 class SpeakTests(unittest.TestCase):

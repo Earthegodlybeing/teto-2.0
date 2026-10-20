@@ -4,6 +4,7 @@ Everything here is plain Python (no third-party packages), so it runs in the win
 separate voice venv, and the tests can run it with made-up text and synthetic sound.
 
   find_wake(text)      "Hey, Teto, open notepad" -> Wake(command="open notepad"); None when she was not called
+  gate(text, ...)      keeps Vietnamese talk (and unsure guesses) from waking her: English only, like "Hey Google"
   is_stop(text)        "stop" / "cancel" / "never mind": ends what Teto is doing, without asking a model
   is_noise(text)       what a speech model invents out of silence ("Thank you.", "..."): ignored
   WakeFlow             hear(text) -> events: wake, command, listening, timeout. "Hey Teto" alone opens a short
@@ -29,7 +30,7 @@ from pathlib import Path
 
 WAIT = 8.0  # seconds after a lone "hey Teto" in which the next sentence counts as the command
 
-_HEY = r"(?:hey|hay|hei|hi|hello|okay|ok|yo)"
+_HEY = r"(?:hey|hi|hello|okay|ok|yo)"  # no "hay"/"hei": "hay" and "hãy" are everyday Vietnamese words (Dawid 2026-10-20)
 _FILLER = r"(?:(?:uh|um|er|so|well|and|then|oh)\W+){0,2}"
 _NAME = r"(?:kasane\W*)?(?:teto|tetto|tetou|tetoo|tetu|tedo|teddo|tito|tato|theto|taito|taeto)"
 _WAKE = re.compile(rf"^\W*{_FILLER}{_HEY}\W*{_NAME}(?![a-z])[\s,.:;!?-]*", re.IGNORECASE)
@@ -63,6 +64,64 @@ def find_wake(text, *, needs_hey=True):
     if found is None:
         return None
     return Wake(text[found.end():].strip())
+
+
+# -- English only: Vietnamese talk must never wake her --------------------------------------------------------
+# The speech model is told the language is English, so Vietnamese speech comes out as English-looking nonsense, and the
+# "Hey Teto" in its prompt pulls that nonsense towards her name. Two checks stop that, only for sentences that look
+# like a call (or that arrive while she waits for a command), so ordinary talk costs nothing extra:
+#   1. language: the model's own language guess says Vietnamese (or a neighbour it mixes Vietnamese up with, such as
+#      Thai or Chinese) and English is not a likely answer either;
+#   2. confidence: a real "hey Teto" is decoded with confidence, Vietnamese forced into English is not.
+NOT_ENGLISH = frozenset({"vi", "th", "zh", "yue", "km", "lo", "my"})
+ENGLISH_MIN = 0.4  # English at least this likely: not dropped, whatever else is more likely
+MIN_WAKE_LOGPROB = -1.1  # average log-probability of the words; below it a call is not trusted
+
+
+def sounds_foreign(language_probs, *, english_min=ENGLISH_MIN):
+    """True when the language guess is Vietnamese (or one of its look-alikes) and English is not a likely answer."""
+    try:
+        probs = {str(language): float(chance) for language, chance in language_probs}
+    except (TypeError, ValueError):
+        return False
+    if not probs:
+        return False
+    best = max(probs, key=probs.get)
+    return best in NOT_ENGLISH and probs.get("en", 0.0) < english_min
+
+
+def summary(language_probs, logprob):
+    """A short line for the gate log: the likeliest language, English, and how sure the words are. No speech text."""
+    try:
+        probs = {str(language): float(chance) for language, chance in language_probs}
+    except (TypeError, ValueError):
+        probs = {}
+    best = max(probs, key=probs.get) if probs else "?"
+    sure = "?" if logprob is None else f"{logprob:.2f}"
+    return f"language {best} {probs.get(best, 0.0):.2f}, english {probs.get('en', 0.0):.2f}, confidence {sure}"
+
+
+def gate(text, language_probs, logprob, *, english_only=True, waiting=False):
+    """(text to pass on, why it was dropped or "", detail for the log).
+
+    language_probs is a function (called only when the text looks like a call or she waits for a command, because
+    guessing the language costs time) returning [(language, chance), ...]. logprob: how sure the model was.
+    """
+    if not english_only or not text:
+        return text, "", ""
+    wake = find_wake(text, needs_hey=False) is not None
+    if not (wake or waiting):
+        return text, "", ""
+    try:
+        probs = list(language_probs())
+    except Exception:  # noqa: BLE001 - no language guess: do not block her
+        probs = []
+    detail = summary(probs, logprob)
+    if sounds_foreign(probs):
+        return "", "sounds like Vietnamese, not English", detail
+    if wake and logprob is not None and logprob < MIN_WAKE_LOGPROB:
+        return "", "not sure what was said", detail
+    return text, "", detail
 
 
 def is_stop(text):
