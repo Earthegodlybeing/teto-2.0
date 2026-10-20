@@ -27,8 +27,11 @@ import threading
 from pathlib import Path
 
 MAX_CHARS = 700  # about a minute of speech; a longer reply is cut after its last full sentence
-FIRST_PIECE = 120  # characters: the first piece is short, so the first words come quickly
-PIECE = 260  # characters: the later pieces (each is written and converted while the one before it plays)
+FIRST_PIECE = 50  # characters: the first piece is short, so the first words come quickly (measured 2026-10-20 on
+# Dawid's PC: the emotional voice needs ~1.3 s for 9 characters, ~2.5 s for 40, ~4.4 s for 95; Kokoro 0.4/0.7/1.7 s;
+# RVC ~0.7-1.2 s per piece; starting the player ~0.5 s)
+PIECE = 260  # characters: the most for a later piece. Each later piece may be twice as long as the one before, so it
+# is written and converted while the one before it plays (the emotional voice writes ~1.4x faster than she talks)
 CHAT_NAMES = {"teto", "miku", "neru"}
 
 _FENCE = re.compile(r"```.*?(```|$)", re.DOTALL)
@@ -141,15 +144,21 @@ def play_command(path):
 
 
 def pieces(text, first=FIRST_PIECE, size=PIECE):
-    """The text in pieces that end after a full sentence: the first at most `first` characters (unless its first
-    sentence is longer), the others at most `size`. A short text is one piece."""
+    """The text in pieces that end after a full sentence: the first at most `first` characters, each later one at
+    most twice the one before (never more than `size`), so the next piece is ready before the current one ends. A
+    first sentence much longer than `first` is cut after a comma, so even a long opening starts quickly. A short text
+    is one piece."""
     sentences = [s for s in re.split(r"(?<=[.!?])\s+", " ".join(text.split())) if s]
-    out, current = [], ""
+    if sentences and len(sentences[0]) > 2 * first:
+        cut = sentences[0].rfind(", ", 0, int(first * 1.5))
+        if cut > first // 3:
+            sentences[0:1] = [sentences[0][: cut + 1], sentences[0][cut + 2 :]]
+    out, current, limit = [], "", first
     for sentence in sentences:
-        limit = first if not out else size
         if current and len(current) + 1 + len(sentence) > limit:
             out.append(current)
             current = sentence
+            limit = min(size, max(limit * 2, len(out[-1]) * 2))
         else:
             current = f"{current} {sentence}".strip()
     if current:

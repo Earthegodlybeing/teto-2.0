@@ -27,6 +27,22 @@ class PiecesTests(unittest.TestCase):
         long = "word " * 80 + "end."
         self.assertEqual(speech.pieces(long.strip(), first=40, size=120), [" ".join(long.split())])
 
+    def test_the_pieces_grow_so_the_next_is_ready_in_time(self):
+        text = " ".join(f"This is sentence number {n}." for n in range(40))  # 28-29 characters each
+        parts = speech.pieces(text, first=50, size=260)
+        self.assertLessEqual(len(parts[0]), 50)
+        self.assertLessEqual(len(parts[1]), 2 * len(parts[0]) + 30)
+        self.assertGreater(len(parts[2]), len(parts[1]))  # growing ...
+        self.assertTrue(all(len(p) <= 260 for p in parts))  # ... up to the most
+        self.assertEqual(" ".join(parts), text)
+
+    def test_a_long_first_sentence_is_cut_after_a_comma(self):
+        text = ("Oh wow, that is honestly amazing, really the most amazing thing anyone told me all week long, and I "
+                "mean it. Thanks!")
+        parts = speech.pieces(text, first=30)
+        self.assertEqual(parts[0], "Oh wow, that is honestly amazing,")
+        self.assertEqual(" ".join(parts), text)
+
     def test_nothing_is_no_pieces(self):
         self.assertEqual(speech.pieces("   "), [])
 
