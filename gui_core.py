@@ -244,6 +244,13 @@ JOBS = (
         "Teto will answer new messages by herself in the WhatsApp chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_OPTIONS, log_prefix="whatsapp", answers=True),
+    Job("whatsapp_group", "WhatsApp group", "Chat apps", "run_whatsapp_group.py",
+        "Teto in the WhatsApp group that is open in the Teto browser: she answers only when someone says \"Teto\" or "
+        "replies to one of her messages. Not tried live yet.",
+        "Teto will answer by herself in the WhatsApp group that is open and in front in the Teto browser, but only "
+        "when she is called (every call until the watch time ends, 20 s apart, links and numbers are never sent). "
+        "Tell the group who she is first.",
+        _CHAT_OPTIONS, log_prefix="whatsapp_group", answers=True),
     Job("instagram", "Instagram chat", "Chat apps", "run_instagram.py",
         "The same as WhatsApp, in the Instagram DM that is open in the Teto browser. Not tried live yet.",
         "Teto will answer new messages by herself in the Instagram chat that is open and in front in the Teto browser "
