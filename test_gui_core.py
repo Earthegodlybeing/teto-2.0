@@ -247,6 +247,16 @@ class JobTests(unittest.TestCase):
         values = {"ask": True, "minutes": "30", "no_signature": True}
         self.assertEqual(gui_core.job_argv(job, values), ["--ask", "--minutes", "30", "--no-signature"])
 
+    def test_the_watch_time_is_hours_plus_minutes_up_to_24_hours(self):
+        for key in ("whatsapp", "instagram", "messenger"):
+            job = gui_core.JOB_BY_ID[key]
+            hours = next(option for option in job.options if option.key == "hours")
+            self.assertEqual((hours.flag, hours.default, hours.low, hours.high), ("--hours", 0, 0, 24))
+            self.assertEqual(gui_core.job_argv(job, {"hours": 2, "minutes": 30}), ["--hours", "2", "--minutes", "30"])
+            self.assertEqual(gui_core.job_argv(job, {"hours": 99, "minutes": 0}), ["--hours", "24", "--minutes", "0"])
+            self.assertEqual(gui_core.job_argv(job, {"hours": 0}), ["--minutes", "10"])  # no hours: not on the command line
+            self.assertEqual(gui_core.job_argv(job, {"hours": "lots"}), ["--minutes", "10"])
+
     def test_the_reply_style_is_a_choice_of_teto_or_miku_for_every_chat_app(self):
         for key in ("whatsapp", "instagram", "messenger"):
             job = gui_core.JOB_BY_ID[key]
@@ -263,7 +273,7 @@ class JobTests(unittest.TestCase):
 
     def test_numbers_are_clamped_and_bad_numbers_fall_back(self):
         job = gui_core.JOB_BY_ID["whatsapp"]
-        self.assertEqual(gui_core.job_argv(job, {"minutes": 99999})[-2:], ["--minutes", "240"])
+        self.assertEqual(gui_core.job_argv(job, {"minutes": 99999}), ["--minutes", "59"])
         self.assertEqual(gui_core.job_argv(job, {"minutes": "lots"})[-2:], ["--minutes", "10"])
 
     def test_problem_text_is_one_argument_and_empty_means_the_default(self):

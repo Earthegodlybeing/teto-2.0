@@ -484,6 +484,11 @@ class ArgsTests(unittest.TestCase):
                          {"once": True, "minutes": 5.0, "signature": "", "ask": True, "intro": False,
                           "style": "teto"})  # fmt: skip
         self.assertEqual(wa.parse_args(["--style", "Miku"])["style"], "miku")
+        self.assertEqual(wa.parse_args(["--hours", "2", "--minutes", "30"])["minutes"], 150.0)
+        self.assertEqual(wa.parse_args(["--minutes", "30", "--hours", "2"])["minutes"], 150.0)  # in any order
+        self.assertEqual(wa.parse_args(["--hours", "24", "--minutes", "0"])["minutes"], 24 * 60.0)
+        self.assertEqual(wa.parse_args(["--hours", "30"])["minutes"], 24 * 60.0)  # never more than 24 hours
+        self.assertEqual(wa.parse_args(["--hours", "0", "--minutes", "0"])["minutes"], 1.0)  # never nothing
         for bad in (["--style", "neru"], ["--style"]):
             with self.assertRaises(ValueError):
                 wa.parse_args(bad)

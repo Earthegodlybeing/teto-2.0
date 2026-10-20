@@ -374,6 +374,18 @@ class JobsPageTests(unittest.TestCase):
         self.assertIn("Miku will answer", asked[0])
         self.assertEqual(window.runner.started, [("whatsapp", ["--minutes", "10", "--style", "miku"])])
 
+    def test_the_watch_time_has_hours_and_minutes(self):
+        window = self.make()
+        for key in ("whatsapp", "instagram", "messenger"):
+            hours, minutes = window.job_views[key].inputs["hours"], window.job_views[key].inputs["minutes"]
+            self.assertEqual((hours.minimum(), hours.maximum(), hours.value()), (0, 24, 0))
+            self.assertEqual((minutes.minimum(), minutes.maximum(), minutes.value()), (0, 59, 10))
+        view = window.job_views["whatsapp"]
+        view.inputs["hours"].setValue(2)
+        view.inputs["minutes"].setValue(30)
+        self.assertTrue(window.start_job("whatsapp", confirm=lambda q: True))
+        self.assertEqual(window.runner.started, [("whatsapp", ["--hours", "2", "--minutes", "30"])])
+
     def test_a_second_browser_job_is_refused(self):
         window = self.make()
         window.start_job("whatsapp", confirm=lambda q: True)

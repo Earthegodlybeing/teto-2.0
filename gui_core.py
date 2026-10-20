@@ -210,6 +210,7 @@ class Option:
     low: int = 1
     high: int = 600
     choices: tuple = ()
+    skip_default: bool = False  # a number that is left out of the command line while it has its default (hours = 0)
 
 
 @dataclass(frozen=True)
@@ -229,7 +230,9 @@ class Job:
 _CHAT_OPTIONS = (
     Option("ask", "Ask me before every send", "flag", "--ask", False,
            "Teto shows each draft here and waits for y (send), n (skip), e (edit) or q (quit)."),
-    Option("minutes", "Watch for (minutes)", "number", "--minutes", 10, "How long Teto keeps watching the chat.", 1, 240),
+    Option("hours", "Watch for (hours)", "number", "--hours", 0,
+           "How long Teto keeps watching the chat: hours plus minutes, at most 24 hours in all.", 0, 24, skip_default=True),
+    Option("minutes", "and (minutes)", "number", "--minutes", 10, "The minutes on top of the hours (0 to 59).", 0, 59),
     Option("once", "Answer the newest message once, then stop", "flag", "--once", False),
     Option("style", "Reply style", "choice", "--style", "teto",
            "Who writes the replies, like the chat modes: Teto (sassy and playful) or Miku (cheerful and precise).",
@@ -306,7 +309,9 @@ def job_argv(job, values):
                 number = int(value)
             except (TypeError, ValueError):
                 number = int(option.default)
-            args += [option.flag, str(min(max(number, option.low), option.high))]
+            number = min(max(number, option.low), option.high)
+            if not (option.skip_default and number == option.default):
+                args += [option.flag, str(number)]
         elif option.kind == "value":
             text = " ".join(str(value or "").split())
             if text:

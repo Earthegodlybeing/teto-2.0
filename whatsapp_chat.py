@@ -4,6 +4,7 @@
     python whatsapp_chat.py --ask             old behaviour: show every draft and wait for y / n / edit / quit
     python whatsapp_chat.py --once            answer the newest message once, then stop (also an old one)
     python whatsapp_chat.py --minutes 30      watch longer
+    python whatsapp_chat.py --hours 2 --minutes 30   watch 2 h 30 min (at most MAX_WATCH_MINUTES = 24 hours in all)
     python whatsapp_chat.py --no-signature    do not end messages with " - by teto"
     python whatsapp_chat.py --style miku      Miku writes the replies (default: teto); the voice, intro and signature follow
     python whatsapp_chat.py --no-intro        do not start with "Hi! I'm Teto, nice to meet you" (once per run, not with --once)
@@ -50,6 +51,7 @@ SIGNATURE = " - by teto"
 MAX_CHARS = 650  # the drafted text, without the signature (about 80 words: a normal human text, Dawid 2026-10-16)
 TYPE_LIMIT = MAX_CHARS + len(SIGNATURE) + 10  # the most the gate lets the controller type
 WATCH_MINUTES = 10.0
+MAX_WATCH_MINUTES = 24 * 60.0  # 24 hours (Dawid 2026-10-20)
 POLL_SECONDS = 3.0
 MAX_REPLIES = None  # no cap: the watch time ends the run (a number here = at most that many sends per run)
 MIN_GAP_SECONDS = 20.0  # between two sends (auto mode)
@@ -523,6 +525,7 @@ def parse_args(argv):
     options = {"once": False, "minutes": WATCH_MINUTES, "signature": SIGNATURE, "ask": False, "intro": True,
                "style": DEFAULT_STYLE}
     items = list(argv)
+    hours = 0.0
     while items:
         item = items.pop(0)
         if item == "--once":
@@ -535,12 +538,15 @@ def parse_args(argv):
             options["signature"] = ""
         elif item == "--minutes" and items:
             options["minutes"] = float(items.pop(0))
+        elif item == "--hours" and items:
+            hours = float(items.pop(0))
         elif item == "--style" and items:
             options["style"] = items.pop(0).lower()
             if options["style"] not in STYLES:
                 raise ValueError(f"unknown style: {options['style']} (use {' or '.join(STYLES)})")
         else:
             raise ValueError(f"unknown option: {item}")
+    options["minutes"] = min(max(options["minutes"] + hours * 60, 1.0), MAX_WATCH_MINUTES)  # 1 minute to 24 hours
     return options
 
 
