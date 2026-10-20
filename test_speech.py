@@ -11,6 +11,26 @@ from pathlib import Path
 import speech
 
 
+class PiecesTests(unittest.TestCase):
+    def test_a_short_text_is_one_piece(self):
+        self.assertEqual(speech.pieces("Hello there. How are you?"), ["Hello there. How are you?"])
+
+    def test_the_first_piece_is_short_and_the_rest_fill_up(self):
+        text = "Hi! " + " ".join(f"Sentence number {n} is here." for n in range(30))
+        parts = speech.pieces(text, first=40, size=120)
+        self.assertLessEqual(len(parts[0]), 40)
+        self.assertTrue(all(len(p) <= 120 for p in parts[1:]))
+        self.assertTrue(all(p.endswith((".", "!")) for p in parts))
+        self.assertEqual(" ".join(parts), " ".join(text.split()))
+
+    def test_one_long_sentence_stays_whole(self):
+        long = "word " * 80 + "end."
+        self.assertEqual(speech.pieces(long.strip(), first=40, size=120), [" ".join(long.split())])
+
+    def test_nothing_is_no_pieces(self):
+        self.assertEqual(speech.pieces("   "), [])
+
+
 class SpeakableTests(unittest.TestCase):
     def test_smileys_and_pictures_are_not_read(self):
         self.assertEqual(speech.speakable("Nice one :) see you ;) xD <3"), "Nice one see you.")
@@ -548,6 +568,66 @@ class NaturalVoiceTests(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.assertEqual(converter.calls, [])  # no wasted conversion for a sentence nobody waits for
         self.assertEqual(self.procs, [])  # nothing was played
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_the_first_voice_that_can_writes_the_words(self):
+        emotional, natural = FakeSource(fail="only 2.0 GB free"), FakeSource()
+        emotional.LABEL = "emotional"
+        speaker = self.speaker([emotional, natural])
+        speaker.say("Hello there")
+        self.wait_for_procs(1)  # the player (no Windows voice step)
+        self.assertIn(f"SoundPlayer('{natural.calls[0][1]}')", self.programs[0])
+        self.procs[0].finish()
+        self.wait_for_events(2)
+        self.assertEqual(self.events[0], ("speech", {"event": "fallback", "voice": "emotional",
+                                                     "message": "only 2.0 GB free"}))  # fmt: skip
+        self.assertEqual(len(emotional.calls), 1)
+
+    def test_the_emotional_voice_first_when_it_can(self):
+        emotional, natural = FakeSource(), FakeSource()
+        speaker = self.speaker([emotional, natural, None])
+        self.assertIs(speaker.source, emotional)
+        speaker.say("Hello there")
+        self.wait_for_procs(1)
+        self.procs[0].finish()
+        self.wait_for_events(1)
+        self.assertEqual((len(emotional.calls), natural.calls), (1, []))
+
+    def test_a_long_reply_plays_piece_by_piece_while_the_next_is_made(self):
+        source, converter = FakeSource(), FakeConverter()
+        speaker = self.speaker(source, converter)
+        first = "Hi Dawid! It is good to see you again."
+        rest = " ".join(["This is a longer sentence that keeps going for a while."] * 6)
+        speaker.say(f"{first} {rest}")
+        self.wait_for_procs(1)  # the first piece plays...
+        self.assertEqual(source.calls[0][0], speech.pieces(f"{first} {rest}")[0])  # ...only the short first part
+        self.assertLessEqual(len(source.calls[0][0]), speech.FIRST_PIECE)
+        for _ in range(100):  # the next piece is made while the first one plays
+            if len(converter.calls) >= 2:
+                break
+            self.quiet()
+        self.assertGreaterEqual(len(converter.calls), 2)
+        self.assertEqual(len(self.procs), 1)  # still one player: the pieces play one after the other
+        count = len(speech.pieces(f"{first} {rest}"))
+        for number in range(count):
+            self.wait_for_procs(number + 1)
+            self.procs[number].finish()
+        self.wait_for_events(1)
+        self.assertEqual(self.events, [("speech", {"event": "done"})])
+        self.assertEqual(len(self.procs), count)
+        self.assertEqual(" ".join(call[0] for call in source.calls), f"{first} {rest}")
+        self.assertEqual(list(self.folder.iterdir()), [])  # every piece's files are cleaned up
+
+    def test_stop_in_the_middle_of_a_long_reply_ends_it_quietly(self):
+        source, converter = FakeSource(), FakeConverter()
+        speaker = self.speaker(source, converter)
+        speaker.say(" ".join(["One more sentence that is not short at all, really."] * 10))
+        self.wait_for_procs(1)
+        self.assertTrue(speaker.stop())
+        self.assertTrue(self.procs[0].killed)
+        self.quiet()
+        self.assertEqual(self.events, [])
+        self.assertEqual(len(self.procs), 1)  # nothing else was played
         self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_without_a_source_and_a_converter_the_old_way_is_used(self):

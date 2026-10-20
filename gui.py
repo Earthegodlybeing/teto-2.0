@@ -60,6 +60,7 @@ import apps
 import automemory
 import autopilot
 import chain
+import chatterbox_client
 import config
 import control
 import gui_core
@@ -123,12 +124,16 @@ COMMANDS = (  # chips under the message box: they put the command into the box, 
 )
 PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Settings")
 # Saving one of these reloads her real voice; these change the speaking voice at once.
-RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_RMS_MIX", "RVC_PROTECT", "RVC_STEADY_PITCH", "RVC_F0", "RVC_DEVICE")
+RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_RMS_MIX", "RVC_PROTECT", "RVC_STEADY_PITCH", "RVC_FIX_SQUEAKS",
+            "RVC_F0", "RVC_DEVICE")
 SPEAKER_KEYS = {"SPEAK_VOICE": "voice", "SPEAK_RATE": "rate", "SPEAK_VOLUME": "volume"}
 # The natural voice (Kokoro): switching it on or off starts or stops its process; the voice and speed go with every
 # sentence, so they work at once.
 KOKORO_KEYS = ("SPEAK_KOKORO",)
 KOKORO_CLIENT_KEYS = {"KOKORO_VOICE": "voice", "KOKORO_SPEED": "speed", "KOKORO_END_FADE": "fade"}
+# The emotional voice (Chatterbox): on/off starts or stops it; emotion and pace go with every sentence.
+CHATTERBOX_KEYS = ("SPEAK_CHATTERBOX",)
+CHATTERBOX_CLIENT_KEYS = {"CHATTERBOX_EXAGGERATION": "exaggeration", "CHATTERBOX_CFG": "cfg"}
 
 
 def make_style(fonts):
@@ -314,7 +319,8 @@ class JobView:
 
 class MainWindow(QMainWindow):
     def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None, rvc=None,
-                 settings_store=None, make_rvc=None, kokoro=None, make_kokoro=None):  # fmt: skip
+                 settings_store=None, make_rvc=None, kokoro=None, make_kokoro=None, chatterbox=None,
+                 make_chatterbox=None):  # fmt: skip
         super().__init__()
         self.engine = engine
         self.signals = signals
@@ -326,16 +332,20 @@ class MainWindow(QMainWindow):
         self._make_rvc = make_rvc or (lambda: build_rvc(signals.event.emit))  # a new one after its settings change
         self.kokoro = kokoro  # kokoro_client.KokoroClient (the natural words), or None: the Windows voice speaks them
         self._make_kokoro = make_kokoro or (lambda: build_kokoro(signals.event.emit))
+        self.chatterbox = chatterbox  # chatterbox_client.ChatterboxClient (emotional words, when the card has room)
+        self._make_chatterbox = make_chatterbox or (lambda: build_chatterbox(signals.event.emit))
         self.settings_store = settings_store or settings.Store(None)  # data/settings.json (None: kept nowhere)
         self.speaker = speaker or speech.Speaker(
             signals.event.emit, voice=config.SPEAK_VOICE, rate=config.SPEAK_RATE, volume=config.SPEAK_VOLUME,
-            converter=rvc, source=kokoro,
-        )  # reads her chat replies aloud (speech.py)
+            converter=rvc, source=[chatterbox, kokoro],
+        )  # reads her chat replies aloud (speech.py): the emotional voice first, then the natural one
         self._speaking = False  # the microphone is muted because Teto is talking
         self._speech_error = None  # the last speech problem shown (shown once, not at every reply)
         session = getattr(engine, "session", None)
         self.store = getattr(session, "memory", None)  # memory.MemoryStore or None
         self.manager = getattr(session, "manager", None)  # models.ModelManager or None
+        if self.manager is not None and hasattr(self.manager, "before_swap"):
+            self.manager.before_swap = self.free_graphics_for_brain  # her brain always gets the graphics card
         self.stack = getattr(session, "stack", None)  # aistack.Stack (the AI team) or None
         self.fonts = choose_fonts()
         self.log_lines = []  # the transcript as plain text (Copy log)
@@ -635,6 +645,8 @@ class MainWindow(QMainWindow):
             self.add_line("(loading Teto's real voice, about half a minute; the plain voice speaks until then)", "note")
         elif kind == "ready":
             self.add_line(f"(Teto's real voice is ready, on {event.get('device', '?')})", "note")
+            if self.chatterbox is not None and not self.chatterbox.running() and self.speak_button.isChecked():
+                self.start_chatterbox()  # after RVC took its share of the graphics card, if there is room left
         elif kind == "note":
             self.add_line(f"({event.get('message', '')})", "note")
         elif kind == "error":
@@ -651,6 +663,41 @@ class MainWindow(QMainWindow):
         problem = self.kokoro.start()
         if problem:
             self.add_line(f"({problem}; the Windows voice speaks the words)", "note")
+
+    def start_chatterbox(self):
+        """Load the emotional voice in the background when the graphics card has room; else say why (Kokoro speaks)."""
+        if self.chatterbox is None:
+            return
+        problem = self.chatterbox.start_if_room()
+        if problem:
+            self.add_line(f"(emotional voice not started: {problem}; her natural voice speaks)", "note")
+
+    def free_graphics_for_brain(self):
+        """Before LM Studio loads a model: stop the emotional voice so the model gets the graphics memory (it starts
+        again by itself later, when there is room). Called from the chat thread."""
+        client = self.chatterbox
+        if client is not None and client.running():
+            client.stop()
+            self.signals.event.emit("notice", "(the emotional voice gave its graphics memory to the brain; her natural "
+                                              "voice speaks until there is room again)")  # fmt: skip
+
+    def on_chatterbox(self, event):
+        """What the emotional-voice worker reports (chatterbox_client.ChatterboxClient events)."""
+        kind = event.get("event")
+        if kind == "loading":
+            self.add_line(f"(loading her emotional voice on {event.get('device', '?')}; the natural voice speaks until "
+                          "then)", "note")  # fmt: skip
+        elif kind == "ready":
+            self.add_line("(her emotional voice is ready)", "note")
+        elif kind == "idle":
+            self.add_line("(her emotional voice rested and gave its graphics memory back; it comes back when needed)",
+                          "note")  # fmt: skip
+        elif kind == "error":
+            self.add_line(f"(emotional voice: {event.get('message', 'unknown')}; her natural voice speaks)", "note")
+        elif kind == "exit" and event.get("current") and event.get("code") not in (0, 4):
+            tail = event.get("tail") or []
+            self.add_line(f"(the emotional voice stopped, code {event.get('code')}"
+                          f"{': ' + tail[-1] if tail else ''}; her natural voice speaks)", "note")  # fmt: skip
 
     def on_kokoro(self, event):
         """What the natural-voice worker reports (kokoro_client.KokoroClient events)."""
@@ -674,7 +721,9 @@ class MainWindow(QMainWindow):
         """The speech process ended (speech.Speaker events)."""
         if event.get("event") == "fallback":  # still talking, just not with her best voice
             if self._speaking:
-                if event.get("voice") == "natural":
+                if event.get("voice") == "emotional":
+                    pass  # expected whenever the graphics card is busy; on_chatterbox already said why
+                elif event.get("voice") == "natural":
                     self.add_line(f"(her natural voice is not ready: {event.get('message', '?')}; the Windows voice "
                                   "speaks the words this time)", "note")  # fmt: skip
                 else:
@@ -1538,8 +1587,13 @@ class MainWindow(QMainWindow):
         for key, attribute in KOKORO_CLIENT_KEYS.items():
             if key in changed and self.kokoro is not None:
                 setattr(self.kokoro, attribute, getattr(config, key))
+        for key, attribute in CHATTERBOX_CLIENT_KEYS.items():
+            if key in changed and self.chatterbox is not None:
+                setattr(self.chatterbox, attribute, getattr(config, key))
         if any(key in changed for key in KOKORO_KEYS):
             self.restart_kokoro()
+        if any(key in changed for key in CHATTERBOX_KEYS):
+            self.restart_chatterbox()
         if any(key in changed for key in RVC_KEYS):
             self.restart_rvc()
         if any(settings.BY_KEY[key].when == settings.VOICE_ON for key in changed) and self.voice_button.isChecked():
@@ -1563,12 +1617,29 @@ class MainWindow(QMainWindow):
         if self.kokoro is not None:
             self.kokoro.stop()
         self.kokoro = self._make_kokoro() if config.SPEAK_KOKORO else None
-        if hasattr(self.speaker, "source"):
-            self.speaker.source = self.kokoro
+        self._wire_sources()
         if self.kokoro is None:
             self.add_line("(her natural voice is off: the Windows voice speaks the words)", "note")
         elif self.speak_button.isChecked():
             self.start_kokoro()
+
+    def restart_chatterbox(self):
+        """The emotional voice on or off, as in config now (on: a new client, started when there is room)."""
+        if self.chatterbox is not None:
+            self.chatterbox.stop()
+        self.chatterbox = self._make_chatterbox() if config.SPEAK_CHATTERBOX else None
+        self._wire_sources()
+        if self.chatterbox is None:
+            self.add_line("(her emotional voice is off: the natural voice speaks the words)", "note")
+        elif self.speak_button.isChecked():
+            self.start_chatterbox()
+
+    def _wire_sources(self):
+        """Tell the speaker which voices write the words now (the emotional one first)."""
+        if hasattr(self.speaker, "sources"):
+            self.speaker.sources = [c for c in (self.chatterbox, self.kokoro) if c is not None]
+        elif hasattr(self.speaker, "source"):
+            self.speaker.source = self.kokoro
 
     def test_voice(self):
         """One sentence with the settings in effect (the Test voice button), even when Speak is off."""
@@ -1586,6 +1657,8 @@ class MainWindow(QMainWindow):
             self.on_rvc(payload)
         elif kind == "kokoro":
             self.on_kokoro(payload)
+        elif kind == "chatterbox":
+            self.on_chatterbox(payload)
         elif kind == "notice":
             self.add_line(payload, "note")
         elif kind == "state":
@@ -1648,6 +1721,8 @@ class MainWindow(QMainWindow):
             self.rvc.stop()
         if self.kokoro is not None:
             self.kokoro.stop()
+        if self.chatterbox is not None:
+            self.chatterbox.stop()
         self.voice.stop()
         super().closeEvent(event)
 
@@ -1705,6 +1780,7 @@ def build_rvc(emit):
         emit, root=root, model=root / config.RVC_MODEL, index=root / config.RVC_INDEX, device=config.RVC_DEVICE,
         f0=config.RVC_F0, pitch=config.RVC_PITCH, index_rate=config.RVC_INDEX_RATE,
         rms_mix_rate=config.RVC_RMS_MIX, protect=config.RVC_PROTECT, steady_pitch=config.RVC_STEADY_PITCH,
+        fix_squeaks=config.RVC_FIX_SQUEAKS,
     )  # fmt: skip
 
 
@@ -1716,6 +1792,19 @@ def build_kokoro(emit):
     return kokoro_client.KokoroClient(
         emit, root=root, model=root / config.KOKORO_MODEL, voices=root / config.KOKORO_VOICES,
         voice=config.KOKORO_VOICE, speed=config.KOKORO_SPEED, fade=config.KOKORO_END_FADE,
+        say_as=config.KOKORO_SAY_AS,
+    )  # fmt: skip
+
+
+def build_chatterbox(emit):
+    """Her emotional voice (chatterbox_client.py), or None when it is switched off in config.py."""
+    if not config.SPEAK_CHATTERBOX:
+        return None
+    root = Path(__file__).resolve().parent
+    return chatterbox_client.ChatterboxClient(
+        emit, root=root, python=config.CHATTERBOX_PYTHON, reference=root / config.CHATTERBOX_REFERENCE,
+        hf_home=config.CHATTERBOX_HF_HOME, exaggeration=config.CHATTERBOX_EXAGGERATION, cfg=config.CHATTERBOX_CFG,
+        min_free_gb=config.CHATTERBOX_MIN_FREE_GB, idle_minutes=config.CHATTERBOX_IDLE_MINUTES,
         say_as=config.KOKORO_SAY_AS,
     )  # fmt: skip
 
@@ -1737,7 +1826,8 @@ def _main(argv):
             on_finish=automemory.job_hook(getattr(engine.session, "memory", None), lambda job_id: gui_core.JOB_BY_ID[job_id].title),
         )  # every finished job leaves a short note in her memory (automemory.py)
         window = MainWindow(engine, signals, live=live, runner=runner, rvc=build_rvc(signals.event.emit),
-                            kokoro=build_kokoro(signals.event.emit), settings_store=store)  # fmt: skip
+                            kokoro=build_kokoro(signals.event.emit), chatterbox=build_chatterbox(signals.event.emit),
+                            settings_store=store)  # fmt: skip
         for note in notes:
             window.add_line(f"(settings: {note})", "note")
         window.show()
@@ -1748,6 +1838,8 @@ def _main(argv):
             window.start_kokoro()
         if config.SPEAK and window.rvc is not None:
             window.start_rvc()
+        if config.SPEAK and window.chatterbox is not None and window.rvc is None:
+            window.start_chatterbox()  # with RVC on, it starts when RVC is ready (on_rvc), so RVC gets its memory first
         return app.exec()
 
 

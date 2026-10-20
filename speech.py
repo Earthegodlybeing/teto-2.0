@@ -18,6 +18,7 @@ text goes to PowerShell Base64-encoded, so nothing in a reply can become a comma
 """
 import base64
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -26,6 +27,8 @@ import threading
 from pathlib import Path
 
 MAX_CHARS = 700  # about a minute of speech; a longer reply is cut after its last full sentence
+FIRST_PIECE = 120  # characters: the first piece is short, so the first words come quickly
+PIECE = 260  # characters: the later pieces (each is written and converted while the one before it plays)
 CHAT_NAMES = {"teto", "miku", "neru"}
 
 _FENCE = re.compile(r"```.*?(```|$)", re.DOTALL)
@@ -137,12 +140,33 @@ def play_command(path):
     return _powershell(play_script(path))
 
 
+def pieces(text, first=FIRST_PIECE, size=PIECE):
+    """The text in pieces that end after a full sentence: the first at most `first` characters (unless its first
+    sentence is longer), the others at most `size`. A short text is one piece."""
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", " ".join(text.split())) if s]
+    out, current = [], ""
+    for sentence in sentences:
+        limit = first if not out else size
+        if current and len(current) + 1 + len(sentence) > limit:
+            out.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}".strip()
+    if current:
+        out.append(current)
+    return out
+
+
 class _Job:
-    """One sentence on its way to the speakers (only used with a converter)."""
+    """One reply on its way to the speakers (only used with a converter or a source)."""
 
     def __init__(self):
         self.cancelled = False
-        self.proc = None
+        self.procs = set()  # the PowerShell steps running for it (writing a piece, playing a piece)
+
+    @property
+    def proc(self):  # one of them (kept for the callers that only need to know whether one runs)
+        return next(iter(self.procs), None)
 
 
 class Speaker:
@@ -153,9 +177,13 @@ class Speaker:
     Windows voice is written to a wave file, converted into the Teto voice and then played. When the converter
     cannot do it (still loading, crashed) the plain voice is played instead and {"event": "fallback", "message": ...}
     is reported once per reason, so she is never silent because of the real voice. A `source` (a client with
-    synthesize(text, target) raising an exception when it cannot) writes the wave file instead of the Windows voice;
-    when it cannot, the Windows voice writes it and {"event": "fallback", "voice": "natural", "message": ...} is
-    reported once per reason."""
+    synthesize(text, target) raising an exception when it cannot), or a list of them tried in order (the emotional
+    voice, then the natural one), writes the wave file instead of the Windows voice; when none can, the Windows voice
+    writes it and {"event": "fallback", "voice": <the source's LABEL, "natural" if it has none>, "message": ...} is
+    reported once per reason and source.
+
+    A long reply is spoken in pieces (pieces()): the next piece is written and converted while one plays, so the first
+    words come after one short piece, not after the whole reply."""
 
     def __init__(self, emit, *, popen=subprocess.Popen, voice="Zira", rate=0, volume=100, converter=None,
                  source=None, work_dir=None):  # fmt: skip
@@ -163,7 +191,8 @@ class Speaker:
         self._popen = popen
         self.voice, self.rate, self.volume = voice, rate, volume
         self.converter = converter
-        self.source = source  # kokoro_client.KokoroClient: speaks the words instead of the Windows voice, when it can
+        # kokoro_client.KokoroClient (or a list, first choice first): speaks the words instead of the Windows voice
+        self.sources = [s for s in (source if isinstance(source, (list, tuple)) else [source]) if s is not None]
         self._work_dir = work_dir
         self._proc = None
         self._job = None
@@ -182,7 +211,7 @@ class Speaker:
         if not spoken:
             return False
         self.stop()
-        if self.converter is not None or self.source is not None:
+        if self.converter is not None or self.sources:
             job = _Job()
             with self._lock:
                 self._job = job
@@ -226,6 +255,15 @@ class Speaker:
             self._emit("speech", {"event": "done"})
 
     # -- the Teto voice: Windows voice -> wave file -> converter -> player ---------------------------------
+    @property
+    def source(self):
+        """The first choice of the voices that write the words (None: the Windows voice)."""
+        return self.sources[0] if self.sources else None
+
+    @source.setter
+    def source(self, value):  # one voice (or None) instead of the whole list
+        self.sources = [] if value is None else [value]
+
     def _run(self, job, argv):
         """Run one PowerShell step. (True, "") when it worked, else (False, its last line). False for a stopped job."""
         with self._lock:
@@ -235,13 +273,13 @@ class Speaker:
                 proc = self._start(argv)
             except OSError as exc:
                 return False, f"could not start the speech: {exc}"
-            job.proc = proc
+            job.procs.add(proc)
         try:
             raw, _ = proc.communicate()
         except (OSError, ValueError):
             raw = b""
         with self._lock:
-            job.proc = None
+            job.procs.discard(proc)
             if job.cancelled:
                 return False, "stopped"
         if proc.returncode:
@@ -256,12 +294,49 @@ class Speaker:
         return Path(tempfile.gettempdir())
 
     def _pipeline(self, job, spoken, number):
+        """Write + convert the pieces one after the other in a helper thread while this one plays them in order."""
         base = self._folder() / f"teto_speech_{os.getpid()}_{number}"
-        plain, teto = base.with_name(base.name + "_plain.wav"), base.with_name(base.name + "_teto.wav")
+        parts = pieces(spoken)
+        made = queue.Queue()
+        halt = threading.Event()  # the player failed: the helper stops making pieces
+        files = []
+
+        def make():
+            try:
+                for index, part in enumerate(parts):
+                    if halt.is_set() or self._cancelled(job):
+                        break
+                    plain = base.with_name(f"{base.name}_{index}_plain.wav")
+                    teto = base.with_name(f"{base.name}_{index}_teto.wav")
+                    files.extend((plain, teto))
+                    problem, playing = self._make_piece(job, part, plain, teto)
+                    made.put((problem, playing))
+                    if problem:
+                        return
+            except Exception as exc:  # noqa: BLE001 - the player must never wait for a piece that will not come
+                made.put((f"{type(exc).__name__}: {exc}", None))
+                return
+            made.put(None)
+
+        helper = threading.Thread(target=make, daemon=True)
+        helper.start()
+        problem = None
         try:
-            problem = self._speak_through_converter(job, spoken, plain, teto)
+            while True:
+                item = made.get()
+                if item is None:
+                    break
+                problem, playing = item
+                if problem:
+                    break
+                ok, message = self._run(job, play_command(playing))
+                if not ok:
+                    problem = message
+                    break
         finally:
-            for path in (plain, teto):
+            halt.set()
+            helper.join(30)
+            for path in files:
                 try:
                     path.unlink()
                 except OSError:
@@ -273,31 +348,31 @@ class Speaker:
             return job.cancelled
 
     def _write_words(self, job, spoken, plain):
-        """Write the spoken sentence into `plain`: Kokoro when it can, else the Windows voice (said once per reason).
-        None when it is written, else the problem (text) that ended it."""
-        source = self.source
-        if source is not None:
+        """Write the spoken words into `plain`: the first source that can (the emotional voice, then Kokoro), else the
+        Windows voice (each failure said once per reason). None when it is written, else the problem that ended it."""
+        for source in self.sources:
             try:
                 source.synthesize(spoken, plain)
                 return None
-            except Exception as exc:  # noqa: BLE001 - whatever goes wrong there, the Windows voice still speaks
-                reason = "natural: " + (str(exc) or type(exc).__name__)
-                if reason not in self._told:
-                    self._told.add(reason)
-                    self._emit("speech", {"event": "fallback", "voice": "natural", "message": reason[9:]})
+            except Exception as exc:  # noqa: BLE001 - whatever goes wrong there, the next voice still speaks
+                label = getattr(source, "LABEL", "natural")
+                message = str(exc) or type(exc).__name__
+                if (label, message) not in self._told:
+                    self._told.add((label, message))
+                    self._emit("speech", {"event": "fallback", "voice": label, "message": message})
                 if self._cancelled(job):
                     return "stopped"
         ok, message = self._run(job, command(spoken, voice=self.voice, rate=self.rate, volume=self.volume,
                                              wav=str(plain)))  # fmt: skip
         return None if ok else message
 
-    def _speak_through_converter(self, job, spoken, plain, teto):
-        """The problem (text) that ended it early, else None."""
+    def _make_piece(self, job, spoken, plain, teto):
+        """Write one piece and convert it -> (problem or None, the file to play)."""
         problem = self._write_words(job, spoken, plain)
         if problem:
-            return problem
+            return problem, None
         if self._cancelled(job):
-            return "stopped"
+            return "stopped", None
         playing = plain
         if self.converter is not None:
             try:
@@ -308,8 +383,7 @@ class Speaker:
                 if reason not in self._told:
                     self._told.add(reason)
                     self._emit("speech", {"event": "fallback", "message": reason})
-        ok, message = self._run(job, play_command(playing))
-        return None if ok else message
+        return None, playing
 
     def _finish(self, job, problem):
         with self._lock:
@@ -330,9 +404,9 @@ class Speaker:
             job, self._job = self._job, None
             if job is not None:
                 job.cancelled = True
-            pipeline_proc = job.proc if job is not None else None
+            pipeline_procs = list(job.procs) if job is not None else []
         stopped = job is not None
-        for target in (proc, pipeline_proc):
+        for target in (proc, *pipeline_procs):
             if target is not None and target.poll() is None:
                 target.kill()
                 stopped = True

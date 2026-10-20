@@ -12,6 +12,11 @@ from pathlib import Path
 
 import rvc_worker
 
+try:
+    import numpy as np
+except ImportError:  # the main environment may have no numpy; the worker's own environment always has it
+    np = None
+
 
 class FakeEngine:
     device = "cpu"
@@ -199,6 +204,52 @@ class CleanPitchTests(unittest.TestCase):
         self.assertEqual(middle, round((mel - low) * 254 / (high - low) + 1))
 
 
+@unittest.skipIf(np is None, "numpy is not installed here")
+class FixSqueaksTests(unittest.TestCase):
+    RATE, SOURCE_RATE = 40000, 24000
+
+    def tone(self, hz, seconds, rate, loud=0.4):
+        t = np.arange(int(seconds * rate)) / rate
+        return loud * np.sin(2 * np.pi * hz * t)
+
+    def noise(self, seconds, rate, loud=0.05):
+        return loud * np.random.default_rng(1).standard_normal(int(seconds * rate))
+
+    def test_a_whistle_over_a_breath_gets_the_breath_back(self):
+        # the spoken source: a vowel, a breath, a vowel; the converted voice whistles 900 Hz over the breath
+        source = np.concatenate([self.tone(200, 0.5, self.SOURCE_RATE), self.noise(0.3, self.SOURCE_RATE),
+                                 self.tone(200, 0.5, self.SOURCE_RATE)])  # fmt: skip
+        converted = np.concatenate([self.tone(283, 0.5, self.RATE), self.tone(900, 0.3, self.RATE),
+                                    self.tone(283, 0.5, self.RATE)])  # fmt: skip
+        fixed, found = rvc_worker.fix_squeaks(converted, self.RATE, source, self.SOURCE_RATE, 6)
+        self.assertGreater(found, 20)
+        pitch, steady = rvc_worker.frame_pitches(fixed[int(0.56 * self.RATE) : int(0.74 * self.RATE)], self.RATE)
+        self.assertFalse(((pitch > 450) & (steady > 0.55)).any())  # the whistle is gone
+        middle = slice(int(0.1 * self.RATE), int(0.4 * self.RATE))
+        np.testing.assert_allclose(fixed[middle], converted[middle], atol=1e-6)  # her vowels are untouched
+        self.assertEqual(len(fixed), len(converted))
+
+    def test_a_squeak_far_above_a_sung_note_is_turned_down(self):
+        source = self.tone(200, 1.0, self.SOURCE_RATE)
+        converted = np.concatenate([self.tone(283, 0.4, self.RATE), self.tone(950, 0.2, self.RATE),
+                                    self.tone(283, 0.4, self.RATE)])  # fmt: skip
+        fixed, found = rvc_worker.fix_squeaks(converted, self.RATE, source, self.SOURCE_RATE, 6)
+        self.assertGreater(found, 10)
+        squeak = slice(int(0.45 * self.RATE), int(0.55 * self.RATE))
+        self.assertLess(np.abs(fixed[squeak]).max(), 0.1 * np.abs(converted[squeak]).max() + 1e-3)
+
+    def test_clean_speech_and_its_high_notes_stay_as_they_are(self):
+        source = np.concatenate([self.tone(200, 0.5, self.SOURCE_RATE), self.tone(330, 0.5, self.SOURCE_RATE)])
+        converted = np.concatenate([self.tone(283, 0.5, self.RATE), self.tone(466, 0.5, self.RATE)])  # +6 of both
+        fixed, found = rvc_worker.fix_squeaks(converted, self.RATE, source, self.SOURCE_RATE, 6)
+        self.assertEqual(found, 0)
+        np.testing.assert_allclose(fixed, converted, atol=1e-6)
+
+    def test_silence_and_tiny_files(self):
+        fixed, found = rvc_worker.fix_squeaks(np.zeros(100), self.RATE, np.zeros(60), self.SOURCE_RATE, 0)
+        self.assertEqual((len(fixed), found), (100, 0))
+
+
 class ArgumentTests(unittest.TestCase):
     def test_defaults_point_at_the_voice_models_folder(self):
         args = rvc_worker.parse([])
@@ -208,6 +259,8 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((args.rms_mix_rate, args.protect), (0.25, 0.33))  # the library's own defaults
         self.assertTrue(args.steady_pitch)
         self.assertFalse(rvc_worker.parse(["--no-steady-pitch"]).steady_pitch)
+        self.assertTrue(args.fix_squeaks)
+        self.assertFalse(rvc_worker.parse(["--no-fix-squeaks"]).fix_squeaks)
 
     def test_loudness_and_protection_can_be_set(self):
         args = rvc_worker.parse(["--rms-mix-rate", "0", "--protect", "0.5"])

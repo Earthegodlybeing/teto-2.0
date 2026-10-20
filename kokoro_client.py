@@ -39,13 +39,13 @@ class KokoroError(Exception):
     """A sentence could not be spoken (not ready, failed, timed out, worker gone)."""
 
 
-def decode(line):
-    """The event dict of an "@kokoro {json}" line, None for any other line."""
+def decode(line, prefix=PREFIX):
+    """The event dict of an "@kokoro {json}" line (or another worker's `prefix`), None for any other line."""
     line = line.strip()
-    if not line.startswith(PREFIX):
+    if not line.startswith(prefix):
         return None
     try:
-        event = json.loads(line[len(PREFIX) :])
+        event = json.loads(line[len(prefix) :])
     except ValueError:
         return None
     return event if isinstance(event, dict) and "event" in event else None
@@ -56,6 +56,14 @@ def kokoro_python(root=HERE):
 
 
 class KokoroClient:
+    # What differs for another voice worker built the same way (chatterbox_client.ChatterboxClient):
+    KIND = "kokoro"  # the emit() kind of its events
+    NAME = "natural voice"  # how messages call it
+    LABEL = "natural"  # the "voice" of the Speaker's fallback event
+    WORKER = "kokoro_worker.py"
+    PREFIX = PREFIX
+    ERROR = KokoroError
+
     def __init__(self, emit, *, popen=subprocess.Popen, root=HERE, python=None, model=None, voices=None,
                  voice="af_heart", speed=1.0, fade=0.3, say_as=None, load_wait=LOAD_WAIT):  # fmt: skip
         self._emit = emit
@@ -77,6 +85,22 @@ class KokoroClient:
         self._next_id = 0
         self._waiting = {}  # request id -> [threading.Event, event dict or None]
         self._lock = threading.Lock()
+
+    def _env(self):
+        """The worker's environment."""
+        return dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+
+    def _request(self, ident, text, target):
+        """The JSON request for one sentence."""
+        return {"id": ident, "text": respell(text, self.say_as), "out": str(target), "voice": self.voice,
+                "speed": self.speed, "fade": self.fade}  # fmt: skip
+
+    def _restart_allowed(self):
+        """Whether a worker that is gone may be started again for this sentence (counted)."""
+        if self._restarts < MAX_RESTARTS:
+            self._restarts += 1
+            return True
+        return False
 
     def missing(self):
         """Why the natural voice cannot start (not installed), else None."""
@@ -106,16 +130,16 @@ class KokoroClient:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return None
-            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+            env = self._env()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             try:
                 proc = self._popen(
-                    [str(self._python), "-u", str(self._root / "kokoro_worker.py"), *self._args],
+                    [str(self._python), "-u", str(self._root / self.WORKER), *self._args],
                     cwd=str(self._root), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, creationflags=flags,
                 )  # fmt: skip
             except OSError as exc:
-                return f"could not start the natural voice: {exc}"
+                return f"could not start the {self.NAME}: {exc}"
             self._proc = proc
             self._ready = False
             self._ready_flag.clear()
@@ -134,7 +158,7 @@ class KokoroClient:
             buffer += decoder.decode(chunk)
             *lines, buffer = buffer.split("\n")
             for line in lines:
-                event = decode(line)
+                event = decode(line, self.PREFIX)
                 if event is not None:
                     self._handle(proc, event)
                 elif line.strip():
@@ -154,9 +178,9 @@ class KokoroClient:
                 self._ready_flag.set()  # whoever waits for the loading stops waiting: it will not come
             waiting, self._waiting = list(self._waiting.values()), {}
         for slot in waiting:  # nobody keeps waiting for a worker that is gone
-            slot[1] = {"event": "error", "message": "the natural voice stopped"}
+            slot[1] = {"event": "error", "message": f"the {self.NAME} stopped"}
             slot[0].set()
-        self._emit("kokoro", {"event": "exit", "code": code, "tail": tail, "current": current})
+        self._emit(self.KIND, {"event": "exit", "code": code, "tail": tail, "current": current})
 
     def _handle(self, proc, event):
         kind = event.get("event")
@@ -172,7 +196,7 @@ class KokoroClient:
                 slot[1] = event
                 slot[0].set()
                 return
-        self._emit("kokoro", event)
+        self._emit(self.KIND, event)
 
     def synthesize(self, text, target, timeout=60):
         """Write `text` spoken by Kokoro to the wave file `target`. Raises KokoroError (the caller keeps the Windows
@@ -180,40 +204,37 @@ class KokoroClient:
         if not self.ready:
             with self._lock:
                 alive = self._proc is not None and self._proc.poll() is None
-                restart = not alive and self._restarts < MAX_RESTARTS
-                if restart:
-                    self._restarts += 1
+            restart = not alive and self._restart_allowed()
             if restart:
                 problem = self.start()
                 if problem:
-                    raise KokoroError(problem)
+                    raise self.ERROR(problem)
                 alive = True
             if not alive:
-                raise KokoroError("the natural voice is not running")
+                raise self.ERROR(f"the {self.NAME} is not running")
             if not (self._ready_flag.wait(self._load_wait) and self.ready):  # still loading, or it died while loading
-                raise KokoroError("the natural voice is still loading")
+                raise self.ERROR(f"the {self.NAME} is still loading")
         slot = [threading.Event(), None]
         with self._lock:
             proc = self._proc
             self._next_id += 1
             ident = self._next_id
             self._waiting[ident] = slot
-        request = {"id": ident, "text": respell(text, self.say_as), "out": str(target), "voice": self.voice,
-                   "speed": self.speed, "fade": self.fade}  # fmt: skip
+        request = self._request(ident, text, target)
         try:
             proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
             proc.stdin.flush()
         except (OSError, ValueError, AttributeError) as exc:
             with self._lock:
                 self._waiting.pop(ident, None)
-            raise KokoroError(f"could not ask the natural voice: {exc}") from exc
+            raise self.ERROR(f"could not ask the {self.NAME}: {exc}") from exc
         if not slot[0].wait(timeout):
             with self._lock:
                 self._waiting.pop(ident, None)
-            raise KokoroError("the natural voice took too long")
+            raise self.ERROR(f"the {self.NAME} took too long")
         event = slot[1] or {}
         if event.get("event") != "done":
-            raise KokoroError(str(event.get("message", "the natural voice failed")))
+            raise self.ERROR(str(event.get("message", f"the {self.NAME} failed")))
 
     def stop(self):
         with self._lock:

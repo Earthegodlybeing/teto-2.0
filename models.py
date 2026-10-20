@@ -48,6 +48,9 @@ class ModelManager:
         self._clock = clock
         self._last_id = None  # model id of our last successful call (fallback knowledge)
         self.measured = {}  # model id -> seconds of the last call that included a swap
+        # Called (no arguments) right before a swap, so whatever holds graphics memory can give it back first (the
+        # window stops the emotional voice there: her brain always gets the graphics card). Its errors are ignored.
+        self.before_swap = None
 
     def estimate(self, alias, model_id):
         if model_id in self.measured:
@@ -79,6 +82,11 @@ class ModelManager:
             self._notify(
                 f"(loading {plan.alias} - {maybe}a model swap, about {plan.seconds:.0f} s...)"
             )
+            if self.before_swap is not None:
+                try:
+                    self.before_swap()
+                except Exception as exc:  # noqa: BLE001 - freeing memory is a courtesy; the chat goes ahead anyway
+                    self._notify(f"(could not free graphics memory first: {exc})")
         chat = self._chat or llm.chat  # looked up late so tests can patch llm.chat
         start = self._clock()
         reply = chat(messages, model=model, **kwargs)

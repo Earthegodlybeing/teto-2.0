@@ -97,6 +97,14 @@ SETTINGS = (
             "How long the last word of each sentence fades out. Shorter cuts the croak and breath (they make squeaks "
             "and gurgles in her voice) but can sound cut off; longer sounds natural but lets more of them through.",
             0.0, 0.5, step=0.01),
+    Setting("SPEAK_CHATTERBOX", "Teto speaking", "Emotional voice (Chatterbox)", "bool",
+            "Speaks with feeling, copying Emma's voice. Needs about 4 GB of graphics memory, so it only runs when the "
+            "card has room (not next to a loaded LM Studio model: her brain always comes first); the natural voice "
+            "speaks whenever it cannot."),
+    Setting("CHATTERBOX_EXAGGERATION", "Teto speaking", "Emotion", "float",
+            "0.5 is calm, 0.7 lively, 1.0 very emotional.", 0.25, 1.5, step=0.05),
+    Setting("CHATTERBOX_CFG", "Teto speaking", "Emotional voice pace", "float",
+            "Lower is slower and more expressive (0.3 goes with lively emotion).", 0.0, 1.0, step=0.05),
     Setting("SPEAK_VOICE", "Teto speaking", "Windows voice (fallback)", "text",
             "Used when the natural voice is off or not ready. Part of an installed voice name (Zira is the female US "
             "voice). Empty: the Windows default."),
@@ -113,10 +121,14 @@ SETTINGS = (
             "0 keeps quiet breaths and sentence ends quiet; it helps against squeaks and glitches at the end of a "
             "sentence.", 0.0, 1.0, when=RVC_RELOAD, step=0.05),
     Setting("RVC_PROTECT", "Teto speaking", "Protect breaths and soft consonants", "float",
-            "Higher shields them from the conversion (0.5 is the most).", 0.0, 0.5, when=RVC_RELOAD, step=0.05),
+            "Below 0.5 keeps more of the spoken breaths and consonants: lower protects more, 0.5 is OFF "
+            "(the library's default is 0.33).", 0.0, 0.5, when=RVC_RELOAD, step=0.05),
     Setting("RVC_STEADY_PITCH", "Teto speaking", "Steady pitch (no squeaks or gurgles)", "bool",
             "Repairs the pitch finder's mistakes before the conversion: sudden jumps up or down, and short pitch "
             "blips on breaths and croaky sentence ends.", when=RVC_RELOAD),
+    Setting("RVC_FIX_SQUEAKS", "Teto speaking", "Repair squeaks (whistles on breaths and s/h sounds)", "bool",
+            "Her model was trained on singing, so it sometimes whistles where the spoken words have no note. This "
+            "puts the spoken sound back there (or turns a squeak over a note down).", when=RVC_RELOAD),
     Setting("RVC_F0", "Teto speaking", "Pitch finder", "choice", "rmvpe is the best; pm the fastest.",
             choices=(("rmvpe", "rmvpe (best)"), ("harvest", "harvest"), ("crepe", "crepe"), ("pm", "pm (fastest)")),
             when=RVC_RELOAD),

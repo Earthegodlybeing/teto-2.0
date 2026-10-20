@@ -37,6 +37,14 @@ PITCH_MIN_RUN = 4  # pitch frames (10 ms each): a shorter voiced blip is a breat
 PITCH_WINDOW = 25  # frames on each side for the local middle pitch (a quarter of a second)
 PITCH_JUMP = 1.6  # more than this factor away from the local middle = a mistake of the pitch finder
 F0_MIN, F0_MAX = 50, 1100  # the library's pitch range (for the coarse pitch it feeds the model)
+# Squeak repair (fix_squeaks): the Teto model was trained on sung syllables, so on breaths and "s"/"h" sounds (no note
+# at all in the spoken source) it sometimes whistles a high note. Such a frame is found by comparing the converted
+# voice with the spoken source at the same moment.
+SQUEAK_FLOOR = 450.0  # Hz: a squeak is above this
+SQUEAK_TONAL = 0.55  # ... and steady like a whistle (autocorrelation 0..1)
+SQUEAK_RATIO = 1.6  # ... and, where the source has a note, this much above that note (after the pitch shift)
+SOURCE_VOICED = 0.5  # a source frame this steady has a note
+SQUEAK_DIM = 0.1  # a squeak over a sung note is turned down to this; over a breath/consonant the source sound is used
 SELFTEST_TEXT = "Hi! I'm Teto. This is my real voice, running on your graphics card."
 
 
@@ -122,11 +130,83 @@ def coarse_pitch(f0):
     return out
 
 
+def frame_pitches(samples, rate, hop=0.01, window=0.03):
+    """(pitch in Hz, steadiness 0..1) per `hop` seconds of a mono float numpy array; pitch 0 = too quiet.
+
+    Autocorrelation on an 8 kHz view (enough to see a pitch), frames of `window` seconds, 60..1000 Hz."""
+    import numpy as np
+
+    step = max(1, round(rate / 8000))
+    small = np.asarray(samples, dtype=np.float64)[::step]
+    small_rate = rate / step
+    size, jump = int(window * small_rate), max(1, int(hop * small_rate))
+    low, high = max(2, int(small_rate / 1000)), int(small_rate / 60)
+    count = max(0, (len(small) - size) // jump + 1)
+    pitch, steady = np.zeros(count), np.zeros(count)
+    for number in range(count):
+        frame = small[number * jump : number * jump + size]
+        frame = frame - frame.mean()
+        energy = float(frame @ frame)
+        if energy <= 0 or (energy / size) ** 0.5 < 0.008:
+            continue
+        corr = np.correlate(frame, frame, "full")[size - 1 :]
+        top = min(high, size - 1)
+        if top <= low:
+            continue
+        lag = int(np.argmax(corr[low:top])) + low
+        pitch[number], steady[number] = small_rate / lag, corr[lag] / energy
+    return pitch, steady
+
+
+def fix_squeaks(converted, rate, source, source_rate, shift, hop=0.01):
+    """(samples, frames fixed): the converted voice without the model's whistles. Float numpy arrays, mono.
+
+    A frame is a squeak when the converted voice has a steady pitch above SQUEAK_FLOOR there while the spoken source
+    has no note at that moment (a breath, "s", "h") or one far lower (more than SQUEAK_RATIO above it after `shift`
+    half tones). Over a breath or consonant the source sound itself is put back (loudness matched; nobody hears whose
+    breath it is); over a note the squeak is turned down to SQUEAK_DIM. 10 ms soft edges, so nothing clicks."""
+    import numpy as np
+
+    out = np.asarray(converted, dtype=np.float64)
+    src = np.asarray(source, dtype=np.float64)
+    pitch, steady = frame_pitches(out, rate, hop)
+    src_pitch, src_steady = frame_pitches(src, source_rate, hop)
+    count = min(len(pitch), len(src_pitch))
+    if count == 0:
+        return out.astype(np.float32), 0
+    pitch, steady, src_pitch, src_steady = pitch[:count], steady[:count], src_pitch[:count], src_steady[:count]
+    has_note = (src_pitch > 0) & (src_steady > SOURCE_VOICED)
+    expected = src_pitch * 2 ** (shift / 12)
+    squeak = (pitch > SQUEAK_FLOOR) & (steady > SQUEAK_TONAL) & (~has_note | (pitch > SQUEAK_RATIO * expected))
+    found = int(squeak.sum())
+    if not found:
+        return out.astype(np.float32), 0
+    replace, dim = np.zeros(count), np.zeros(count)
+    for number in np.flatnonzero(squeak):
+        target = dim if has_note[number] else replace
+        target[max(0, number - 1) : number + 2] = 1.0  # one frame of margin on each side
+    size = max(1, int(hop * rate))
+    ramp = max(1, int(0.01 * rate))
+
+    def spread(mask):
+        full = np.repeat(mask, size)
+        full = np.concatenate([full, np.zeros(max(0, len(out) - len(full)))])[: len(out)]
+        return np.clip(np.convolve(full, np.ones(ramp) / ramp, mode="same"), 0.0, 1.0)
+
+    replace, dim = spread(replace), spread(dim)
+    times = np.arange(len(out)) / rate
+    back = np.interp(times, np.arange(len(src)) / source_rate, src)
+    level = float(np.sqrt(np.mean(out**2))) / max(float(np.sqrt(np.mean(back**2))), 1e-6)
+    out = out * (1 - replace) + back * level * replace
+    out = out * (1 - dim * (1 - SQUEAK_DIM))
+    return out.astype(np.float32), found
+
+
 class Engine:
     """The loaded Teto voice. convert(source, target) writes a wave file."""
 
     def __init__(self, model, index, *, device, f0="rmvpe", pitch=0, index_rate=0.5, rms_mix_rate=DEFAULT_RMS_MIX,
-                 protect=DEFAULT_PROTECT, steady_pitch=True):  # fmt: skip
+                 protect=DEFAULT_PROTECT, steady_pitch=True, fix_squeaks=True):  # fmt: skip
         import torch
         from rvc_python.infer import RVCInference
 
@@ -139,11 +219,14 @@ class Engine:
         self.rvc.load_model(str(model), version=self.version, index_path=self.index)
         self.rvc.set_params(f0method=f0, f0up_key=int(pitch), index_rate=float(index_rate))
         # convert() reads these two from the object: 0 = keep the loudness of the input (quiet tails stay quiet),
-        # 1 = the converter's own loudness; protect shields breaths and consonants (0.5 = most, 0 = none)
+        # 1 = the converter's own loudness; protect < 0.5 keeps more of the spoken sound on breaths and consonants
+        # (the library only blends below 0.5: 0.5 = OFF, 0.33 its default, lower = more)
         self.rvc.rms_mix_rate = float(rms_mix_rate)
         self.rvc.protect = float(protect)
         self.sample_rate = self.rvc.vc.tgt_sr
         self.pitch_fixed = 0  # frames clean_pitch changed in the last conversion
+        self.repair_squeaks = fix_squeaks
+        self.squeaks_fixed = 0  # frames fix_squeaks repaired in the last conversion
         if steady_pitch:
             self._steady_pitch()
 
@@ -176,7 +259,25 @@ class Engine:
         if not isinstance(result, np.ndarray):  # on failure rvc_python hands back (traceback text, ...)
             text = result[0] if isinstance(result, tuple) and result else str(result)
             raise ConvertError(str(text).strip().splitlines()[-1] if str(text).strip() else "conversion failed")
+        self.squeaks_fixed = 0
+        if self.repair_squeaks:
+            result = self._repair(source, result, rvc.vc.tgt_sr)
         wavfile.write(str(target), rvc.vc.tgt_sr, result)
+
+    def _repair(self, source, result, rate):
+        """`result` (16-bit samples) after fix_squeaks against the spoken `source` file."""
+        import numpy as np
+        from scipy.io import wavfile
+
+        source_rate, raw = wavfile.read(str(source))
+        spoken = np.asarray(raw, dtype=np.float64)
+        if np.issubdtype(raw.dtype, np.integer):
+            spoken = spoken / float(np.iinfo(raw.dtype).max + 1)
+        if spoken.ndim > 1:
+            spoken = spoken.mean(axis=1)
+        fixed, self.squeaks_fixed = fix_squeaks(np.asarray(result, dtype=np.float64) / 32768.0, rate, spoken,
+                                                source_rate, self.rvc.f0up_key)  # fmt: skip
+        return (np.clip(fixed, -1.0, 1.0) * 32767).astype(np.int16)
 
 
 def warm_up(engine):
@@ -216,7 +317,8 @@ def handle(engine, line):
             raise
         return "error", {"id": ident, "message": f"{type(exc).__name__}: {exc}"}
     return "done", {"id": ident, "seconds": round(time.monotonic() - started, 2), "out": str(target),
-                    "pitch_fixed": getattr(engine, "pitch_fixed", 0)}  # fmt: skip
+                    "pitch_fixed": getattr(engine, "pitch_fixed", 0),
+                    "squeaks_fixed": getattr(engine, "squeaks_fixed", 0)}  # fmt: skip
 
 
 def serve(engine, lines, send=emit):
@@ -279,7 +381,10 @@ def parse(argv):
     parser.add_argument("--index-rate", type=float, default=0.5)
     parser.add_argument("--rms-mix-rate", type=float, default=DEFAULT_RMS_MIX,
                         help="0 follows the loudness of the input, 1 the converter's own")
-    parser.add_argument("--protect", type=float, default=DEFAULT_PROTECT, help="0 .. 0.5: shield breaths and consonants")
+    parser.add_argument("--protect", type=float, default=DEFAULT_PROTECT,
+                        help="0 .. 0.5: below 0.5 keeps more of the spoken breaths and consonants (0.5 = off)")
+    parser.add_argument("--no-fix-squeaks", dest="fix_squeaks", action="store_false",
+                        help="keep the model's whistles on breaths and consonants (see fix_squeaks)")
     parser.add_argument("--no-steady-pitch", dest="steady_pitch", action="store_false",
                         help="keep the pitch finder's raw track (octave jumps and blips at sentence ends included)")
     parser.add_argument("--prepare", action="store_true")
@@ -320,7 +425,7 @@ def main(argv=None):
     try:
         engine = Engine(args.model, args.index, device=device, f0=args.f0, pitch=args.pitch,
                         index_rate=args.index_rate, rms_mix_rate=args.rms_mix_rate, protect=args.protect,
-                        steady_pitch=args.steady_pitch)  # fmt: skip
+                        steady_pitch=args.steady_pitch, fix_squeaks=args.fix_squeaks)  # fmt: skip
         warm_up(engine)
     except Exception as exc:  # noqa: BLE001 - reported, not a traceback wall
         if is_out_of_memory(exc) and device != "cpu":

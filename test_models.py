@@ -45,6 +45,27 @@ def build(loaded, chat=None):
     return manager, notes, state
 
 
+class BeforeSwapTests(unittest.TestCase):
+    def test_it_is_called_before_a_swap_only(self):
+        manager, _, _ = build({"gemma-teto"})
+        calls = []
+        manager.before_swap = lambda: calls.append("free")
+        manager.chat([], model="teto")  # loaded: no swap
+        self.assertEqual(calls, [])
+        manager.chat([], model="miku")  # a swap: the graphics memory is freed first
+        self.assertEqual(calls, ["free"])
+
+    def test_its_failure_is_noted_and_the_chat_goes_on(self):
+        manager, notes, _ = build({"gemma-teto"})
+
+        def broken():
+            raise RuntimeError("busy")
+
+        manager.before_swap = broken
+        self.assertEqual(manager.chat([], model="miku"), "reply")
+        self.assertIn("could not free graphics memory first: busy", notes[-1])
+
+
 class PlanTests(unittest.TestCase):
     def test_already_loaded_means_no_swap(self):
         manager, _, _ = build({"gemma-teto"})

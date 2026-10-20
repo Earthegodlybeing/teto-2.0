@@ -174,8 +174,9 @@ RVC_PITCH = 0  # half tones up (+) or down (-); the Windows voice is female, so 
 RVC_F0 = "rmvpe"  # pitch finder: "rmvpe" (best), "harvest", "crepe", "pm" (fastest)
 RVC_INDEX_RATE = 0.5  # 0..1: how much of her recorded voice colour is mixed in (higher = more Teto, more artefacts)
 RVC_RMS_MIX = 0.25  # 0..1: 0 keeps the loudness of the spoken words (quiet breaths and sentence ends stay quiet), 1 uses her own
-RVC_PROTECT = 0.33  # 0..0.5: shields breaths and soft consonants from the conversion (0.5 = most)
+RVC_PROTECT = 0.33  # 0..0.5: below 0.5 keeps more of the spoken breaths and consonants (0.5 = OFF, 0.33 = the library's)
 RVC_STEADY_PITCH = True  # repair the pitch finder's mistakes (octave jumps, blips on breaths and croaks) before converting
+RVC_FIX_SQUEAKS = True  # after converting: where she whistles over a breath or "s"/"h", the spoken sound is put back
 
 # Her natural speaking voice (Dawid, 2026-10-19: "i would like a better thing than zira ... kokoro"): kokoro_client.py ->
 # kokoro_worker.py in .venv_kokoro, built once with  python setup_kokoro.py . Kokoro (offline, English, on the processor,
@@ -190,6 +191,19 @@ KOKORO_END_FADE = 0.3  # seconds: the end of each sentence fades out (its croak 
 # Words Kokoro reads the English way but should say differently: the word -> a spelling that sounds right (whole words,
 # any case). Dawid, 2026-10-19: "dawid sounds like down wit".
 KOKORO_SAY_AS = {"Dawid": "Dahvid"}
+
+# Her emotional speaking voice (chatterbox_client.py -> chatterbox_worker.py in its own venv, made 2026-10-20 outside
+# the repo). It copies the reference clip (Kokoro's Emma) and speaks with emotion; RVC then makes it Teto. It needs
+# about 4 GB of graphics memory, so it only runs when the card has room (not next to a loaded LM Studio model; it is
+# stopped before LM Studio loads one) and Kokoro speaks whenever it cannot.
+SPEAK_CHATTERBOX = True
+CHATTERBOX_PYTHON = "C:/dev/voice_training/chatterbox/venv/Scripts/python.exe"
+CHATTERBOX_HF_HOME = "C:/dev/voice_training/chatterbox/hf"  # its model files (downloaded once; offline after that)
+CHATTERBOX_REFERENCE = "voice_models/emma_reference.wav"  # 5-10 s of the voice to copy (git ignores the folder)
+CHATTERBOX_EXAGGERATION = 0.7  # emotion: 0.5 calm, 0.7 lively (Dawid's pick), 1.0 very emotional
+CHATTERBOX_CFG = 0.3  # pace: lower is slower and more expressive
+CHATTERBOX_MIN_FREE_GB = 4.5  # it only starts with this much graphics memory free
+CHATTERBOX_IDLE_MINUTES = 10.0  # it gives its memory back after this long without a sentence (0: never)
 
 # AI Stacks (aistack.py, the AI Stacks page of the window; Dawid, 2026-10-18): a team of models, coordinated by code.
 # Teto talks to you, Miku is the controller, the others are specialists. The page can change the routes, switch models

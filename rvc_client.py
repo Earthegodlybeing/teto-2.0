@@ -45,7 +45,7 @@ def rvc_python(root=HERE):
 class RvcClient:
     def __init__(self, emit, *, popen=subprocess.Popen, root=HERE, python=None, model=None, index=None,
                  device="auto", f0="rmvpe", pitch=0, index_rate=0.5, rms_mix_rate=0.25, protect=0.33,
-                 steady_pitch=True):  # fmt: skip
+                 steady_pitch=True, fix_squeaks=True):  # fmt: skip
         self._emit = emit
         self._popen = popen
         self._root = Path(root)
@@ -58,6 +58,8 @@ class RvcClient:
                       "--index", str(self._index)]  # fmt: skip
         if not steady_pitch:
             self._args.append("--no-steady-pitch")
+        if not fix_squeaks:
+            self._args.append("--no-fix-squeaks")
         self._proc = None
         self._ready = False
         self._restarts = 0

@@ -1199,6 +1199,155 @@ class FakeKokoro:
         return True
 
 
+class FakeChatterbox:
+    """Stands in for chatterbox_client.ChatterboxClient."""
+
+    def __init__(self, problem=None, running=False):
+        self.problem = problem
+        self.is_running = running
+        self.starts = 0
+        self.stopped = 0
+        self.exaggeration = 0.7
+        self.cfg = 0.3
+
+    def start_if_room(self):
+        self.starts += 1
+        if self.problem is None:
+            self.is_running = True
+        return self.problem
+
+    def running(self):
+        return self.is_running
+
+    def stop(self):
+        self.stopped += 1
+        self.is_running = False
+        return True
+
+
+class SwapManager(FakeManager):
+    """A models.ModelManager stand-in with the before_swap hook."""
+
+    before_swap = None
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class EmotionalVoiceTests(unittest.TestCase):
+    """Her emotional voice (Chatterbox): started only with room, gives way to her brain, switched in Settings."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        before = {s.key: getattr(config, s.key) for s in settings.SETTINGS}  # Save changes config: put it back
+        self.addCleanup(lambda: [setattr(config, key, value) for key, value in before.items()])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "settings.json"
+        self.made = []
+
+    def make(self, chatterbox=None, speaker=None, store=None, manager=None, kokoro=None):
+        def make_chatterbox():
+            self.made.append(FakeChatterbox())
+            return self.made[-1]
+
+        engine = FakeEngine(session=FakeSession(None, manager)) if manager is not None else FakeEngine()
+        window = gui.MainWindow(engine, gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(),
+                                play=lambda: None, speaker=speaker or FakeSpeaker(), chatterbox=chatterbox,
+                                kokoro=kokoro, make_chatterbox=make_chatterbox, settings_store=store)  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window
+
+    def test_it_starts_only_with_room_and_says_why_not(self):
+        room = FakeChatterbox()
+        self.make(room).start_chatterbox()
+        self.assertEqual(room.starts, 1)
+        window = self.make(FakeChatterbox("only 1.9 GB free on the graphics card (it needs 4.5 GB)"))
+        window.start_chatterbox()
+        self.assertIn("emotional voice not started: only 1.9 GB free", window.log_text())
+        self.assertIn("natural voice speaks", window.log_text())
+
+    def test_it_starts_when_the_real_voice_is_ready(self):
+        chatterbox = FakeChatterbox()
+        window = self.make(chatterbox)
+        window.on_event("rvc", {"event": "ready", "device": "cuda:0"})
+        self.assertEqual(chatterbox.starts, 1)
+        window.on_event("rvc", {"event": "ready", "device": "cuda:0"})  # running already: not again
+        self.assertEqual(chatterbox.starts, 1)
+
+    def test_her_brain_gets_the_graphics_card_first(self):
+        manager, chatterbox = SwapManager(), FakeChatterbox(running=True)
+        window = self.make(chatterbox, manager=manager)
+        self.assertEqual(manager.before_swap, window.free_graphics_for_brain)
+        manager.before_swap()
+        self.assertEqual(chatterbox.stopped, 1)
+        manager.before_swap()  # not running any more: nothing to stop
+        self.assertEqual(chatterbox.stopped, 1)
+
+    def test_its_events_are_told_in_plain_words_and_the_expected_ones_stay_quiet(self):
+        window = self.make(FakeChatterbox())
+        window.on_event("chatterbox", {"event": "loading", "device": "cuda"})
+        window.on_event("chatterbox", {"event": "ready", "device": "cuda", "seconds": 9})
+        window.on_event("chatterbox", {"event": "idle", "minutes": 10})
+        window.on_event("chatterbox", {"event": "exit", "code": 0, "tail": [], "current": True})  # idle: quiet
+        window.on_event("chatterbox", {"event": "exit", "code": 4, "tail": [], "current": True})  # no room: quiet
+        window.on_event("chatterbox", {"event": "exit", "code": 1, "tail": ["CUDA error"], "current": True})
+        text = window.log_text()
+        self.assertIn("loading her emotional voice on cuda", text)
+        self.assertIn("emotional voice is ready", text)
+        self.assertIn("gave its graphics memory back", text)
+        self.assertIn("the emotional voice stopped, code 1: CUDA error", text)
+        self.assertEqual(text.count("emotional voice stopped"), 1)
+
+    def test_an_emotional_fallback_does_not_fill_the_log(self):
+        window = self.make(FakeChatterbox())
+        before = window.log_text()
+        window.on_event("lines", ["Teto > Hello"])
+        window.on_event("speech", {"event": "fallback", "voice": "emotional", "message": "only 2.0 GB free"})
+        self.assertNotIn("only 2.0 GB free", window.log_text()[len(before):])
+
+    def test_emotion_and_pace_reach_the_running_client_at_once(self):
+        chatterbox = FakeChatterbox()
+        window = self.make(chatterbox, FakeSpeaker(), settings.Store(self.path))
+        page = window.settings_page
+        page.widgets["CHATTERBOX_EXAGGERATION"].setValue(1.0)
+        page.widgets["CHATTERBOX_CFG"].setValue(0.5)
+        page.save()
+        self.assertEqual((chatterbox.exaggeration, chatterbox.cfg), (1.0, 0.5))
+        self.assertEqual(chatterbox.stopped, 0)
+
+    def test_switching_it_off_and_on(self):
+        chatterbox, speaker = FakeChatterbox(), gui.speech.Speaker(lambda *a: None, popen=None)
+        kokoro = FakeKokoro()
+        window = self.make(chatterbox, speaker, settings.Store(self.path), kokoro=kokoro)
+        window.settings_page.widgets["SPEAK_CHATTERBOX"].setChecked(False)
+        window.settings_page.save()
+        self.assertEqual(chatterbox.stopped, 1)
+        self.assertIsNone(window.chatterbox)
+        self.assertIn("emotional voice is off", window.log_text())
+        self.assertEqual(speaker.sources, [kokoro])
+        window.settings_page.widgets["SPEAK_CHATTERBOX"].setChecked(True)
+        window.settings_page.save()
+        self.assertEqual(speaker.sources, [self.made[0], kokoro])  # the emotional voice first again
+        self.assertEqual(self.made[0].starts, 1)
+
+    def test_closing_the_window_stops_it(self):
+        chatterbox = FakeChatterbox(running=True)
+        self.make(chatterbox).close()
+        self.assertEqual(chatterbox.stopped, 1)
+
+    def test_the_config_builds_a_client_or_nothing(self):
+        client = gui.build_chatterbox(lambda kind, event: None)
+        self.assertIsInstance(client, gui.chatterbox_client.ChatterboxClient)
+        self.assertEqual((client.exaggeration, client.cfg), (config.CHATTERBOX_EXAGGERATION, config.CHATTERBOX_CFG))
+        config.SPEAK_CHATTERBOX = False
+        self.assertIsNone(gui.build_chatterbox(lambda *a: None))
+
+
 @unittest.skipIf(gui is None, "PySide6 is not installed")
 class NaturalVoiceTests(unittest.TestCase):
     """Her natural speaking voice (Kokoro): loaded in the background, reported in the log, switched in Settings."""

@@ -140,10 +140,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--protect") + 1], "0.5")
         self.assertTrue(argv[argv.index("--model") + 1].endswith("teto.pth"))
         self.assertNotIn("--no-steady-pitch", argv)  # the pitch repair is on unless switched off
+        self.assertNotIn("--no-fix-squeaks", argv)  # so is the squeak repair
 
     def test_the_pitch_repair_can_be_switched_off(self):
         self.client(steady_pitch=False).start()
         self.assertIn("--no-steady-pitch", self.argv)
+
+    def test_the_squeak_repair_can_be_switched_off(self):
+        self.client(fix_squeaks=False).start()
+        self.assertIn("--no-fix-squeaks", self.argv)
 
     def test_it_is_not_ready_until_the_worker_says_so(self):
         client = self.client()
