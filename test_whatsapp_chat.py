@@ -196,7 +196,7 @@ class WatchTests(unittest.TestCase):
         for number in range(25):
             states += [chat(msg(f"false_{number}", "in", f"m{number}"))] * 2  # one read to look, one right before sending
         page = TimedPage(clock, *states)
-        sent, asked, _ = self.run_watch(page, [("send", f"r{n}") for n in range(25)], clock=clock, gap=20, minutes=60)
+        sent, _, _ = self.run_watch(page, [("send", f"r{n}") for n in range(25)], clock=clock, gap=20, minutes=60)
         self.assertEqual((sent, len(page.sent)), (25, 25))
 
     def test_the_time_still_ends_an_uncapped_run(self):

@@ -174,7 +174,7 @@ class EnglishOnlyOptionTests(unittest.TestCase):
 
 
 try:
-    import numpy as _numpy  # noqa: F401 - the real speech model path needs it; a made-up model stands in for whisper
+    import numpy as _numpy
 except ImportError:  # pragma: no cover
     _numpy = None
 

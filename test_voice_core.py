@@ -83,8 +83,8 @@ class WakeTests(unittest.TestCase):
 class EnglishOnlyTests(unittest.TestCase):
     """Vietnamese talk must never wake her (Dawid 2026-10-20), like "Hey Google" only answers the English phrase."""
 
-    VIETNAMESE = [("vi", 0.91), ("en", 0.04), ("th", 0.02)]
-    ENGLISH = [("en", 0.93), ("vi", 0.02)]
+    VIETNAMESE = (("vi", 0.91), ("en", 0.04), ("th", 0.02))
+    ENGLISH = (("en", 0.93), ("vi", 0.02))
 
     def gate(self, text, probs, logprob=-0.4, **options):
         asked = []
@@ -153,7 +153,7 @@ class EnglishOnlyTests(unittest.TestCase):
             raise RuntimeError("model said no")
 
         self.assertEqual(vc.gate("hey teto", broken, -0.3)[:2], ("hey teto", ""))
-        self.assertEqual(vc.gate("hey teto", lambda: [], -0.3)[:2], ("hey teto", ""))
+        self.assertEqual(vc.gate("hey teto", list, -0.3)[:2], ("hey teto", ""))
         self.assertEqual(vc.gate("", broken, None)[:2], ("", ""))
 
     def test_sounds_foreign_reads_odd_data_as_not_foreign(self):
