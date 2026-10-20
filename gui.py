@@ -876,7 +876,13 @@ class MainWindow(QMainWindow):
                     widget.setChecked(bool(option.default))
                     grid.addWidget(widget, row, 0, 1, 2)
                 else:
-                    if option.kind == "number":
+                    if option.kind == "choice":
+                        widget = QComboBox()
+                        for choice in option.choices:
+                            widget.addItem(choice.capitalize(), choice)
+                        widget.setCurrentIndex(max(option.choices.index(option.default), 0))
+                        widget.setFixedWidth(110)
+                    elif option.kind == "number":
                         widget = QSpinBox()
                         widget.setRange(option.low, option.high)
                         widget.setValue(int(option.default))
@@ -888,7 +894,7 @@ class MainWindow(QMainWindow):
                         else:
                             widget.setPlaceholderText("the built-in problem")
                     grid.addWidget(_label(option.label), row, 0)
-                    if option.kind == "number":
+                    if option.kind in ("number", "choice"):
                         grid.addWidget(widget, row, 1, Qt.AlignmentFlag.AlignLeft)
                     else:
                         grid.addWidget(widget, row, 1)
@@ -947,6 +953,8 @@ class MainWindow(QMainWindow):
                 values[key] = widget.isChecked()
             elif isinstance(widget, QSpinBox):
                 values[key] = widget.value()
+            elif isinstance(widget, QComboBox):
+                values[key] = widget.currentData()
             else:
                 values[key] = widget.text()
         return values

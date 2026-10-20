@@ -247,6 +247,20 @@ class JobTests(unittest.TestCase):
         values = {"ask": True, "minutes": "30", "no_signature": True}
         self.assertEqual(gui_core.job_argv(job, values), ["--ask", "--minutes", "30", "--no-signature"])
 
+    def test_the_reply_style_is_a_choice_of_teto_or_miku_for_every_chat_app(self):
+        for key in ("whatsapp", "instagram", "messenger"):
+            job = gui_core.JOB_BY_ID[key]
+            style = next(option for option in job.options if option.key == "style")
+            self.assertEqual((style.kind, style.flag, style.default, style.choices), ("choice", "--style", "teto", ("teto", "miku")))
+            self.assertEqual(gui_core.job_argv(job, {"style": "miku"}), ["--minutes", "10", "--style", "miku"])
+            self.assertEqual(gui_core.job_argv(job, {"style": "teto"}), ["--minutes", "10"])
+            self.assertEqual(gui_core.job_argv(job, {"style": "neru"}), ["--minutes", "10"])  # not a choice: the default
+            self.assertIn("Miku will answer", gui_core.start_question(job, {"style": "miku"}))
+            self.assertIn("Teto will answer", gui_core.start_question(job, {"style": "teto"}))
+            self.assertIn("Teto browser", gui_core.start_question(job, {"style": "miku"}))  # the browser keeps its name
+            self.assertIn("Miku drafts every reply", gui_core.start_question(job, {"style": "miku", "ask": True}))
+        self.assertFalse(any(option.kind == "choice" for option in gui_core.JOB_BY_ID["code"].options))
+
     def test_numbers_are_clamped_and_bad_numbers_fall_back(self):
         job = gui_core.JOB_BY_ID["whatsapp"]
         self.assertEqual(gui_core.job_argv(job, {"minutes": 99999})[-2:], ["--minutes", "240"])

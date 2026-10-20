@@ -5,6 +5,7 @@
     python whatsapp_chat.py --once            answer the newest message once, then stop (also an old one)
     python whatsapp_chat.py --minutes 30      watch longer
     python whatsapp_chat.py --no-signature    do not end messages with " - by teto"
+    python whatsapp_chat.py --style miku      Miku writes the replies (default: teto); the voice, intro and signature follow
     python whatsapp_chat.py --no-intro        do not start with "Hi! I'm Teto, nice to meet you" (once per run, not with --once)
 
 Set-up (you, once): open web.whatsapp.com in the Teto browser, scan the QR code with your phone, open the
@@ -34,6 +35,7 @@ import json
 import re
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import automemory
@@ -88,6 +90,46 @@ SYSTEM = (
     "explicit, hateful or cruel. Reply with the message text only."
 )
 INTRO = "Hi! I'm Teto, nice to meet you :)"  # sent once when she starts in a chat (not with --once)
+
+
+@dataclass(frozen=True)
+class Style:
+    """Who writes the replies (Dawid 2026-10-20: "choose only one reply style: miku or teto, just like normal chat")."""
+    key: str
+    name: str
+    model: str  # alias from config.MODEL_ALIASES
+    temperature: float
+    max_tokens: int  # Miku (Qwen) may think first, so she gets more room than the reply itself needs
+    intro: str
+    signature: str
+    me: str  # how our own earlier messages are labelled in the text the model reads
+
+
+STYLES = {
+    "teto": Style("teto", "Teto", TETO, 0.9, 360, INTRO, SIGNATURE, "Teto/Dawid"),
+    "miku": Style("miku", "Miku", "miku", 0.7, 1024, "Hi! I'm Miku, nice to meet you :)", " - by miku", "Miku/Dawid"),
+}
+DEFAULT_STYLE = "teto"
+_MIKU_VOICE = (
+    "You are Miku, a cheerful, quick and precise little AI (she/her) who lives on Dawid's PC. Right now you are "
+    "chatting in a messaging app with one of his friends. Be friendly and clear: warm, a little playful, helpful and "
+    "to the point; react to exactly what they said and answer it properly (if they ask for facts or help, give them "
+    "right away, briefly); never sound like a customer-service bot. "
+)
+
+
+def in_style(system, style):
+    """The chat prompt of one app (WhatsApp, Instagram, Messenger) in the voice of `style`: the rules stay the same."""
+    if style == "teto":
+        return system
+    rest = system[system.index("Write ONE "):] if "Write ONE " in system else system  # (the rules start there)
+    return (
+        _MIKU_VOICE + rest
+        .replace("do it in character with a quick sassy line", "do it in character with a quick, friendly line")
+        .replace("throw back a light, cheeky comeback", "answer calmly with a light, friendly line")
+    )
+
+
 QUESTION_EVERY = 2  # every 2nd reply ends with a short question to the friend
 QUESTION_HINT = " End your reply with one short, curious question to them about what they said or about them."
 
@@ -277,9 +319,9 @@ class WhatsAppPage:
 # -- the talk ------------------------------------------------------------------------------------
 
 
-def draft_messages(title, messages, ask_question=False, system=SYSTEM):
+def draft_messages(title, messages, ask_question=False, system=SYSTEM, me="Teto/Dawid"):
     chat = "\n".join(
-        f"{'Teto/Dawid' if m['dir'] == 'out' else (m.get('who') or title or 'them')}: {one_line(m['text'], 400)}"
+        f"{me if m['dir'] == 'out' else (m.get('who') or title or 'them')}: {one_line(m['text'], 400)}"
         for m in messages
     )
     return [
@@ -312,8 +354,8 @@ def text_smileys(text):
     return re.sub(r"(:\)\s*){2,}", ":) ", text).replace(" :) -", " :)").strip()
 
 
-def make_draft(teto, title, messages, *, signature=SIGNATURE, ask_question=False, system=SYSTEM):
-    text = text_smileys(fit(teto(draft_messages(title, messages, ask_question, system)), MAX_CHARS).strip().strip('"'))
+def make_draft(teto, title, messages, *, signature=SIGNATURE, ask_question=False, system=SYSTEM, me="Teto/Dawid"):
+    text = text_smileys(fit(teto(draft_messages(title, messages, ask_question, system, me)), MAX_CHARS).strip().strip('"'))
     return f"{text}{signature}" if text else ""
 
 
@@ -363,7 +405,7 @@ def console_approve(title, last, draft, *, ask=input, say=print):
 
 
 def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_replies=MAX_REPLIES,
-          signature=SIGNATURE, gap=0.0, skip_existing=False, intro="", system=SYSTEM, say=print,
+          signature=SIGNATURE, gap=0.0, skip_existing=False, intro="", system=SYSTEM, me="Teto/Dawid", say=print,
           clock=time.monotonic, sleep=time.sleep, log=None):
     """Draft, approve (a person or auto_approve), send. Returns how many messages were sent.
 
@@ -426,7 +468,7 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
                     deliver(text)
         if last and last["dir"] == "in" and last["id"] != handled:
             handled = last["id"]
-            draft = make_draft(teto, title, messages, signature=signature, system=system,
+            draft = make_draft(teto, title, messages, signature=signature, system=system, me=me,
                                ask_question=replies % QUESTION_EVERY == QUESTION_EVERY - 1)  # fmt: skip
             if draft:
                 action, text = approve(title, last["text"], draft)
@@ -451,9 +493,9 @@ def front_host():
     return _site(cdp.Browser().active_tab().get("url", ""))
 
 
-def teto_caller(manager_chat):
+def teto_caller(manager_chat, style=STYLES[DEFAULT_STYLE]):
     def call(messages):
-        return manager_chat(messages, model=TETO, temperature=0.9, max_tokens=360)
+        return manager_chat(messages, model=style.model, temperature=style.temperature, max_tokens=style.max_tokens)
 
     return call
 
@@ -467,7 +509,8 @@ def make_logger(path):
 
 
 def parse_args(argv):
-    options = {"once": False, "minutes": WATCH_MINUTES, "signature": SIGNATURE, "ask": False, "intro": True}
+    options = {"once": False, "minutes": WATCH_MINUTES, "signature": SIGNATURE, "ask": False, "intro": True,
+               "style": DEFAULT_STYLE}
     items = list(argv)
     while items:
         item = items.pop(0)
@@ -481,6 +524,10 @@ def parse_args(argv):
             options["signature"] = ""
         elif item == "--minutes" and items:
             options["minutes"] = float(items.pop(0))
+        elif item == "--style" and items:
+            options["style"] = items.pop(0).lower()
+            if options["style"] not in STYLES:
+                raise ValueError(f"unknown style: {options['style']} (use {' or '.join(STYLES)})")
         else:
             raise ValueError(f"unknown option: {item}")
     return options
@@ -504,6 +551,8 @@ def run(argv, *, host, page_class, app, log_name, system):
     except hands.HandsError as exc:
         print(f"[error] {exc}")
         return 1
+    style = STYLES[options["style"]]
+    signature = style.signature if options["signature"] else ""
     chat = models.ModelManager(notify=print).chat
     path = LOGS / f"{log_name}-{time.strftime('%Y%m%d-%H%M%S')}.md"
     write_log = make_logger(path)
@@ -518,13 +567,13 @@ def run(argv, *, host, page_class, app, log_name, system):
         web.max_type = TYPE_LIMIT
         page = page_class(web)
         ask = options["ask"]
-        print("Teto answers by itself (every reply is logged); stop with Ctrl+C or Ctrl+Alt+Q." if not ask
-              else "Teto shows every draft and waits for your answer.")  # fmt: skip
+        print(f"{style.name} answers by itself (every reply is logged); stop with Ctrl+C or Ctrl+Alt+Q." if not ask
+              else f"{style.name} shows every draft and waits for your answer.")  # fmt: skip
         try:
-            sent = watch(page, gate, teto_caller(chat), console_approve if ask else auto_approve,
-                         minutes=options["minutes"], once=options["once"], signature=options["signature"],
+            sent = watch(page, gate, teto_caller(chat, style), console_approve if ask else auto_approve,
+                         minutes=options["minutes"], once=options["once"], signature=signature, me=style.me,
                          gap=0.0 if ask else MIN_GAP_SECONDS, skip_existing=not ask and not options["once"],
-                         intro=INTRO if options["intro"] else "", system=system,
+                         intro=style.intro if options["intro"] else "", system=in_style(system, style.key),
                          log=log)  # fmt: skip
         except (WhatsAppError, cdp.CDPError) as exc:
             print(f"[stopped] {exc}")
@@ -535,7 +584,7 @@ def run(argv, *, host, page_class, app, log_name, system):
         finally:  # however the run ended, it leaves one very short note (only for the apps in config.MEMORY_AUTO_SOCIAL)
             note = automemory.remember_social(
                 automemory.open_store(), app, exchanges,
-                ask=lambda messages: chat(messages, model=TETO, temperature=0.3, max_tokens=90),
+                ask=lambda messages: chat(messages, model=style.model, temperature=0.3, max_tokens=style.max_tokens // 4),
             )  # fmt: skip
             if note:
                 print(f"(saved a short note of this chat in her memory: #{note})")

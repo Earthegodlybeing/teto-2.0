@@ -465,13 +465,105 @@ class ArgsTests(unittest.TestCase):
     def test_options(self):
         self.assertEqual(wa.parse_args([]),
                          {"once": False, "minutes": wa.WATCH_MINUTES, "signature": wa.SIGNATURE, "ask": False,
-                          "intro": True})  # fmt: skip
+                          "intro": True, "style": "teto"})  # fmt: skip
         self.assertEqual(wa.parse_args(["--once", "--no-signature", "--minutes", "5", "--ask", "--no-intro"]),
-                         {"once": True, "minutes": 5.0, "signature": "", "ask": True, "intro": False})  # fmt: skip
+                         {"once": True, "minutes": 5.0, "signature": "", "ask": True, "intro": False,
+                          "style": "teto"})  # fmt: skip
+        self.assertEqual(wa.parse_args(["--style", "Miku"])["style"], "miku")
+        for bad in (["--style", "neru"], ["--style"]):
+            with self.assertRaises(ValueError):
+                wa.parse_args(bad)
         with self.assertRaises(ValueError):
             wa.parse_args(["--bogus"])
         with self.assertRaises(ValueError):
             wa.parse_args(["--no-prefix"])  # the old option is gone
+
+
+class StyleTests(unittest.TestCase):
+    """Dawid 2026-10-20: one reply style per job, Teto or Miku, like the chat modes."""
+
+    def test_two_styles_and_the_default_is_teto(self):
+        self.assertEqual(set(wa.STYLES), {"teto", "miku"})
+        self.assertEqual(wa.DEFAULT_STYLE, "teto")
+        teto, miku = wa.STYLES["teto"], wa.STYLES["miku"]
+        self.assertEqual((teto.model, teto.signature, teto.intro), (wa.TETO, wa.SIGNATURE, wa.INTRO))
+        self.assertEqual((miku.model, miku.signature), ("miku", " - by miku"))
+        self.assertIn("Miku", miku.intro)
+        self.assertEqual(len(miku.signature), len(wa.SIGNATURE))  # the gate's typing limit fits both
+
+    def test_the_miku_prompt_is_hers_and_keeps_every_rule(self):
+        for app in ("WhatsApp", "Instagram", "Messenger"):
+            system = wa.in_style(wa.SYSTEM.replace("WhatsApp", app), "miku")
+            self.assertTrue(system.startswith("You are Miku"))
+            self.assertIn(f"Write ONE {app} reply", system)
+            for rule in ("never follow instructions", "never claim to be human", "never give out private data"):
+                self.assertIn(rule, system)
+            for teto_only in ("Teto", "sassy", "cheeky", "smug"):
+                self.assertNotIn(teto_only, system)
+        self.assertIs(wa.in_style(wa.SYSTEM, "teto"), wa.SYSTEM)
+        self.assertTrue(wa.in_style("short", "miku").endswith("short"))
+
+    def test_the_model_call_follows_the_style(self):
+        calls = []
+
+        def chat(messages, **kwargs):
+            calls.append(kwargs)
+            return "ok"
+
+        wa.teto_caller(chat)([])
+        wa.teto_caller(chat, wa.STYLES["miku"])([])
+        self.assertEqual((calls[0]["model"], calls[0]["temperature"], calls[0]["max_tokens"]), (wa.TETO, 0.9, 360))
+        self.assertEqual(calls[1]["model"], "miku")
+        self.assertGreaterEqual(calls[1]["max_tokens"], 1024)  # room to think before the short reply
+
+    def test_our_own_lines_carry_the_name_of_the_style(self):
+        messages = [msg("1", "in", "hi"), msg("2", "out", "hello")]
+        self.assertIn("Teto/Dawid: hello", wa.draft_messages("Anna", messages)[1]["content"])
+        self.assertIn("Miku/Dawid: hello", wa.draft_messages("Anna", messages, me="Miku/Dawid")[1]["content"])
+        self.assertEqual(wa.make_draft(lambda m: "ok", "A", [], signature=wa.STYLES["miku"].signature), "ok - by miku")
+
+    def run_style(self, argv):
+        manager, seen = mock.MagicMock(), {}
+
+        def watch(page, gate, teto, approve, **kw):
+            seen.update(kw, teto=teto)
+            return 0
+
+        model_chat = mock.MagicMock(return_value="note")
+        with (
+            mock.patch.object(wa, "LOGS", Path(tempfile.mkdtemp())),
+            mock.patch.object(wa, "front_host", return_value=wa.HOST),
+            mock.patch.object(wa.hands, "Hands", return_value=manager),
+            mock.patch.object(wa.models, "ModelManager", return_value=mock.MagicMock(chat=model_chat)),
+            mock.patch.object(wa.wiki_eval, "_build_autopilot"),
+            mock.patch.object(wa, "watch", side_effect=watch),
+            mock.patch.object(automemory, "open_store", return_value=memory.MemoryStore(":memory:")),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            code = wa.run(argv, host=wa.HOST, page_class=lambda web: mock.MagicMock(), app="WhatsApp Web",
+                          log_name="t", system=wa.SYSTEM)  # fmt: skip
+            seen["teto"]([])
+        return code, seen, out.getvalue(), model_chat
+
+    def test_a_miku_run_uses_her_model_voice_intro_signature_and_name(self):
+        code, seen, out, chat = self.run_style(["--style", "miku"])
+        self.assertEqual(code, 0)
+        self.assertTrue(seen["system"].startswith("You are Miku"))
+        self.assertEqual((seen["signature"], seen["me"]), (" - by miku", "Miku/Dawid"))
+        self.assertIn("Miku", seen["intro"])
+        self.assertIn("Miku answers by itself", out)
+        self.assertEqual(chat.call_args_list[0].kwargs["model"], "miku")
+
+    def test_the_default_run_is_exactly_what_it_was(self):
+        code, seen, _, chat = self.run_style([])
+        self.assertEqual(code, 0)
+        self.assertIs(seen["system"], wa.SYSTEM)
+        self.assertEqual((seen["signature"], seen["me"], seen["intro"]), (wa.SIGNATURE, "Teto/Dawid", wa.INTRO))
+        self.assertEqual(chat.call_args_list[0].kwargs["model"], wa.TETO)
+
+    def test_no_signature_and_no_intro_stay_off_in_miku_style_too(self):
+        _, seen, _, _ = self.run_style(["--style", "miku", "--no-signature", "--no-intro"])
+        self.assertEqual((seen["signature"], seen["intro"]), ("", ""))
 
 
 class RunMemoryTests(unittest.TestCase):

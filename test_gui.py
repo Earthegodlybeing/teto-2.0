@@ -361,6 +361,19 @@ class JobsPageTests(unittest.TestCase):
         self.assertIn("1 running", window.nav["Jobs"].text())
         self.assertIn("run_whatsapp.py --ask --minutes 30", view.console.toPlainText())
 
+    def test_the_reply_style_is_a_drop_down_that_starts_the_job_with_miku(self):
+        window = self.make()
+        for key in ("whatsapp", "instagram", "messenger"):
+            combo = window.job_views[key].inputs["style"]
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Teto", "Miku"])
+            self.assertEqual(window.job_values(key)["style"], "teto")  # the default
+        view = window.job_views["whatsapp"]
+        view.inputs["style"].setCurrentIndex(1)
+        asked = []
+        self.assertTrue(window.start_job("whatsapp", confirm=lambda q: asked.append(q) or True))
+        self.assertIn("Miku will answer", asked[0])
+        self.assertEqual(window.runner.started, [("whatsapp", ["--minutes", "10", "--style", "miku"])])
+
     def test_a_second_browser_job_is_refused(self):
         window = self.make()
         window.start_job("whatsapp", confirm=lambda q: True)

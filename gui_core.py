@@ -202,12 +202,14 @@ def elapsed_text(seconds):
 class Option:
     key: str
     label: str
-    kind: str  # "flag" (a switch), "number" (flag + whole number), "value" (flag + text), "text" (the free argument)
+    kind: str  # "flag" (a switch), "number" (flag + whole number), "value" (flag + text), "text" (the free argument),
+    #            "choice" (flag + one of `choices`)
     flag: str = ""
     default: object = None
     tip: str = ""
     low: int = 1
     high: int = 600
+    choices: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -229,8 +231,11 @@ _CHAT_OPTIONS = (
            "Teto shows each draft here and waits for y (send), n (skip), e (edit) or q (quit)."),
     Option("minutes", "Watch for (minutes)", "number", "--minutes", 10, "How long Teto keeps watching the chat.", 1, 240),
     Option("once", "Answer the newest message once, then stop", "flag", "--once", False),
-    Option("no_signature", "No \" - by teto\" at the end", "flag", "--no-signature", False),
-    Option("no_intro", "No \"Hi! I'm Teto\" first", "flag", "--no-intro", False),
+    Option("style", "Reply style", "choice", "--style", "teto",
+           "Who writes the replies, like the chat modes: Teto (sassy and playful) or Miku (cheerful and precise).",
+           choices=("teto", "miku")),
+    Option("no_signature", "No \" - by teto\" / \" - by miku\" at the end", "flag", "--no-signature", False),
+    Option("no_intro", "No \"Hi! I'm Teto\" / \"Hi! I'm Miku\" first", "flag", "--no-intro", False),
 )  # fmt: skip
 
 
@@ -306,6 +311,9 @@ def job_argv(job, values):
             text = " ".join(str(value or "").split())
             if text:
                 args += [option.flag, text]
+        elif option.kind == "choice":
+            if value in option.choices and value != option.default:  # the default is what the script does anyway
+                args += [option.flag, str(value)]
         elif option.kind == "text":
             text = " ".join(str(value or "").split())
             if text:
@@ -317,9 +325,11 @@ def start_question(job, values):
     """The yes/no question before a job starts, or "" for a job that does nothing by itself."""
     if not job.acts:
         return ""
+    miku = values.get("style") == "miku" and any(option.key == "style" for option in job.options)
+    who = "Miku" if miku else "Teto"
     if values.get("ask"):
-        return f"Start {job.title}? Teto drafts every reply and waits for your answer on this page before sending."
-    return f"Start {job.title}? {job.acts}"
+        return f"Start {job.title}? {who} drafts every reply and waits for your answer on this page before sending."
+    return f"Start {job.title}? " + (job.acts.replace("Teto will", "Miku will") if miku else job.acts)
 
 
 def latest_log(job, logs=LOGS):
