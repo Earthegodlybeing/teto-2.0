@@ -255,7 +255,7 @@ JOBS = (
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_OPTIONS, log_prefix="instagram", answers=True),
     Job("messenger", "Messenger chat", "Chat apps", "run_messenger.py",
-        "The same as WhatsApp, in the Messenger chat that is open on facebook.com in the Teto browser. "
+        "The same as WhatsApp, in the Messenger chat that is open on messenger.com (or facebook.com) in the Teto browser. "
         "Not tried live yet.",
         "Teto will answer new messages by herself in the Messenger chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",

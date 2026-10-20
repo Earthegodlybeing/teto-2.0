@@ -1,6 +1,6 @@
 """run_messenger.py - Teto in Facebook Messenger, for VS Code's Run button. Read messenger_chat.py first.
 
-Needs: facebook.com logged in in the Teto browser, the conversation to answer open (facebook.com/messages/t/...) and
+Needs: messenger.com (or facebook.com/messages) logged in in the Teto browser, the conversation to answer open and
 in front. Teto answers NEW messages by itself and signs them " - by teto" (limits: see whatsapp_chat.py).
 Options: --ask (show every draft and wait for y/n), --once, --minutes N, --no-signature, --no-intro.
 """

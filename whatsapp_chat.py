@@ -150,7 +150,10 @@ def _plain(text):
 
 
 def on_host(host, base):
-    return host == base or host.endswith("." + base)
+    """True when `host` is `base` or a subdomain of it. `base` may be one site or a tuple of sites (messenger.com and
+    facebook.com are both Messenger)."""
+    bases = (base,) if isinstance(base, str) else tuple(base)
+    return any(host == one or host.endswith("." + one) for one in bases)
 
 
 def on_whatsapp(host):
@@ -541,7 +544,8 @@ def run(argv, *, host, page_class, app, log_name, system):
         print(f"[error] {exc}")
         return 2
     if not on_host(front_host(), host):
-        print(f"[error] the front tab of the Teto browser is not {host}: open it, log in, "
+        sites = host if isinstance(host, str) else " or ".join(host)
+        print(f"[error] the front tab of the Teto browser is not {sites}: open it, log in, "
               "open the chat and run this again.")  # fmt: skip
         return 1
     LOGS.mkdir(exist_ok=True)

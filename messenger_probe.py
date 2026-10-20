@@ -58,6 +58,40 @@ JS = """((selectors) => {
     const r = h.getBoundingClientRect();
     out.headings.push({tag: h.tagName.toLowerCase(), left: Math.round(r.left), top: Math.round(r.top), text: shape(h.innerText)});
   }
+  // the middle of the screen whatever the markup: every visible leaf text there, its place and its ancestors (tag, role,
+  // first 3 words of the label, NAMES of the data-* attributes), text as shapes
+  const vw = window.innerWidth, vh = window.innerHeight;
+  out.viewport = {width: vw, height: vh};
+  const leaves = [];
+  const all = document.body.querySelectorAll('*');
+  for (const e of all) {
+    if (e.children.length || !(e.innerText || '').trim()) continue;
+    const b = e.getBoundingClientRect();
+    if (b.width <= 0 || b.height <= 0 || b.left < vw * 0.24 || b.right > vw * 0.8 || b.top < 60 || b.bottom > vh - 40) continue;
+    leaves.push([e, b]);
+  }
+  out.leafCount = leaves.length;
+  const describe = el => el.tagName.toLowerCase() + (el.getAttribute('dir') ? '[dir]' : '') + (el.getAttribute('role') ? '[role=' + el.getAttribute('role') + ']' : '') +
+    (el.getAttribute('aria-label') ? '[label=' + labelShape(el.getAttribute('aria-label')) + ']' : '') +
+    (el.getAttribute('tabindex') !== null ? '[tabindex]' : '') +
+    Array.from(el.attributes).filter(a => a.name.startsWith('data-')).map(a => '[' + a.name + ']').join('');
+  out.leaves = leaves.slice(-14).map(([e, b]) => {
+    const chain = []; let cur = e; for (let i = 0; i < 7 && cur && cur !== document.body; i++) { chain.push(describe(cur)); cur = cur.parentElement; }
+    return {left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), text: shape(e.innerText), chain: chain};
+  });
+  // the elements Messenger may use for ONE message (E2EE chats on messenger.com have no role=row): roles, descriptions
+  const articles = Array.from(document.querySelectorAll('[role="article"], [aria-roledescription]')).filter(e => e.getBoundingClientRect().width > 0);
+  out.articleCount = articles.length;
+  out.roleDescriptions = Array.from(new Set(articles.map(e => e.getAttribute('aria-roledescription') + '|' + e.getAttribute('role'))));
+  out.articles = articles.slice(0, 2).concat(articles.slice(-3)).map(e => {
+    const b = e.getBoundingClientRect();
+    const inner = Array.from(e.querySelectorAll('div[dir="auto"], span[dir="auto"]')).filter(x => !x.querySelector('div[dir="auto"], span[dir="auto"]') && x.getBoundingClientRect().width > 0);
+    const chain = []; let cur = e.parentElement; for (let i = 0; i < 4 && cur && cur !== document.body; i++) { chain.push(describe(cur)); cur = cur.parentElement; }
+    return {self: describe(e), roledescription: e.getAttribute('aria-roledescription'), left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), height: Math.round(b.height),
+      children: e.children.length, hasImg: !!e.querySelector('img, [role="img"]'), buttons: e.querySelectorAll('[role="button"]').length,
+      leaves: inner.slice(0, 3).map(x => { const r = x.getBoundingClientRect(); return {left: Math.round(r.left), right: Math.round(r.right), text: shape(x.innerText)}; }), parents: chain};
+  });
+  out.tables = Array.from(document.querySelectorAll('[data-scope="messages_table"]')).slice(0, 4).map(e => { const b = e.getBoundingClientRect(); return {self: describe(e), left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), height: Math.round(b.height), children: e.children.length}; });
   return JSON.stringify(out);
 })(%s)"""
 
