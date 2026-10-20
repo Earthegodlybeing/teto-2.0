@@ -75,7 +75,12 @@ def find_wake(text, *, needs_hey=True):
 #   2. confidence: a real "hey Teto" is decoded with confidence, Vietnamese forced into English is not.
 NOT_ENGLISH = frozenset({"vi", "th", "zh", "yue", "km", "lo", "my"})
 ENGLISH_MIN = 0.4  # English at least this likely: not dropped, whatever else is more likely
-MIN_WAKE_LOGPROB = -1.1  # average log-probability of the words; below it a call is not trusted
+MIN_WAKE_LOGPROB = -0.9  # average log-probability of the words; below it a call is not trusted
+# Live 2026-10-20 (logs/voice_gate.log): the language guess on a short clip is flat and unreliable (a real "Hey Teto"
+# came out as en 0.17, ja 0.47, ko 0.28), and the model copies the "Hey Teto" of its own hint onto family talk. So a
+# call must also be (a) short enough to be a call and (b) heard AGAIN when the model gets no hint.
+CALL_BASE_SECONDS = 2.2  # the clip holds about 1.2 s of lead-in and trailing quiet around the words
+CALL_SECONDS_PER_WORD = 0.7
 
 
 def sounds_foreign(language_probs, *, english_min=ENGLISH_MIN):
@@ -90,22 +95,33 @@ def sounds_foreign(language_probs, *, english_min=ENGLISH_MIN):
     return best in NOT_ENGLISH and probs.get("en", 0.0) < english_min
 
 
-def summary(language_probs, logprob):
-    """A short line for the gate log: the likeliest language, English, and how sure the words are. No speech text."""
+def fits_a_call(text, seconds):
+    """False when the clip is much longer than the words in it could need (a long stretch of talk echoing the hint)."""
+    if seconds is None:
+        return True
+    return seconds <= CALL_BASE_SECONDS + CALL_SECONDS_PER_WORD * len(_words(text))
+
+
+def summary(language_probs, logprob, seconds=None):
+    """A short line for the gate log: the likeliest language, English, how sure the words are, how long the clip was.
+    No speech text."""
     try:
         probs = {str(language): float(chance) for language, chance in language_probs}
     except (TypeError, ValueError):
         probs = {}
     best = max(probs, key=probs.get) if probs else "?"
     sure = "?" if logprob is None else f"{logprob:.2f}"
-    return f"language {best} {probs.get(best, 0.0):.2f}, english {probs.get('en', 0.0):.2f}, confidence {sure}"
+    length = "" if seconds is None else f", {seconds:.1f} s long"
+    return f"language {best} {probs.get(best, 0.0):.2f}, english {probs.get('en', 0.0):.2f}, confidence {sure}{length}"
 
 
-def gate(text, language_probs, logprob, *, english_only=True, waiting=False):
+def gate(text, language_probs, logprob, *, english_only=True, waiting=False, seconds=None, confirm=None):
     """(text to pass on, why it was dropped or "", detail for the log).
 
     language_probs is a function (called only when the text looks like a call or she waits for a command, because
     guessing the language costs time) returning [(language, chance), ...]. logprob: how sure the model was.
+    seconds: length of the clip. confirm: a function returning what the model hears in the same clip WITHOUT the
+    "Hey Teto" hint; a call that is not heard again that way was the hint echoing (called last, only for calls).
     """
     if not english_only or not text:
         return text, "", ""
@@ -116,11 +132,20 @@ def gate(text, language_probs, logprob, *, english_only=True, waiting=False):
         probs = list(language_probs())
     except Exception:  # noqa: BLE001 - no language guess: do not block her
         probs = []
-    detail = summary(probs, logprob)
+    detail = summary(probs, logprob, seconds)
     if sounds_foreign(probs):
         return "", "sounds like Vietnamese, not English", detail
     if wake and logprob is not None and logprob < MIN_WAKE_LOGPROB:
         return "", "not sure what was said", detail
+    if wake and not fits_a_call(text, seconds):
+        return "", "too long for a call", detail
+    if wake and confirm is not None:
+        try:
+            again = confirm()
+        except Exception:  # noqa: BLE001 - no second listen: do not block her
+            again = None
+        if again is not None and find_wake(again, needs_hey=False) is None:
+            return "", "not heard again without the hint", detail
     return text, "", detail
 
 

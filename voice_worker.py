@@ -127,19 +127,27 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None)
 
     model = WhisperModel(model_name, device="cpu", compute_type="int8")
 
-    def transcribe(pcm):
-        audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+    def decode(audio, prompt):
         segments, _ = model.transcribe(
             audio, language=None if language == "auto" else language, beam_size=1, vad_filter=False,
-            condition_on_previous_text=False, initial_prompt=PROMPT, temperature=0.0,
+            condition_on_previous_text=False, initial_prompt=prompt, temperature=0.0,
         )  # fmt: skip
-        parts = list(segments)
+        return list(segments)
+
+    def transcribe(pcm):
+        audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+        parts = decode(audio, PROMPT)
         text = " ".join(part.text.strip() for part in parts).strip()
         if not (english_only and language == "en"):
             return text
         letters = sum(len(part.text) for part in parts)
         logprob = sum(part.avg_logprob * len(part.text) for part in parts) / letters if letters else None
-        kept, why, detail = core.gate(text, lambda: model.detect_language(audio)[2], logprob, waiting=transcribe.waiting())
+
+        def plain():  # the same clip with no "Hey Teto" hint in the prompt
+            return " ".join(part.text.strip() for part in decode(audio, None)).strip()
+
+        kept, why, detail = core.gate(text, lambda: model.detect_language(audio)[2], logprob, waiting=transcribe.waiting(),
+                                      seconds=len(audio) / RATE, confirm=plain)  # fmt: skip
         if why:
             write_gate_log(gate_log, f"ignored ({why}): {detail}")
         elif kept and core.find_wake(kept, needs_hey=False) is not None:

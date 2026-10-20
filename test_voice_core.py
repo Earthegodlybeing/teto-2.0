@@ -131,6 +131,62 @@ class EnglishOnlyTests(unittest.TestCase):
         (text, _, _), _ = self.gate("hey teto", self.ENGLISH, logprob=-0.9)
         self.assertEqual(text, "hey teto")
 
+    def test_a_call_a_little_under_the_limit_passes_and_a_little_over_does_not(self):
+        (text, _, _), _ = self.gate("hey teto", self.ENGLISH, logprob=-0.95)
+        self.assertEqual(text, "")
+        (text, _, _), _ = self.gate("hey teto", self.ENGLISH, logprob=-0.9)
+        self.assertEqual(text, "hey teto")
+
+    def test_a_clip_much_longer_than_its_words_is_not_a_call(self):
+        # live 2026-10-20: family talk came out as the two words of the hint; the clip was long, the words were not
+        (text, why, detail), _ = self.gate("Hey Teto.", self.ENGLISH, seconds=9.0)
+        self.assertEqual((text, why), ("", "too long for a call"))
+        self.assertIn("9.0 s long", detail)
+        for seconds in (1.5, 3.4):
+            with self.subTest(seconds=seconds):
+                (text, _, _), _ = self.gate("Hey Teto.", self.ENGLISH, seconds=seconds)
+                self.assertEqual(text, "Hey Teto.")
+        (text, _, _), _ = self.gate("Hey Teto, open the door please", self.ENGLISH, seconds=6.0)
+        self.assertEqual(text, "Hey Teto, open the door please")  # more words, more time
+        self.assertTrue(vc.fits_a_call("hey teto", None))  # length unknown: not a reason to drop
+
+    def test_a_call_must_be_heard_again_without_the_hint(self):
+        heard = []
+
+        def again(text):
+            def listen():
+                heard.append(True)
+                return text
+
+            return listen
+
+        (text, why, _), _ = self.gate("Hey Teto.", self.ENGLISH, confirm=again("Thank you."))
+        self.assertEqual((text, why), ("", "not heard again without the hint"))
+        (text, _, _), _ = self.gate("Hey Teto.", self.ENGLISH, confirm=again("Hey Tito."))
+        self.assertEqual(text, "Hey Teto.")  # the spellings a model produces still count
+        self.assertEqual(len(heard), 2)
+
+    def test_the_second_listen_is_only_for_calls_that_passed_everything_else(self):
+        heard = []
+
+        def listen():
+            heard.append(True)
+            return "nothing"
+
+        self.gate("so then he said", self.ENGLISH, confirm=listen)  # not a call
+        self.gate("open the door please", self.ENGLISH, waiting=True, confirm=listen)  # a command, not a call
+        self.gate("Hey Teto.", self.VIETNAMESE, confirm=listen)  # already dropped by the language
+        self.gate("Hey Teto.", self.ENGLISH, logprob=-1.5, confirm=listen)  # already dropped: not sure
+        self.gate("Hey Teto.", self.ENGLISH, seconds=20.0, confirm=listen)  # already dropped: too long
+        self.assertEqual(heard, [])
+
+    def test_a_second_listen_that_fails_never_blocks_her(self):
+        def broken():
+            raise RuntimeError("no")
+
+        (text, _, _), _ = self.gate("Hey Teto.", self.ENGLISH, confirm=broken)
+        self.assertEqual(text, "Hey Teto.")
+
     def test_ordinary_talk_is_not_checked_and_costs_no_language_guess(self):
         (text, why, _), asked = self.gate("did you see the game yesterday", self.VIETNAMESE, logprob=-3.0)
         self.assertEqual((text, why, asked), ("did you see the game yesterday", "", False))

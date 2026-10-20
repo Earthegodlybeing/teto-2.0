@@ -187,7 +187,7 @@ class TranscriberGateTests(unittest.TestCase):
         def __init__(self, text, avg_logprob=-0.4):
             self.text, self.avg_logprob = text, avg_logprob
 
-    def make(self, text, probs, *, logprob=-0.4, english_only=True):
+    def make(self, text, probs, *, logprob=-0.4, english_only=True, plain=None):
         import sys
         import tempfile
         import types
@@ -195,13 +195,14 @@ class TranscriberGateTests(unittest.TestCase):
         from unittest import mock
 
         part, asked = self.Part(text, logprob), []
+        plain_part = self.Part(text if plain is None else plain, logprob)  # what it hears when given no hint
 
         class Model:
             def __init__(self, *args, **kwargs):
                 pass
 
             def transcribe(self, audio, **kwargs):
-                return iter([part]), None
+                return iter([part if kwargs.get("initial_prompt") else plain_part]), None
 
             def detect_language(self, audio):
                 asked.append(True)
@@ -230,6 +231,22 @@ class TranscriberGateTests(unittest.TestCase):
         transcribe, _, log = self.make("Hey Teto open the door", [("en", 0.95), ("vi", 0.01)])
         self.assertEqual(transcribe(self.PCM), "Hey Teto open the door")
         self.assertIn("call heard: 'Hey Teto open the door'", log.read_text(encoding="utf-8"))
+
+    def test_the_hint_echoing_on_talk_is_dropped_because_it_is_not_heard_again(self):
+        transcribe, _, log = self.make("Hey Teto.", [("en", 0.3), ("ja", 0.2)], plain="Thank you.")
+        self.assertEqual(transcribe(self.PCM), "")
+        self.assertIn("ignored (not heard again without the hint)", log.read_text(encoding="utf-8"))
+
+    def test_a_real_call_heard_again_with_another_spelling_passes(self):
+        transcribe, _, _ = self.make("Hey Teto.", [("en", 0.3), ("ja", 0.2)], plain="Hey, Tito.")
+        self.assertEqual(transcribe(self.PCM), "Hey Teto.")
+
+    def test_a_long_stretch_of_talk_is_not_a_call(self):
+        transcribe, _, log = self.make("Hey Teto.", [("en", 0.3)])
+        long_clip = b"\x00\x01" * 16000 * 9  # nine seconds
+        self.assertEqual(transcribe(long_clip), "")
+        self.assertIn("too long for a call", log.read_text(encoding="utf-8"))
+        self.assertIn("9.0 s long", log.read_text(encoding="utf-8"))
 
     def test_ordinary_talk_is_left_alone_with_no_language_guess(self):
         transcribe, asked, log = self.make("so then he said no", [("vi", 0.92), ("en", 0.03)])
