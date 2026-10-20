@@ -364,20 +364,17 @@ def console_approve(title, last, draft, *, ask=input, say=print):
 
 def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_replies=MAX_REPLIES,
           signature=SIGNATURE, gap=0.0, skip_existing=False, intro="", system=SYSTEM, say=print,
-          clock=time.monotonic, sleep=time.sleep, log=None, focus=None, ask_questions=True):
+          clock=time.monotonic, sleep=time.sleep, log=None):
     """Draft, approve (a person or auto_approve), send. Returns how many messages were sent.
 
     The chat that is open at the start is the only chat: if the title changes (also right before a send), it stops.
     gap = least seconds between two sends. skip_existing = a message already waiting at the start is not answered.
     intro = a first message (plus the signature) sent once when the run starts, unless we already said it there.
-    Every QUESTION_EVERY-th reply is asked to end with a question (ask_questions=False: never, for groups).
-    focus = group chats (whatsapp_group.py): focus(new_messages) returns the ONE new message Teto must answer (one she
-    was called in) or None; messages that are not for her are never drafted. Without it she answers the newest message.
+    Every QUESTION_EVERY-th reply is asked to end with a question.
     """
     app = getattr(page, "APP", "WhatsApp Web")
     deadline = clock() + minutes * 60
     handled, sent, replies, pinned, last_sent, first = None, 0, 0, None, None, True
-    seen = set()  # focus mode: the ids of the messages already looked at
 
     def same_chat(title):
         if title != pinned:
@@ -418,8 +415,6 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
             first = False
             if skip_existing and last and last["dir"] == "in":
                 handled = last["id"]
-            if focus is not None and skip_existing:
-                seen.update(m["id"] for m in messages)  # what was said before she started is not answered
             hello = f"{intro}{signature}" if intro and not once else ""
             if hello and not any(m["dir"] == "out" and _plain(m["text"]).startswith(_plain(intro)[:15]) for m in messages):
                 action, text = approve(title, "(starting the chat)", hello)
@@ -429,22 +424,14 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
                     break
                 if action == "send":
                     deliver(text)
-        target, context = last, messages
-        fresh = bool(last) and last["dir"] == "in" and last["id"] != handled
-        if focus is not None:
-            new = [m for m in messages if m["id"] not in seen]
-            seen.update(m["id"] for m in messages)
-            target = focus(new)
-            fresh = target is not None
-            context = messages[: messages.index(target) + 1] if fresh else messages  # the call is the last line she sees
-        if fresh:
-            handled = target["id"]
-            question = ask_questions and replies % QUESTION_EVERY == QUESTION_EVERY - 1
-            draft = make_draft(teto, title, context, signature=signature, system=system, ask_question=question)
+        if last and last["dir"] == "in" and last["id"] != handled:
+            handled = last["id"]
+            draft = make_draft(teto, title, messages, signature=signature, system=system,
+                               ask_question=replies % QUESTION_EVERY == QUESTION_EVERY - 1)  # fmt: skip
             if draft:
-                action, text = approve(title, target["text"], draft)
+                action, text = approve(title, last["text"], draft)
                 if log:
-                    log(title, target["text"], action, text)
+                    log(title, last["text"], action, text)
                 if action == "quit":
                     break
                 if action == "send":
@@ -499,7 +486,7 @@ def parse_args(argv):
     return options
 
 
-def run(argv, *, host, page_class, app, log_name, system, focus=None, ask_questions=True):
+def run(argv, *, host, page_class, app, log_name, system):
     """The command line of every chat app: WhatsApp (below) and instagram_chat. Returns the exit code."""
     try:
         options = parse_args(argv)
@@ -537,8 +524,8 @@ def run(argv, *, host, page_class, app, log_name, system, focus=None, ask_questi
             sent = watch(page, gate, teto_caller(chat), console_approve if ask else auto_approve,
                          minutes=options["minutes"], once=options["once"], signature=options["signature"],
                          gap=0.0 if ask else MIN_GAP_SECONDS, skip_existing=not ask and not options["once"],
-                         intro=INTRO if options["intro"] else "", system=system, log=log, focus=focus,
-                         ask_questions=ask_questions)  # fmt: skip
+                         intro=INTRO if options["intro"] else "", system=system,
+                         log=log)  # fmt: skip
         except (WhatsAppError, cdp.CDPError) as exc:
             print(f"[stopped] {exc}")
             return 1

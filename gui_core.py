@@ -244,18 +244,17 @@ JOBS = (
         "Teto will answer new messages by herself in the WhatsApp chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_OPTIONS, log_prefix="whatsapp", answers=True),
-    Job("whatsapp_group", "WhatsApp group", "Chat apps", "run_whatsapp_group.py",
-        "Teto in the WhatsApp group that is open in the Teto browser: she answers only when someone says \"Teto\" or "
-        "replies to one of her messages. Not tried live yet.",
-        "Teto will answer by herself in the WhatsApp group that is open and in front in the Teto browser, but only "
-        "when she is called (every call until the watch time ends, 20 s apart, links and numbers are never sent). "
-        "Tell the group who she is first.",
-        _CHAT_OPTIONS, log_prefix="whatsapp_group", answers=True),
     Job("instagram", "Instagram chat", "Chat apps", "run_instagram.py",
         "The same as WhatsApp, in the Instagram DM that is open in the Teto browser. Not tried live yet.",
         "Teto will answer new messages by herself in the Instagram chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_OPTIONS, log_prefix="instagram", answers=True),
+    Job("messenger", "Messenger chat", "Chat apps", "run_messenger.py",
+        "The same as WhatsApp, in the Messenger chat that is open on facebook.com in the Teto browser. "
+        "Not tried live yet.",
+        "Teto will answer new messages by herself in the Messenger chat that is open and in front in the Teto browser "
+        "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
+        _CHAT_OPTIONS, log_prefix="messenger", answers=True),
     Job("trio", "ChatGPT and DeepSeek", "AI meetups", "run_trio_dialog.py",
         "Teto hosts ChatGPT and DeepSeek in two tabs and passes their answers back and forth until both agree.",
         "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in).",

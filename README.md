@@ -6,7 +6,7 @@ Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (hea
     python -m unittest      # tests
     ruff check .            # lint
     python gui.py           # the window (dry run); python gui.py --live really acts
-                            # pages: Chat, Jobs (WhatsApp, WhatsApp group, Instagram, AI meetups, checks), Memory, Models, AI Stacks, Settings
+                            # pages: Chat, Jobs (WhatsApp, Instagram, Messenger, AI meetups, checks), Memory, Models, AI Stacks, Settings
     python main.py          # console version; --live really acts
     python wiki_eval.py --baseline   # success-rate test (see the file for --live)
 

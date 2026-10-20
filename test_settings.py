@@ -74,6 +74,7 @@ class CheckTests(unittest.TestCase):
 
     def test_multi_keeps_only_known_names_in_their_order(self):
         self.assertEqual(self.check("MEMORY_AUTO_SOCIAL", ["WhatsApp", "Instagram"]), ("Instagram", "WhatsApp"))
+        self.assertEqual(self.check("MEMORY_AUTO_SOCIAL", ["Messenger", "WhatsApp"]), ("WhatsApp", "Messenger"))
         self.assertEqual(self.check("MEMORY_AUTO_SOCIAL", []), ())
         with self.assertRaises(settings.SettingsError):
             self.check("MEMORY_AUTO_SOCIAL", ["Telegram"])
