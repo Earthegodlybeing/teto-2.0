@@ -99,7 +99,7 @@ class WindowTests(unittest.TestCase):
         self.assertIn("by herself", gui_core.start_question(job, {}))
         self.assertEqual(gui_core.browser_conflict(job, ["instagram"]), "Instagram chat")  # one browser job at a time
         titles = [j.title for j in gui_core.JOBS if j.group == "Chat apps"]
-        self.assertEqual(titles, ["WhatsApp chat", "Instagram chat", "Messenger chat"])
+        self.assertEqual(titles, ["WhatsApp chat", "Instagram chat", "Messenger chat", "Discord chat"])
 
     def test_the_whatsapp_group_job_is_gone(self):
         self.assertNotIn("whatsapp_group", gui_core.JOB_BY_ID)

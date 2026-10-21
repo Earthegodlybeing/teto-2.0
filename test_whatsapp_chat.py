@@ -480,10 +480,10 @@ class ArgsTests(unittest.TestCase):
     def test_options(self):
         self.assertEqual(wa.parse_args([]),
                          {"once": False, "minutes": wa.WATCH_MINUTES, "signature": wa.SIGNATURE, "ask": False,
-                          "intro": True, "style": "teto"})  # fmt: skip
+                          "intro": True, "style": "teto", "kind": "auto"})  # fmt: skip
         self.assertEqual(wa.parse_args(["--once", "--no-signature", "--minutes", "5", "--ask", "--no-intro"]),
                          {"once": True, "minutes": 5.0, "signature": "", "ask": True, "intro": False,
-                          "style": "teto"})  # fmt: skip
+                          "style": "teto", "kind": "auto"})  # fmt: skip
         self.assertEqual(wa.parse_args(["--style", "Miku"])["style"], "miku")
         self.assertEqual(wa.parse_args(["--hours", "2", "--minutes", "30"])["minutes"], 150.0)
         self.assertEqual(wa.parse_args(["--minutes", "30", "--hours", "2"])["minutes"], 150.0)  # in any order
@@ -668,6 +668,97 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([(e["app"], e["chat"], e["note"]) for e in store.all()], [("WhatsApp", "Anna", "Anna asks something")])
         self.assertIn("notification for Dawid: Anna asks something", out.getvalue())
+
+
+class GroupTests(unittest.TestCase):
+    """A chat with many people (Discord group DM or server channel): only messages that ping you are answered."""
+
+    def run_watch(self, *states, group=True, skip_existing=True, once=False, minutes=0.2, intro="", asked=None):
+        page = FakePage(*states)
+        clock = Clock()
+        gate = wa.WhatsAppGate(lambda: wa.HOST, say=lambda _: None)
+        got = asked if asked is not None else []
+
+        def teto(messages):
+            got.append(messages[-1]["content"])
+            return "on it"
+
+        sent = wa.watch(page, gate, teto, lambda title, last, draft: ("send", draft), say=lambda _: None, clock=clock,
+                        sleep=clock.sleep, minutes=minutes, group=group, skip_existing=skip_existing, once=once, intro=intro)
+        return sent, page.sent, got
+
+    @staticmethod
+    def called(id_, text, who="Bo"):
+        return {**msg(id_, "in", text, who), "called": True}
+
+    def test_only_a_new_message_that_pings_you_is_answered(self):
+        old = [msg("1", "in", "hi all", "Cy"), self.called("2", "old ping")]
+        new = old + [msg("3", "in", "random talk", "Cy"), self.called("4", "@Dawid are you there?", "Bo"),
+                     msg("5", "in", "more random", "Cy")]  # fmt: skip
+        sent, texts, asked = self.run_watch(chat(*old), chat(*new))
+        self.assertEqual((sent, texts), (1, ["on it - by teto"]))
+        self.assertIn("from Bo, who pinged you: @Dawid are you there?", asked[0])  # (the newest ping, not the last line)
+
+    def test_nothing_is_answered_when_nobody_pings(self):
+        base = [msg("1", "in", "hi", "Cy")]
+        sent, texts, _ = self.run_watch(chat(*base), chat(*base, msg("2", "in", "hello", "Cy"), msg("3", "in", "lol", "Bo")))
+        self.assertEqual((sent, texts), (0, []))
+
+    def test_an_old_ping_at_the_start_is_not_answered_but_once_answers_it(self):
+        state = chat(self.called("2", "old ping"))
+        self.assertEqual(self.run_watch(state)[0], 0)
+        sent, texts, _ = self.run_watch(state, once=True, skip_existing=False)
+        self.assertEqual((sent, texts), (1, ["on it - by teto"]))
+
+    def test_a_ping_is_answered_once_even_while_it_stays_in_the_window(self):
+        first = [msg("1", "in", "hi", "Cy")]
+        pinged = first + [self.called("2", "ping")]
+        sent, _, asked = self.run_watch(chat(*first), chat(*pinged), chat(*pinged), chat(*pinged), minutes=0.3)
+        self.assertEqual((sent, len(asked)), (1, 1))
+
+    def test_our_own_lines_never_count_even_if_they_look_called(self):
+        base = [msg("1", "in", "hi", "Cy")]
+        mine = {**msg("2", "out", "on it - by teto"), "called": True}
+        self.assertEqual(self.run_watch(chat(*base), chat(*base, mine))[0], 0)
+
+    def test_no_hello_in_a_group(self):
+        _, _, asked = self.run_watch(chat(msg("1", "in", "hi", "Cy")), intro="Hi! I'm Teto")
+        self.assertEqual(asked, [])  # (and nothing was typed: see the next test)
+        sent, texts, _ = self.run_watch(chat(msg("1", "in", "hi", "Cy")), intro="Hi! I'm Teto")
+        self.assertEqual((sent, texts), (0, []))
+
+    def test_the_page_reader_can_say_it_is_a_group(self):
+        pinged = {**chat(msg("1", "in", "hi", "Cy")), "group": True}
+        later = {**chat(msg("1", "in", "hi", "Cy"), msg("2", "in", "yo", "Cy")), "group": True}
+        self.assertEqual(self.run_watch(pinged, later, group=None)[0], 0)  # not a ping: nothing, and no "answer everything"
+        direct = chat(msg("1", "in", "hi", "Cy"))
+        self.assertEqual(self.run_watch(direct, chat(msg("1", "in", "hi", "Cy"), msg("2", "in", "yo", "Cy")), group=None)[0], 1)
+
+    def test_a_direct_chat_still_answers_every_message(self):
+        sent, _, asked = self.run_watch(chat(msg("1", "in", "hi")), chat(msg("1", "in", "hi"), msg("2", "in", "yo")), group=False)
+        self.assertEqual(sent, 1)
+        self.assertIn("Write the reply to the last message.", asked[0])
+
+    def test_the_at_sign_is_never_typed(self):
+        draft = wa.draft_with_note(lambda m: "hey @everyone and @bo!", "A", [], signature="")
+        self.assertEqual(draft, ("hey everyone and bo!", None))
+
+    def test_a_page_script_can_say_why_it_cannot_go_on(self):
+        page = wa.WhatsAppPage(None, lambda js: json.dumps({"title": "", "count": 0, "messages": [], "problem": "who am I?"}))
+        with self.assertRaisesRegex(wa.WhatsAppError, "who am I"):
+            page.read()
+
+    def test_the_group_flag_passes_through_the_page_reader(self):
+        page = wa.WhatsAppPage(None, lambda js: json.dumps({"title": "t", "count": 0, "messages": [], "group": True}))
+        self.assertTrue(page.read()["group"])
+        page = wa.WhatsAppPage(None, lambda js: json.dumps({"title": "t", "count": 0, "messages": []}))
+        self.assertNotIn("group", page.read())
+
+    def test_the_kind_option(self):
+        self.assertEqual(wa.parse_args(["--kind", "group"])["kind"], "group")
+        self.assertEqual([wa.KINDS[k] for k in ("auto", "direct", "group")], [None, False, True])
+        with self.assertRaises(ValueError):
+            wa.parse_args(["--kind", "channel"])
 
 
 class RunMemoryTests(unittest.TestCase):

@@ -242,6 +242,14 @@ _CHAT_OPTIONS = (
 )  # fmt: skip
 
 
+_DISCORD_OPTIONS = _CHAT_OPTIONS + (
+    Option("kind", "Chat type", "choice", "--kind", "auto",
+           "Auto: a server channel or a group DM with 3 or more people is a group, anything else a 1:1 chat. "
+           "Direct: answer every new message. Group: answer only messages that ping you (a @mention or a reply to you).",
+           choices=("auto", "direct", "group")),
+)  # fmt: skip
+
+
 def _problem(tip):
     return Option("problem", "Problem (empty = the built-in one)", "text", "", "", tip)
 
@@ -263,6 +271,14 @@ JOBS = (
         "Teto will answer new messages by herself in the Messenger chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_OPTIONS, log_prefix="messenger", answers=True),
+    Job("discord", "Discord chat", "Chat apps", "run_discord.py",
+        "The same as WhatsApp, in the Discord chat that is open on discord.com in the Teto browser: a direct message "
+        "(answers every new message), a group DM or a server channel (answers only messages that ping you). Not tried live yet. "
+        "Discord's rules forbid automating an account: use it with friends who know.",
+        "Teto will answer by herself in the Discord chat that is open and in front in the Teto browser: every new message in "
+        "a direct message, only messages that ping you in a group (20 s apart, links and numbers are never sent, she never "
+        "types a @mention).",
+        _DISCORD_OPTIONS, log_prefix="discord", answers=True),
     Job("trio", "ChatGPT and DeepSeek", "AI meetups", "run_trio_dialog.py",
         "Teto hosts ChatGPT and DeepSeek in two tabs and passes their answers back and forth until both agree.",
         "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in).",

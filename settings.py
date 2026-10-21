@@ -161,7 +161,7 @@ SETTINGS = (
     Setting("MEMORY_AUTO_CHAT", "Memory", "A short note after every chat answer", "bool"),
     Setting("MEMORY_AUTO_JOBS", "Memory", "A note when a job from the Jobs page ends", "bool"),
     Setting("MEMORY_AUTO_SOCIAL", "Memory", "One short summary after an auto-chat run in", "multi",
-            "Applies to runs started after Save.", choices=("Instagram", "WhatsApp", "Messenger")),
+            "Applies to runs started after Save.", choices=("Instagram", "WhatsApp", "Messenger", "Discord")),
     Setting("MEMORY_RECALL", "Memory", "Your memories added to a chat message when they match", "int",
             "0: never.", 0, 10),
     Setting("MEMORY_RECALL_AUTO", "Memory", "Automatic notes added to a chat message when they match", "int",

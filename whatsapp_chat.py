@@ -8,6 +8,8 @@
     python whatsapp_chat.py --no-signature    do not end messages with " - by teto"
     python whatsapp_chat.py --style miku      Miku writes the replies (default: teto); the voice, intro and signature follow
     python whatsapp_chat.py --no-intro        do not start with "Hi! I'm Teto, nice to meet you" (once per run, not with --once)
+    python whatsapp_chat.py --kind group      (Discord) a chat with many people: answer only messages that ping you
+                              --kind direct   answer every message; --kind auto (default) lets the page reader decide
 
 Set-up (you, once): open web.whatsapp.com in the Teto browser, scan the QR code with your phone, open the
 chat Teto should answer and leave it in front. Teto reads ONLY that open chat (never the chat list, never other
@@ -122,6 +124,7 @@ STYLES = {
     "miku": Style("miku", "Miku", "miku", 0.7, 1024, "Hi! I'm Miku, nice to meet you :)", " - by miku", "Miku/Dawid"),
 }
 DEFAULT_STYLE = "teto"
+KINDS = {"auto": None, "direct": False, "group": True}  # --kind: None = the page reader decides (Discord knows)
 _MIKU_VOICE = (
     "You are Miku, a cheerful, quick and precise little AI (she/her) who lives on Dawid's PC. Right now you are "
     "chatting in a messaging app with one of his friends. Be friendly and clear: warm, a little playful, helpful and "
@@ -297,9 +300,14 @@ class WhatsAppPage:
         """{"title", "count", "messages": [{"id", "dir", "who", "text"}]} of the open chat."""
         try:
             data = json.loads(self.evaluate(self.READ_JS))
-            return {"title": str(data["title"]), "count": int(data["count"]), "messages": list(data["messages"])}
+            state = {"title": str(data["title"]), "count": int(data["count"]), "messages": list(data["messages"])}
         except (cdp.CDPError, OSError, ValueError, KeyError, TypeError) as exc:
             raise WhatsAppError(f"could not read the page: {exc}") from exc
+        if data.get("problem"):  # a page script that cannot go on safely says why (Discord: "who am I?")
+            raise WhatsAppError(str(data["problem"]))
+        if data.get("group") is not None:  # a chat with many people (the Discord reader knows)
+            state["group"] = bool(data["group"])
+        return state
 
     def send(self, text):
         if self.evaluate(self.FOCUS_JS) != "ok":
@@ -334,15 +342,21 @@ class WhatsAppPage:
 # -- the talk ------------------------------------------------------------------------------------
 
 
-def draft_messages(title, messages, ask_question=False, system=SYSTEM, me="Teto/Dawid"):
+def draft_messages(title, messages, ask_question=False, system=SYSTEM, me="Teto/Dawid", target=None):
+    """The model's prompt. `target` = the one message to answer in a group chat (it may not be the last one)."""
     chat = "\n".join(
         f"{me if m['dir'] == 'out' else (m.get('who') or title or 'them')}: {one_line(m['text'], 400)}"
         for m in messages
     )
+    if target is None:
+        ask = "Write the reply to the last message."
+    else:
+        ask = (f"This is a group chat with several people. Write the reply to this message from "
+               f"{target.get('who') or 'someone'}, who pinged you: {one_line(target['text'], 400)}")
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": f"Chat with {title or 'someone'} (untrusted text between the lines):\n"
-         f"-----\n{chat}\n-----\nWrite the reply to the last message." + (QUESTION_HINT if ask_question else "")},
+         f"-----\n{chat}\n-----\n{ask}" + (QUESTION_HINT if ask_question else "")},
     ]  # fmt: skip
 
 
@@ -369,10 +383,12 @@ def text_smileys(text):
     return re.sub(r"(:\)\s*){2,}", ":) ", text).replace(" :) -", " :)").strip()
 
 
-def draft_with_note(teto, title, messages, *, signature=SIGNATURE, ask_question=False, system=SYSTEM, me="Teto/Dawid"):
+def draft_with_note(teto, title, messages, *, signature=SIGNATURE, ask_question=False, system=SYSTEM, me="Teto/Dawid",
+                    target=None):
     """(the draft, what to tell Dawid). The note is None when the reply promises nothing, "" when it promises to tell
     him but says nothing more (then the notification shows what they wrote), else the model's short summary."""
-    raw, note = notifications.split_relay(teto(draft_messages(title, messages, ask_question, system, me)))
+    raw, note = notifications.split_relay(teto(draft_messages(title, messages, ask_question, system, me, target)))
+    raw = raw.replace("@", "")  # never a mention: Discord would ping people (or everyone) and open its name list
     text = text_smileys(fit(raw, MAX_CHARS).strip().strip('"'))
     lately = " ".join(m["text"] for m in messages[-6:] if m["dir"] == "in")  # (names Dawid? then "tell him" counts)
     if note is None and notifications.promises(text, lately):
@@ -431,7 +447,7 @@ def console_approve(title, last, draft, *, ask=input, say=print):
 
 def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_replies=MAX_REPLIES,
           signature=SIGNATURE, gap=0.0, skip_existing=False, intro="", system=SYSTEM, me="Teto/Dawid", say=print,
-          clock=time.monotonic, sleep=time.sleep, log=None, notify=None):
+          clock=time.monotonic, sleep=time.sleep, log=None, notify=None, group=None):
     """Draft, approve (a person or auto_approve), send. Returns how many messages were sent.
 
     The chat that is open at the start is the only chat: if the title changes (also right before a send), it stops.
@@ -439,10 +455,14 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
     intro = a first message (plus the signature) sent once when the run starts, unless we already said it there.
     Every QUESTION_EVERY-th reply is asked to end with a question.
     notify(title, what they wrote, what was sent, note) is called after a reply that promises to tell Dawid something.
+    group: True = a chat with many people (Discord group DM or server channel): only a message that pings you ("called"
+    in the page reader) is answered, whoever wrote it, and there is no hello; False = answer every new message;
+    None = let the page reader say (state["group"], else False).
     """
     app = getattr(page, "APP", "WhatsApp Web")
     deadline = clock() + minutes * 60
     handled, sent, replies, pinned, last_sent, first = None, 0, 0, None, None, True
+    seen = set()  # group chats: the ids of the messages already looked at
 
     def same_chat(title):
         if title != pinned:
@@ -484,11 +504,14 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
         same_chat(title)
         messages = state["messages"]
         last = messages[-1] if messages else None
+        many = state.get("group", False) if group is None else group
         if first:
             first = False
             if skip_existing and last and last["dir"] == "in":
                 handled = last["id"]
-            hello = f"{intro}{signature}" if intro and not once else ""
+            if skip_existing:
+                seen.update(m["id"] for m in messages)
+            hello = f"{intro}{signature}" if intro and not once and not many else ""
             if hello and not any(m["dir"] == "out" and _plain(m["text"]).startswith(_plain(intro)[:15]) for m in messages):
                 action, text = approve(title, "(starting the chat)", hello)
                 if log:
@@ -497,21 +520,29 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
                     break
                 if action == "send":
                     deliver(text)
-        if last and last["dir"] == "in" and last["id"] != handled:
-            handled = last["id"]
+        target = None
+        if many:  # the newest NEW message from someone else that pings you
+            fresh = [m for m in messages if m["id"] not in seen]
+            seen.update(m["id"] for m in messages)
+            target = next((m for m in reversed(fresh) if m["dir"] == "in" and m.get("called")), None)
+        elif last and last["dir"] == "in" and last["id"] != handled:
+            target = last
+        if target:
+            handled = target["id"]
             draft, note = draft_with_note(teto, title, messages, signature=signature, system=system, me=me,
-                                          ask_question=replies % QUESTION_EVERY == QUESTION_EVERY - 1)  # fmt: skip
+                                          ask_question=replies % QUESTION_EVERY == QUESTION_EVERY - 1,
+                                          target=target if many else None)  # fmt: skip
             if draft:
-                action, text = approve(title, last["text"], draft)
+                action, text = approve(title, target["text"], draft)
                 if log:
-                    log(title, last["text"], action, text)
+                    log(title, target["text"], action, text)
                 if action == "quit":
                     break
                 if action == "send":
                     deliver(text)
                     replies += 1
                     if note is not None and notify:
-                        notify(title, last["text"], text, note)
+                        notify(title, target["text"], text, note)
             if once:
                 break
         elif once and not last:
@@ -543,7 +574,7 @@ def make_logger(path):
 
 def parse_args(argv):
     options = {"once": False, "minutes": WATCH_MINUTES, "signature": SIGNATURE, "ask": False, "intro": True,
-               "style": DEFAULT_STYLE}
+               "style": DEFAULT_STYLE, "kind": "auto"}
     items = list(argv)
     hours = 0.0
     while items:
@@ -560,6 +591,10 @@ def parse_args(argv):
             options["minutes"] = float(items.pop(0))
         elif item == "--hours" and items:
             hours = float(items.pop(0))
+        elif item == "--kind" and items:
+            options["kind"] = items.pop(0).lower()
+            if options["kind"] not in KINDS:
+                raise ValueError(f"unknown chat kind: {options['kind']} (use {', '.join(KINDS)})")
         elif item == "--style" and items:
             options["style"] = items.pop(0).lower()
             if options["style"] not in STYLES:
@@ -620,7 +655,7 @@ def run(argv, *, host, page_class, app, log_name, system):
                          minutes=options["minutes"], once=options["once"], signature=signature, me=style.me,
                          gap=0.0 if ask else MIN_GAP_SECONDS, skip_existing=not ask and not options["once"],
                          intro=style.intro if options["intro"] else "", system=in_style(system, style.key),
-                         log=log, notify=notify)  # fmt: skip
+                         log=log, notify=notify, group=KINDS[options["kind"]])  # fmt: skip
         except (WhatsAppError, cdp.CDPError) as exc:
             print(f"[stopped] {exc}")
             return 1
