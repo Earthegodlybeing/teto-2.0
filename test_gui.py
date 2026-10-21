@@ -18,6 +18,7 @@ except ImportError:  # PySide6 not installed
 
 import aistack
 import config
+import notifications
 import settings
 from test_aistack import BAD_CODE, FakeLM
 
@@ -1183,6 +1184,115 @@ class SettingsPageTests(unittest.TestCase):
         window.settings_page.widgets["SPEAK_RATE"].setValue(-2)
         self.assertEqual(window.settings_page.save(), ["SPEAK_RATE"])
         self.assertEqual(config.SPEAK_RATE, -2)  # applied (and put back by the clean-up), but kept nowhere
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class NotificationsPageTests(unittest.TestCase):
+    """"I'll tell Dawid": the page, the count and the red glow of its button."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, store=None):
+        store = store if store is not None else notifications.Store(None)
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=FakeVoice(),
+                                speaker=FakeSpeaker(), notification_store=store)  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window, store
+
+    @staticmethod
+    def look(window):
+        """What a job leaves in the file shows up after a few ticks of the window's own clock."""
+        for _ in range(3):
+            window.inbox_tick()
+
+    def test_the_page_sits_before_settings(self):
+        self.assertEqual(gui.PAGES[-2:], ("Notifications", "Settings"))
+
+    def test_nothing_new_means_no_glow_and_no_count(self):
+        window, _ = self.make()
+        button = window.nav["Notifications"]
+        self.assertEqual((button.text(), button.property("alert")), ("Notifications", "0"))
+
+    def test_a_new_notification_makes_the_button_glow_red_and_count(self):
+        window, store = self.make()
+        store.add("WhatsApp", "Anna", "ask Dawid about Friday", "ok - by teto", "Anna asks about Friday")
+        self.look(window)
+        button = window.nav["Notifications"]
+        self.assertEqual(button.text(), "Notifications  (1)")
+        self.assertIn(button.property("alert"), ("1", "2"))
+        shades = set()
+        for _ in range(4):
+            window.inbox_tick()
+            shades.add(button.property("alert"))
+        self.assertEqual(shades, {"1", "2"})  # it pulses between two reds
+
+    def test_the_glow_is_in_the_style_sheet(self):
+        window, _ = self.make()
+        self.assertIn('QPushButton#nav[alert="1"]', window.styleSheet())
+        self.assertIn('QPushButton#nav[alert="2"]', window.styleSheet())
+
+    def test_opening_the_page_lists_them_and_stops_the_glow(self):
+        window, store = self.make()
+        store.add("Messenger", "Bo", "tell Dawid hi", "ok", "Bo says hi")
+        store.add("Instagram", "Cy", "ask him", "ok", "")
+        window.nav["Notifications"].click()
+        table = window.notification_table
+        self.assertEqual(table.rowCount(), 2)
+        self.assertEqual([table.item(row, 3).text() for row in range(2)], ["Cy", "Bo"])  # newest first
+        self.assertEqual(table.item(0, 4).text(), "(see what they wrote)")
+        self.assertEqual(table.item(0, 0).text(), "NEW")
+        self.assertEqual(window.nav["Notifications"].property("alert"), "0")
+        table.selectRow(1)
+        self.assertIn("Bo says hi", window.notification_details.toPlainText())
+        self.assertIn("tell Dawid hi", window.notification_details.toPlainText())
+        self.assertEqual(store.unread(), 2)  # still new while you are looking
+
+    def test_leaving_the_page_marks_what_it_showed_as_seen(self):
+        window, store = self.make()
+        store.add("Messenger", "Bo", "x", "y", "n")
+        window.nav["Notifications"].click()
+        window.nav["Chat"].click()
+        self.assertEqual(store.unread(), 0)
+        self.assertEqual(window.nav["Notifications"].text(), "Notifications")
+        self.assertEqual(window.nav["Notifications"].property("alert"), "0")
+
+    def test_one_that_arrives_while_you_are_away_glows_again(self):
+        window, store = self.make()
+        window.nav["Notifications"].click()
+        window.nav["Chat"].click()
+        store.add("WhatsApp", "Dee", "x", "y", "n")
+        self.look(window)
+        self.assertEqual(window.nav["Notifications"].text(), "Notifications  (1)")
+
+    def test_a_job_in_another_process_is_seen_through_the_file(self):
+        import tempfile
+        from pathlib import Path
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "n.jsonl"
+        window, _ = self.make(notifications.Store(path))
+        notifications.Store(path).add("WhatsApp", "Eve", "x", "y", "n")  # the job
+        self.look(window)
+        self.assertEqual(window.nav["Notifications"].text(), "Notifications  (1)")
+
+    def test_mark_all_delete_selected_and_delete_the_seen_ones(self):
+        window, store = self.make()
+        for chat in ("A", "B", "C"):
+            store.add("WhatsApp", chat, "x", "y", "n")
+        window.nav["Notifications"].click()
+        window.mark_notifications_read()
+        self.assertEqual(store.unread(), 0)
+        window.notification_table.selectRow(0)  # C
+        window.delete_notifications(confirm=lambda text: False)
+        self.assertEqual(len(store.all()), 3)  # asked, and you said no
+        window.delete_notifications(confirm=lambda text: True)
+        self.assertEqual([e["chat"] for e in store.all()], ["B", "A"])
+        window.clear_seen_notifications(confirm=lambda text: True)
+        self.assertEqual(store.all(), [])
+        self.assertEqual(window.notification_table.rowCount(), 0)
 
 
 @unittest.skipIf(gui is None, "PySide6 is not installed")

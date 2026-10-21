@@ -10,6 +10,7 @@ import automemory
 import cdp
 import control
 import memory
+import notifications
 import testbrowser
 import whatsapp_chat as wa
 
@@ -583,6 +584,81 @@ class StyleTests(unittest.TestCase):
     def test_no_signature_and_no_intro_stay_off_in_miku_style_too(self):
         _, seen, _, _ = self.run_style(["--style", "miku", "--no-signature", "--no-intro"])
         self.assertEqual((seen["signature"], seen["intro"]), ("", ""))
+
+
+class RelayTests(unittest.TestCase):
+    """"I'll tell Dawid": the reply is sent without the tag and one notification is left for the GUI."""
+
+    def watch(self, reply, *, sends=True, **kw):
+        page = FakePage(chat(msg("false_1", "in", "tell Dawid I said hi")))
+        clock = Clock()
+        gate = wa.WhatsAppGate(lambda: wa.HOST, say=lambda _: None)
+        got = []
+        approve = (lambda title, last, draft: ("send", draft)) if sends else (lambda title, last, draft: ("skip", ""))
+        sent = wa.watch(page, gate, lambda messages: reply, approve, say=lambda _: None, once=True, clock=clock,
+                        sleep=clock.sleep, notify=lambda *args: got.append(args), **kw)  # fmt: skip
+        return sent, page.sent, got
+
+    def test_the_tag_is_never_sent_and_leaves_a_notification(self):
+        sent, texts, got = self.watch("Sure, I'll pass it on :) [[TELL_DAWID: Anna says hi]]")
+        self.assertEqual((sent, texts), (1, ["Sure, I'll pass it on :) - by teto"]))
+        self.assertEqual(got, [("Anna", "tell Dawid I said hi", "Sure, I'll pass it on :) - by teto", "Anna says hi")])
+
+    def test_the_usual_words_count_when_the_tag_is_missing(self):
+        _, texts, got = self.watch("Okay, I'll tell Dawid!")
+        self.assertEqual(texts, ["Okay, I'll tell Dawid! - by teto"])
+        self.assertEqual([g[3] for g in got], [""])  # no summary: the page shows what they wrote
+
+    def test_a_normal_reply_leaves_nothing(self):
+        _, _, got = self.watch("haha you are funny")
+        self.assertEqual(got, [])
+
+    def test_nothing_is_left_when_the_reply_is_not_sent(self):
+        sent, texts, got = self.watch("I'll tell him [[TELL_DAWID: hi]]", sends=False)
+        self.assertEqual((sent, texts, got), (0, [], []))
+
+    def test_a_draft_with_only_the_tag_is_not_sent(self):
+        sent, _, got = self.watch("[[TELL_DAWID: hi]]")
+        self.assertEqual((sent, got), (0, []))
+
+    def test_draft_with_note(self):
+        draft = wa.draft_with_note(lambda m: "ok [[TELL_DAWID: x]]", "A", [msg("1", "in", "hi")], signature="")
+        self.assertEqual(draft, ("ok", "x"))
+        self.assertEqual(wa.draft_with_note(lambda m: "ok", "A", [], signature=""), ("ok", None))
+        self.assertEqual(wa.make_draft(lambda m: "ok [[TELL_DAWID: x]]", "A", [], signature=""), "ok")
+
+    def test_every_chat_prompt_explains_the_tag_in_both_voices(self):
+        import instagram_chat
+        import messenger_chat
+
+        for system in (wa.SYSTEM, instagram_chat.SYSTEM, messenger_chat.SYSTEM):
+            for style in ("teto", "miku"):
+                self.assertIn(notifications.TAG, wa.in_style(system, style))
+
+    def test_a_run_keeps_the_notification_in_the_store_and_says_so(self):
+        store = notifications.Store(None)
+
+        def watch(page, gate, teto, approve, **kw):
+            kw["notify"]("Anna", "ask Dawid?", "ok", "Anna asks something")
+            return 1
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(wa, "LOGS", Path(tempfile.mkdtemp())),
+            mock.patch.object(wa, "front_host", return_value=wa.HOST),
+            mock.patch.object(wa.hands, "Hands", return_value=mock.MagicMock()),
+            mock.patch.object(wa.models, "ModelManager", return_value=mock.MagicMock(chat=lambda *a, **k: "")),
+            mock.patch.object(wa.wiki_eval, "_build_autopilot"),
+            mock.patch.object(wa, "watch", side_effect=watch),
+            mock.patch.object(wa.notifications, "Store", return_value=store),
+            mock.patch.object(automemory, "open_store", return_value=None),
+            contextlib.redirect_stdout(out),
+        ):
+            code = wa.run(["--minutes", "1"], host=wa.HOST, page_class=lambda web: mock.MagicMock(), app="WhatsApp Web",
+                          log_name="t", system="s")  # fmt: skip
+        self.assertEqual(code, 0)
+        self.assertEqual([(e["app"], e["chat"], e["note"]) for e in store.all()], [("WhatsApp", "Anna", "Anna asks something")])
+        self.assertIn("notification for Dawid: Anna asks something", out.getvalue())
 
 
 class RunMemoryTests(unittest.TestCase):

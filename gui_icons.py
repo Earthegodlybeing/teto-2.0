@@ -68,12 +68,26 @@ def _settings(painter):  # three sliders
         painter.drawEllipse(QPointF(knob, y), 2.2, 2.2)
 
 
+def _notifications(painter):  # a bell
+    path = QPainterPath()
+    path.moveTo(4.5, 14.5)
+    path.cubicTo(6, 13, 6, 11, 6, 8.5)
+    path.cubicTo(6, 5.5, 8, 4, 10, 4)
+    path.cubicTo(12, 4, 14, 5.5, 14, 8.5)
+    path.cubicTo(14, 11, 14, 13, 15.5, 14.5)
+    path.closeSubpath()
+    painter.drawPath(path)
+    painter.drawLine(QPointF(10, 2.2), QPointF(10, 4))
+    painter.drawArc(QRectF(8.2, 15.2, 3.6, 2.8), 180 * 16, 180 * 16)
+
+
 DRAWINGS = {
     "Chat": _chat,
     "Jobs": _jobs,
     "Memory": _memory,
     "Models": _models,
     "AI Stacks": _stacks,
+    "Notifications": _notifications,
     "Settings": _settings,
 }
 

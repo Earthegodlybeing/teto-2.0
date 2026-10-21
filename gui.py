@@ -13,6 +13,8 @@ Pages (the rail on the left):
   Memory  what Teto keeps long-term: search, add, change, forget
   Models  which LM Studio model each voice uses and what is loaded
   AI Stacks  the AI team (aistack.py): models and their state, routing, the live pipeline of every task, approvals
+  Notifications  "I'll tell Dawid": what the chat jobs promised friends to pass on to you; the button glows red
+          while there is something you have not seen (notifications.py)
   Settings   voice, listening, safety, memory and limits; Save keeps them in data/settings.json (settings.py)
 "Stop everything" (bottom left, always visible) halts the chat's desktop actions AND ends every running job.
 Chat requests run in a background thread, so the window never freezes during a model swap; a reply the model
@@ -24,7 +26,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase, QTextCursor
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -70,6 +72,7 @@ import hands
 import kokoro_client
 import memory as memory_module
 import models
+import notifications
 import picker
 import rvc_client
 import settings
@@ -122,7 +125,9 @@ COMMANDS = (  # chips under the message box: they put the command into the box, 
     ("/tools", "The instant tools and whether they are on"),
     ("/reset", "Clear this voice's chat history (long-term memories stay)"),
 )
-PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Settings")
+INBOX_TICK_MS = 600  # the glow changes shade this often; the file is looked at every 3rd time
+PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Notifications", "Settings")
+UNREAD = "#ff7a7a"  # the colour of a notification you have not seen
 # Saving one of these reloads her real voice; these change the speaking voice at once.
 RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_RMS_MIX", "RVC_PROTECT", "RVC_STEADY_PITCH", "RVC_FIX_SQUEAKS",
             "RVC_PITCH_CEILING", "RVC_F0", "RVC_DEVICE")
@@ -154,6 +159,8 @@ QPushButton#nav {{ text-align: left; padding: 10px 16px 10px 14px; border: none;
     border-radius: 0; background: transparent; color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 16px; }}
 QPushButton#nav:hover {{ color: {t['text']}; background: {t['panel']}; }}
 QPushButton#nav:checked {{ color: {t['text']}; border-left-color: {t['teto']}; background: {t['panel']}; }}
+QPushButton#nav[alert="1"] {{ color: {UNREAD}; border-left-color: #d63a3a; background: rgba(214, 58, 58, 0.22); }}
+QPushButton#nav[alert="2"] {{ color: #ffffff; border-left-color: #ff4d4d; background: rgba(240, 70, 70, 0.50); }}
 QLabel#modeDry {{ color: {t['ok']}; font-weight: 600; padding: 0 16px; }}
 QLabel#modeLive {{ color: {t['fail']}; font-weight: 600; padding: 0 16px; }}
 QLabel#railNote {{ color: {t['faint']}; font-size: 12px; padding: 2px 16px 0 16px; }}
@@ -323,7 +330,7 @@ class JobView:
 class MainWindow(QMainWindow):
     def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None, rvc=None,
                  settings_store=None, make_rvc=None, kokoro=None, make_kokoro=None, chatterbox=None,
-                 make_chatterbox=None):  # fmt: skip
+                 make_chatterbox=None, notification_store=None):  # fmt: skip
         super().__init__()
         self.engine = engine
         self.signals = signals
@@ -350,6 +357,13 @@ class MainWindow(QMainWindow):
         if self.manager is not None and hasattr(self.manager, "before_swap"):
             self.manager.before_swap = self.free_graphics_for_brain  # her brain always gets the graphics card
         self.stack = getattr(session, "stack", None)  # aistack.Stack (the AI team) or None
+        self.inbox = notification_store if notification_store is not None else notifications.Store(None)
+        self._unread = 0  # notifications you have not seen (the last time they were read)
+        self._unread_shown = []  # the ids of the unread ones the page lists
+        self._inbox_seen = None  # notifications.Store.signature() at the last read
+        self._pulse = False  # the glow of the rail button: two reds, one after the other
+        self._polls = 0
+        self._notifications_filling = False
         self.fonts = choose_fonts()
         self.log_lines = []  # the transcript as plain text (Copy log)
         self.setWindowTitle("Teto 2.0")
@@ -362,6 +376,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._memory_page())
         self.pages.addWidget(self._models_page())
         self.pages.addWidget(self._stack_page())
+        self.pages.addWidget(self._notifications_page())
         self.pages.addWidget(self._settings_page())
 
         root = QHBoxLayout()
@@ -380,10 +395,14 @@ class MainWindow(QMainWindow):
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.tick)
+        self.inbox_clock = QTimer(self)  # makes the Notifications button glow and looks for new notifications
+        self.inbox_clock.setInterval(INBOX_TICK_MS)
+        self.inbox_clock.timeout.connect(self.inbox_tick)
 
         self.mode_buttons.get(self.mode_now, self.mode_buttons["auto"]).setChecked(True)
         self._show_voice(getattr(session, "current", "teto"), self.mode_now)
         self.show_page("Chat")
+        self.inbox_clock.start()
         signals.event.connect(self.on_event)
         self.add_line("(Enter sends, Shift+Enter makes a new line. The chips below put a command in the box.)")
 
@@ -432,8 +451,15 @@ class MainWindow(QMainWindow):
         return rail
 
     def show_page(self, name):
+        before = PAGES[self.pages.currentIndex()]
         self.pages.setCurrentIndex(PAGES.index(name))
         self.nav[name].setChecked(True)
+        if before == "Notifications" and name != "Notifications":
+            self.leave_notifications()
+        if name == "Notifications":
+            self.refresh_notifications()
+        else:
+            self.style_alert()
         if name == "Memory":
             self.refresh_memories()
         elif name == "Models" and not self._models_loaded:
@@ -1195,6 +1221,177 @@ class MainWindow(QMainWindow):
         self.refresh_memories()
         self.memory_note.setText(f"Forgot #{number}.")
 
+    # -- notifications page --------------------------------------------------------------------------
+    def _notifications_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(10)
+        layout.addWidget(_label("Notifications", "title"))
+        layout.addWidget(_label("When Teto or Miku tells a friend in WhatsApp, Instagram or Messenger \"I'll tell Dawid\" "
+                                "(or asks you something), it lands here. The Notifications button on the left glows red "
+                                "until you have seen them.", "about", wrap=True))  # fmt: skip
+
+        self.notification_table = QTableWidget(0, 5)
+        self.notification_table.setHorizontalHeaderLabels(["", "When", "App", "Chat", "To tell you"])
+        self.notification_table.verticalHeader().setVisible(False)
+        self.notification_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.notification_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.notification_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        header = self.notification_table.horizontalHeader()
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        for column in (0, 1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.notification_table.itemSelectionChanged.connect(self.show_notification_details)
+        layout.addWidget(self.notification_table, 1)
+
+        self.notification_details = QPlainTextEdit()
+        self.notification_details.setReadOnly(True)
+        self.notification_details.setMaximumHeight(170)
+        self.notification_details.setPlaceholderText("Pick a notification to see what they wrote and what she answered.")
+        layout.addWidget(self.notification_details)
+
+        actions = QHBoxLayout()
+        self.notification_read = QPushButton("Mark all as seen")
+        self.notification_read.clicked.connect(self.mark_notifications_read)
+        self.notification_delete = QPushButton("Delete selected")
+        self.notification_delete.clicked.connect(self.delete_notifications)
+        self.notification_clear = QPushButton("Delete the seen ones")
+        self.notification_clear.clicked.connect(self.clear_seen_notifications)
+        actions.addWidget(self.notification_read)
+        actions.addStretch(1)
+        actions.addWidget(self.notification_delete)
+        actions.addWidget(self.notification_clear)
+        layout.addLayout(actions)
+        self.notification_note = _label("", "small", wrap=True)
+        layout.addWidget(self.notification_note)
+        return page
+
+    def refresh_notifications(self):
+        try:
+            entries = self.inbox.all()
+            self._inbox_seen = self.inbox.signature()
+        except OSError as exc:
+            self.notification_note.setText(f"Could not read the notifications: {exc}")
+            return
+        chosen = self.selected_notification_ids()
+        bold = QFont(self.notification_table.font())
+        bold.setBold(True)
+        self._notifications_filling = True
+        self.notification_table.setRowCount(len(entries))
+        for row, entry in enumerate(entries):
+            values = ("NEW" if not entry["read"] else "", entry["time"][5:16], entry["app"], entry["chat"],
+                      entry["note"] or "(see what they wrote)")  # fmt: skip
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, entry["id"])
+                if not entry["read"]:
+                    item.setForeground(QColor(UNREAD))
+                    item.setFont(bold)
+                self.notification_table.setItem(row, column, item)
+            if chosen[:1] == [entry["id"]]:
+                self.notification_table.selectRow(row)
+        self._notifications_filling = False
+        self._unread_shown = [entry["id"] for entry in entries if not entry["read"]]
+        self._unread = len(self._unread_shown)
+        self.notification_note.setText(
+            f"{len(entries)} notification(s), {self._unread} not seen yet." if entries else
+            "Nothing yet. When Teto promises a friend to tell you something, it appears here.")  # fmt: skip
+        self.show_notification_details()
+        self.style_alert()
+
+    def selected_notification_ids(self):
+        rows = {index.row() for index in self.notification_table.selectedIndexes()}
+        ids = []
+        for row in sorted(rows):
+            item = self.notification_table.item(row, 0)
+            if item is not None:
+                ids.append(item.data(Qt.ItemDataRole.UserRole))
+        return ids
+
+    def show_notification_details(self):
+        if self._notifications_filling:
+            return
+        ids = self.selected_notification_ids()
+        entry = next((e for e in self.inbox.all() if e["id"] == ids[0]), None) if len(ids) == 1 else None
+        if entry is None:
+            self.notification_details.clear()
+            return
+        self.notification_details.setPlainText(
+            f"{entry['app']} chat with {entry['chat']}, {entry['time']}\n\n"
+            f"To tell you: {entry['note'] or '(she gave no summary)'}\n\n"
+            f"They wrote: {entry['they']}\n\nShe answered: {entry['reply']}")  # fmt: skip
+
+    def style_alert(self):
+        """The Notifications button: a count in its name, and a red glow (two shades, one after the other) while there
+        are notifications you have not seen and the page is not open."""
+        button = self.nav["Notifications"]
+        button.setText(f"Notifications  ({self._unread})" if self._unread else "Notifications")
+        glowing = self._unread > 0 and PAGES[self.pages.currentIndex()] != "Notifications"
+        shade = ("2" if self._pulse else "1") if glowing else "0"
+        if button.property("alert") != shade:
+            button.setProperty("alert", shade)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def inbox_tick(self):
+        self._pulse = not self._pulse
+        self._polls += 1
+        try:
+            changed = self._polls % 3 == 0 and self.inbox.signature() != self._inbox_seen
+        except OSError:
+            changed = False
+        if changed:
+            before = self._unread
+            self.refresh_notifications()
+            if self._unread > before:
+                QApplication.alert(self)  # the taskbar button flashes too
+        else:
+            self.style_alert()
+
+    def leave_notifications(self):
+        """You looked at the page: the ones it listed count as seen once you leave it."""
+        try:
+            self.inbox.mark_read(self._unread_shown)
+        except OSError as exc:
+            self.notification_note.setText(f"Could not mark them as seen: {exc}")
+            return
+        self.refresh_notifications()
+
+    def mark_notifications_read(self):
+        try:
+            self.inbox.mark_read()
+        except OSError as exc:
+            self.notification_note.setText(f"Could not mark them as seen: {exc}")
+            return
+        self.refresh_notifications()
+
+    def delete_notifications(self, *, confirm=None):
+        ids = self.selected_notification_ids()
+        if not ids:
+            self.notification_note.setText("Pick a notification in the list first.")
+            return
+        confirm = confirm or (lambda text: ask_yes_no(self, "Delete", text))
+        if not confirm(f"Delete {len(ids)} notification(s)? This cannot be undone."):
+            return
+        try:
+            self.inbox.delete(ids)
+        except OSError as exc:
+            self.notification_note.setText(f"Not deleted: {exc}")
+            return
+        self.refresh_notifications()
+
+    def clear_seen_notifications(self, *, confirm=None):
+        confirm = confirm or (lambda text: ask_yes_no(self, "Delete", text))
+        if not confirm("Delete every notification you have seen? This cannot be undone."):
+            return
+        try:
+            self.inbox.delete_read()
+        except OSError as exc:
+            self.notification_note.setText(f"Not deleted: {exc}")
+            return
+        self.refresh_notifications()
+
     # -- models page ---------------------------------------------------------------------------------
     def _models_page(self):
         page = QWidget()
@@ -1838,7 +2035,7 @@ def _main(argv):
         )  # every finished job leaves a short note in her memory (automemory.py)
         window = MainWindow(engine, signals, live=live, runner=runner, rvc=build_rvc(signals.event.emit),
                             kokoro=build_kokoro(signals.event.emit), chatterbox=build_chatterbox(signals.event.emit),
-                            settings_store=store)  # fmt: skip
+                            settings_store=store, notification_store=notifications.Store())  # fmt: skip
         for note in notes:
             window.add_line(f"(settings: {note})", "note")
         window.show()

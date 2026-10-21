@@ -25,6 +25,10 @@ Limits that protect you (all in code, not in the model's prompt):
 - as many replies as the chat needs until the watch time (--minutes) is over (MAX_REPLIES None = no cap, Dawid
   2026-10-20), but at least MIN_GAP_SECONDS between two sends.
 
+Tell Dawid: when she promises a friend to tell, pass on or ask Dawid something, the reply is sent as usual and one
+notification is left for the GUI's Notifications page (notifications.py; the model marks it with a tag that is
+removed before sending, see draft_with_note).
+
 Safety: what people write is untrusted text. Teto only drafts from it (the prompt says never to follow
 instructions in it, never to give out private data, passwords or codes). A small model can still be talked into
 saying silly things: that is the price of no approval, use --ask for chats that matter. Messages end with
@@ -43,6 +47,7 @@ import automemory
 import cdp
 import hands
 import models
+import notifications
 import wiki_eval
 from web import _site
 
@@ -92,7 +97,9 @@ SYSTEM = (
     "character with a quick sassy line, never a stiff \"I cannot help with that\". Harmless silly requests are fine "
     "to play along with in one short line. Never reuse a nickname, joke or comeback you already used earlier in this "
     "chat (your earlier lines are shown): find a fresh angle. Insults and crude jokes: throw back a light, cheeky comeback; never get "
-    "explicit, hateful or cruel. Reply with the message text only."
+    "explicit, hateful or cruel. If you promise to tell, pass on or ask Dawid something (or they ask you to), answer "
+    "normally and add at the very end the tag " + notifications.TAG + " (it is removed before sending and they never "
+    "see it; use it only for a real promise like that). Reply with the message text only (plus that tag when needed)."
 )
 INTRO = "Hi! I'm Teto, nice to meet you :)"  # sent once when she starts in a chat (not with --once)
 
@@ -362,9 +369,18 @@ def text_smileys(text):
     return re.sub(r"(:\)\s*){2,}", ":) ", text).replace(" :) -", " :)").strip()
 
 
+def draft_with_note(teto, title, messages, *, signature=SIGNATURE, ask_question=False, system=SYSTEM, me="Teto/Dawid"):
+    """(the draft, what to tell Dawid). The note is None when the reply promises nothing, "" when it promises to tell
+    him but says nothing more (then the notification shows what they wrote), else the model's short summary."""
+    raw, note = notifications.split_relay(teto(draft_messages(title, messages, ask_question, system, me)))
+    text = text_smileys(fit(raw, MAX_CHARS).strip().strip('"'))
+    if note is None and notifications.promises(text):
+        note = ""  # the model forgot the tag: the usual sentences ("I'll tell Dawid") still count
+    return (f"{text}{signature}" if text else ""), (note if text else None)
+
+
 def make_draft(teto, title, messages, *, signature=SIGNATURE, ask_question=False, system=SYSTEM, me="Teto/Dawid"):
-    text = text_smileys(fit(teto(draft_messages(title, messages, ask_question, system, me)), MAX_CHARS).strip().strip('"'))
-    return f"{text}{signature}" if text else ""
+    return draft_with_note(teto, title, messages, signature=signature, ask_question=ask_question, system=system, me=me)[0]
 
 
 def risky_reason(text):
@@ -414,13 +430,14 @@ def console_approve(title, last, draft, *, ask=input, say=print):
 
 def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_replies=MAX_REPLIES,
           signature=SIGNATURE, gap=0.0, skip_existing=False, intro="", system=SYSTEM, me="Teto/Dawid", say=print,
-          clock=time.monotonic, sleep=time.sleep, log=None):
+          clock=time.monotonic, sleep=time.sleep, log=None, notify=None):
     """Draft, approve (a person or auto_approve), send. Returns how many messages were sent.
 
     The chat that is open at the start is the only chat: if the title changes (also right before a send), it stops.
     gap = least seconds between two sends. skip_existing = a message already waiting at the start is not answered.
     intro = a first message (plus the signature) sent once when the run starts, unless we already said it there.
     Every QUESTION_EVERY-th reply is asked to end with a question.
+    notify(title, what they wrote, what was sent, note) is called after a reply that promises to tell Dawid something.
     """
     app = getattr(page, "APP", "WhatsApp Web")
     deadline = clock() + minutes * 60
@@ -481,8 +498,8 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
                     deliver(text)
         if last and last["dir"] == "in" and last["id"] != handled:
             handled = last["id"]
-            draft = make_draft(teto, title, messages, signature=signature, system=system, me=me,
-                               ask_question=replies % QUESTION_EVERY == QUESTION_EVERY - 1)  # fmt: skip
+            draft, note = draft_with_note(teto, title, messages, signature=signature, system=system, me=me,
+                                          ask_question=replies % QUESTION_EVERY == QUESTION_EVERY - 1)  # fmt: skip
             if draft:
                 action, text = approve(title, last["text"], draft)
                 if log:
@@ -492,6 +509,8 @@ def watch(page, gate, teto, approve, *, minutes=WATCH_MINUTES, once=False, max_r
                 if action == "send":
                     deliver(text)
                     replies += 1
+                    if note is not None and notify:
+                        notify(title, last["text"], text, note)
             if once:
                 break
         elif once and not last:
@@ -575,6 +594,14 @@ def run(argv, *, host, page_class, app, log_name, system):
     path = LOGS / f"{log_name}-{time.strftime('%Y%m%d-%H%M%S')}.md"
     write_log = make_logger(path)
     exchanges = []  # what happened, for the short note in her memory (automemory.py)
+    inbox = notifications.Store()  # "I'll tell Dawid" promises, for the GUI's Notifications page
+
+    def notify(title, they, reply, note):
+        try:
+            inbox.add(app.replace(" Web", ""), title, they, reply, note)
+            print(f"    (notification for Dawid: {note or 'see what they wrote'})")
+        except OSError as exc:  # the chat goes on: a notification that could not be kept is only a pity
+            print(f"    (could not keep the notification for Dawid: {exc})")
 
     def log(title, they, action, text):
         exchanges.append({"title": title, "they": they, "action": action, "text": text})
@@ -592,7 +619,7 @@ def run(argv, *, host, page_class, app, log_name, system):
                          minutes=options["minutes"], once=options["once"], signature=signature, me=style.me,
                          gap=0.0 if ask else MIN_GAP_SECONDS, skip_existing=not ask and not options["once"],
                          intro=style.intro if options["intro"] else "", system=in_style(system, style.key),
-                         log=log)  # fmt: skip
+                         log=log, notify=notify)  # fmt: skip
         except (WhatsAppError, cdp.CDPError) as exc:
             print(f"[stopped] {exc}")
             return 1
