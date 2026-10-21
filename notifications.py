@@ -34,17 +34,22 @@ TAG = "[[TELL_DAWID: what to tell him, in English, under 25 words]]"
 _TAG = re.compile(r"\[\[\s*TELL[ _-]?DAWID\b\s*:?(.*?)(?:\]\]|$)", re.IGNORECASE | re.DOTALL)  # (also a cut-off tag)
 
 _WHO = r"dawid\w*|him"
-_PROMISES = (  # fallback when the tag is missing: "I'll tell Dawid", "let me ask him", Polish, Vietnamese
-    re.compile(
-        r"\b(?:i['’]?ll|i will|i['’]m going to|i am going to|i['’]m gonna|gonna|let me|i can|i shall|i['’]ll make sure)\b"
-        r"[^.!?\n]{0,50}?\b(?:tell|let|pass|ask|remind|inform|mention|relay|notify|message|text|warn)\b"
-        r"[^.!?\n]{0,40}?\bdawid\b", re.IGNORECASE),
-    re.compile(r"\b(?:i['’]?ll|i will) make sure dawid\b", re.IGNORECASE),
-    re.compile(r"\bdawid (?:will|shall|is going to|gets to) (?:hear|know|get|find out|see|read)\b", re.IGNORECASE),
-    re.compile(r"\b(?:powiem|przeka[żz]ę|dam zna[ćc]|zapytam|poinformuj[ęe]|przypomn[ęe])\b[^.!?\n]{0,40}\bdawid\w*",
+_NAME = r"(?:dawid|david)\w*"  # friends often write "David" (and the model copies them)
+_FUTURE = r"(?:i['’]?ll|i will|i['’]m going to|i am going to|i['’]m gonna|gonna|let me|i can|i shall)"
+_TELL = r"(?:tell|let|pass|ask|remind|inform|mention|relay|notify|message|text|warn|report|forward|deliver)"
+_PROMISES = (  # fallback when the tag is missing: "I'll tell Dawid", "I'll relay that to David", Polish, Vietnamese
+    re.compile(rf"\b{_FUTURE}\b[^.!?\n]{{0,50}}?\b{_TELL}\b[^.!?\n]{{0,40}}?\b{_NAME}\b", re.IGNORECASE),
+    re.compile(rf"\b(?:i['’]?ll|i will) make sure {_NAME}\b", re.IGNORECASE),
+    re.compile(rf"\b{_NAME} (?:will|shall|is going to|gets to) (?:hear|know|get|find out|see|read)\b", re.IGNORECASE),
+    re.compile(r"\b(?:powiem|przeka[żz]ę|dam zna[ćc]|zapytam|poinformuj[ęe]|przypomn[ęe])\b[^.!?\n]{0,40}\b(?:dawid|david)\w*",
                re.IGNORECASE),
-    re.compile(r"\b(?:s[ẽe]|để)\b[^.!?\n]{0,30}\b(?:nói|bảo|báo|nhắn|hỏi|kể)\b[^.!?\n]{0,30}\bdawid\b", re.IGNORECASE),
+    re.compile(r"\b(?:s[ẽe]|để)\b[^.!?\n]{0,30}\b(?:nói|bảo|báo|nhắn|hỏi|kể)\b[^.!?\n]{0,30}\b(?:dawid|david)\b",
+               re.IGNORECASE),
 )
+_PRONOUN = re.compile(  # "I'll let him know", "I'll pass it on": only when the friend's own messages named Dawid
+    rf"\b{_FUTURE}\b[^.!?\n]{{0,50}}?\b{_TELL}\b[^.!?\n]{{0,30}}?\b(?:him|it on|that on|this on|it along|that along|"
+    r"it over|that over|the message|your message|all that)\b", re.IGNORECASE)
+_NAMED = re.compile(rf"\b{_NAME}\b", re.IGNORECASE)
 
 
 def _ids(event):
@@ -61,9 +66,12 @@ def split_relay(text):
     return clean, " ".join(found.group(1).split())
 
 
-def promises(text):
-    """True when the text says (in the usual words) that the writer will tell or ask Dawid something."""
-    return any(pattern.search(text) for pattern in _PROMISES)
+def promises(text, context=""):
+    """True when the text says (in the usual words) that the writer will tell or ask Dawid something. `context` = what
+    the friend wrote lately: when it names Dawid/David, "I'll let him know" counts too."""
+    if any(pattern.search(text) for pattern in _PROMISES):
+        return True
+    return bool(context and _NAMED.search(context) and _PRONOUN.search(text))
 
 
 def _short(text, limit=MAX_TEXT):

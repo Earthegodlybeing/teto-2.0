@@ -609,6 +609,15 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(texts, ["Okay, I'll tell Dawid! - by teto"])
         self.assertEqual([g[3] for g in got], [""])  # no summary: the page shows what they wrote
 
+    def test_him_counts_when_the_friend_asked_for_david(self):  # Dawid's Instagram example, 2026-10-21
+        page = FakePage(chat(msg("false_1", "in", "Just tell David to msg me later"), msg("false_2", "in", "Okay cya")))
+        clock = Clock()
+        gate = wa.WhatsAppGate(lambda: wa.HOST, say=lambda _: None)
+        got = []
+        wa.watch(page, gate, lambda m: "Sure, I'll let him know :)", lambda t, last, draft: ("send", draft), say=lambda _: None,
+                 once=True, clock=clock, sleep=clock.sleep, notify=lambda *a: got.append(a))  # fmt: skip
+        self.assertEqual([g[0] for g in got], ["Anna"])
+
     def test_a_normal_reply_leaves_nothing(self):
         _, _, got = self.watch("haha you are funny")
         self.assertEqual(got, [])

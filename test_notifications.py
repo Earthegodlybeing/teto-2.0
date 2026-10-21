@@ -38,6 +38,20 @@ class PromiseTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertTrue(promises(text))
 
+    def test_the_real_example_and_the_david_spelling(self):  # Dawid's Instagram screenshot, 2026-10-21
+        self.assertTrue(promises("Fine, fine, I'll relay your dramatic demands to Dawid. Don't let your battery die :)"))
+        for text in ("Okay okay, I'll tell David!", "I'll pass it on to David", "powiem Davidowi"):
+            self.assertTrue(promises(text), text)
+        self.assertFalse(promises("See ya :) Don't forget to actually charge it up this time tho."))
+
+    def test_him_only_counts_when_the_friend_named_dawid(self):
+        for text in ("I'll let him know when he is free", "Sure, I'll pass it on", "I'll tell him :)"):
+            with self.subTest(text):
+                self.assertFalse(promises(text))
+                self.assertFalse(promises(text, "see you tomorrow"))
+                self.assertTrue(promises(text, "Just tell David to msg me later"))
+        self.assertFalse(promises("hello there", "Just tell David to msg me later"))
+
     def test_other_sentences_are_not_promises(self):
         for text in ("hi there", "Dawid is my favourite human", "You should tell Dawid yourself", "I won't tell Dawid",
                      "Dawid told me about you", ""):

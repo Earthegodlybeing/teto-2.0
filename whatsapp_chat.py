@@ -374,7 +374,8 @@ def draft_with_note(teto, title, messages, *, signature=SIGNATURE, ask_question=
     him but says nothing more (then the notification shows what they wrote), else the model's short summary."""
     raw, note = notifications.split_relay(teto(draft_messages(title, messages, ask_question, system, me)))
     text = text_smileys(fit(raw, MAX_CHARS).strip().strip('"'))
-    if note is None and notifications.promises(text):
+    lately = " ".join(m["text"] for m in messages[-6:] if m["dir"] == "in")  # (names Dawid? then "tell him" counts)
+    if note is None and notifications.promises(text, lately):
         note = ""  # the model forgot the tag: the usual sentences ("I'll tell Dawid") still count
     return (f"{text}{signature}" if text else ""), (note if text else None)
 
