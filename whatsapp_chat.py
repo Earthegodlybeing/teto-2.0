@@ -101,7 +101,8 @@ SYSTEM = (
     "chat (your earlier lines are shown): find a fresh angle. Insults and crude jokes: throw back a light, cheeky comeback; never get "
     "explicit, hateful or cruel. If you promise to tell, pass on or ask Dawid something (or they ask you to), answer "
     "normally and add at the very end the tag " + notifications.TAG + " (it is removed before sending and they never "
-    "see it; use it only for a real promise like that). Reply with the message text only (plus that tag when needed)."
+    "see it; use it ONLY when your reply itself says you will tell, pass on or ask Dawid something; ordinary replies "
+    "have NO tag, never add it to a normal chat reply or to note your own plans). Reply with the message text only (plus that tag when needed)."
 )
 INTRO = "Hi! I'm Teto, nice to meet you :)"  # sent once when she starts in a chat (not with --once)
 
@@ -391,7 +392,9 @@ def draft_with_note(teto, title, messages, *, signature=SIGNATURE, ask_question=
     raw = raw.replace("@", "")  # never a mention: Discord would ping people (or everyone) and open its name list
     text = text_smileys(fit(raw, MAX_CHARS).strip().strip('"'))
     lately = " ".join(m["text"] for m in messages[-6:] if m["dir"] == "in")  # (names Dawid? then "tell him" counts)
-    if note is None and notifications.promises(text, lately):
+    if note is not None and not notifications.relayed(text, note, lately):
+        note = None  # a tag on a reply that promises nothing (small models tag everything): no notification
+    elif note is None and notifications.promises(text, lately):
         note = ""  # the model forgot the tag: the usual sentences ("I'll tell Dawid") still count
     return (f"{text}{signature}" if text else ""), (note if text else None)
 

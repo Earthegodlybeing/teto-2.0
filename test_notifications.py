@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 import notifications
-from notifications import Store, promises, split_relay
+from notifications import Store, promises, relayed, split_relay
 
 
 class SplitTests(unittest.TestCase):
@@ -57,6 +57,26 @@ class PromiseTests(unittest.TestCase):
                      "Dawid told me about you", ""):
             with self.subTest(text):
                 self.assertFalse(promises(text))
+
+
+class RelayedTests(unittest.TestCase):
+    """The tag alone is not trusted (Miku put it on every reply, 2026-10-22)."""
+
+    def test_a_bare_tag_with_a_junk_note_is_not_a_promise(self):
+        for text, note in (("Damn? You okay? :)", "Ask if knoxy is alright"), ("No? Okay then :)", "keep it light"),
+                           ("haha", "")):  # fmt: skip
+            with self.subTest(text):
+                self.assertFalse(relayed(text, note, "No"))
+
+    def test_real_promises_pass(self):
+        self.assertTrue(relayed("Sure, I'll pass it on", "Anna says hi"))
+        self.assertTrue(relayed("Ok :)", "Anna wants Dawid to call her"))
+        self.assertTrue(relayed("Dawid will hear it", ""))
+        self.assertTrue(relayed("Ok, noted :)", "she asks him to call", "tell David to call me"))
+
+    def test_without_a_tag_only_the_usual_sentences_count(self):
+        self.assertTrue(relayed("Okay, I'll tell Dawid!", None))
+        self.assertFalse(relayed("haha", None))
 
 
 class StoreTests(unittest.TestCase):

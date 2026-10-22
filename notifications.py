@@ -74,6 +74,18 @@ def promises(text, context=""):
     return bool(context and _NAMED.search(context) and _PRONOUN.search(text))
 
 
+def relayed(text, note, context=""):
+    """Is a reply that carries the tag a REAL promise to tell Dawid? Small models (Miku) put the tag on almost every reply
+    and use it as a notes field ("ask if she wants a game"), so the tag alone is not trusted: the reply or the note must
+    name Dawid/David, or the reply must promise to pass something on ("I'll let him know"), or the usual promise
+    sentences must match (promises). `note` is the tag's text (None = no tag)."""
+    if note is None:
+        return promises(text, context)
+    if promises(text, context) or _NAMED.search(f"{text} {note}") or _PRONOUN.search(text):
+        return True
+    return bool(context and _NAMED.search(context))
+
+
 def _short(text, limit=MAX_TEXT):
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

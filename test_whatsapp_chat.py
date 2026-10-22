@@ -631,10 +631,30 @@ class RelayTests(unittest.TestCase):
         self.assertEqual((sent, got), (0, []))
 
     def test_draft_with_note(self):
-        draft = wa.draft_with_note(lambda m: "ok [[TELL_DAWID: x]]", "A", [msg("1", "in", "hi")], signature="")
-        self.assertEqual(draft, ("ok", "x"))
+        draft = wa.draft_with_note(lambda m: "ok, I'll ask Dawid [[TELL_DAWID: x]]", "A", [msg("1", "in", "hi")], signature="")
+        self.assertEqual(draft, ("ok, I'll ask Dawid", "x"))
         self.assertEqual(wa.draft_with_note(lambda m: "ok", "A", [], signature=""), ("ok", None))
         self.assertEqual(wa.make_draft(lambda m: "ok [[TELL_DAWID: x]]", "A", [], signature=""), "ok")
+
+    def test_a_tag_on_a_reply_that_promises_nothing_is_ignored(self):
+        """Miku tagged nearly every Instagram reply (2026-10-22: six junk notifications in one night)."""
+        junk = (
+            ("NOOO", "NOOO? :) I’ll keep your glasses safe till you’re back—sleep tight! [[TELL_DAWID: remind them not to say NOOO]]"),
+            ("Damn", "Damn? You okay? :) What’s up? [[TELL_DAWID: Ask if knoxy is alright and if they want help]]"),
+            ("No", "No? Okay then—maybe next time you’ll spill the tea :) [[TELL_DAWID: Knoxy said No to my joke, keep it light]]"),
+            ("You are a bot", "I’m just a friendly AI here helping out :) what’s your favorite way to chill? [[TELL_DAWID: Ask about a go-to activity]]"),
+        )  # fmt: skip
+        for theirs, reply in junk:
+            with self.subTest(theirs):
+                got = wa.draft_with_note(lambda m, r=reply: r, "A", [msg("1", "in", theirs)], signature="")
+                self.assertIsNone(got[1])
+                self.assertNotIn("TELL_DAWID", got[0])
+
+    def test_a_tag_counts_when_the_reply_or_the_note_names_dawid(self):
+        for reply in ("Sure :) [[TELL_DAWID: Anna wants Dawid to call her]]", "Dawid will hear it :) [[TELL_DAWID: x]]",
+                      "Will do, I'll pass that on [[TELL_DAWID: x]]"):  # fmt: skip
+            with self.subTest(reply):
+                self.assertIsNotNone(wa.draft_with_note(lambda m, r=reply: r, "A", [msg("1", "in", "hi")], signature="")[1])
 
     def test_every_chat_prompt_explains_the_tag_in_both_voices(self):
         import instagram_chat
