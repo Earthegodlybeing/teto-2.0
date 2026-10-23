@@ -207,8 +207,10 @@ class Controller:
         clock=time.monotonic,
         app_index=None,
         move_window=screen.move_to_work_area,
+        own_window=screen.is_own_window,
     ):
         self.hands = manager
+        self._own_window = own_window  # (hwnd) -> True for Teto's own control panel, which she ignores
         self._move_window = move_window  # (hwnd) -> True when it is on Teto's screen now (screen.move_to_work_area)
         self._snapshot = snapshot
         self._foreground_title = foreground_title
@@ -387,7 +389,7 @@ class Controller:
         action = actions.parse_action(data, self.hands.screen_size())
         if action.kind in ("type", "press") and not self.hands.dry_run:
             title = self._foreground_title()
-            if any(own.lower() in title.lower() for own in config.OWN_WINDOW_TITLES):
+            if screen.is_own_title(title):
                 return Report(
                     False,
                     "My own window is in front, so keys would go into me. "
@@ -424,7 +426,7 @@ class Controller:
             pattern = "(?:" + "|".join(re.escape(h) for h in config.BROWSER_HINTS) + ")$"
         else:
             pattern = re.escape(WINDOW_ALIASES.get(key, name.strip()))
-        found = self._find_windows(pattern)
+        found = [match for match in self._find_windows(pattern) if not screen.is_own_title(match[1])]  # never herself
         if not found:
             return Report(False, f"I couldn't find a window called '{name}'.", retry=True)
         chosen = found[0]
@@ -517,7 +519,7 @@ class Controller:
         placed = False
         if shown:
             try:
-                windows = self._find_windows(re.escape(app.name.split(" (")[0]))
+                windows = [w for w in self._find_windows(re.escape(app.name.split(" (")[0])) if not screen.is_own_title(w[1])]
             except screen.ScreenError:
                 windows = []
             placed = sum(bool(self._to_work_screen(handle)) for handle, _ in windows) > 0  # every one of its windows
@@ -553,6 +555,9 @@ class Controller:
             if word:
                 return action_refusal(element.name, word)
         x, y = element.center
+        if self._own_window(self._window_at(x, y)):
+            return Report(False, f"My own window (the Teto control panel) is on top of '{element.name}', so I won't "
+                                 "click there. Move it off my screen and try again.")  # fmt: skip
         if scope is not None and self._window_at(x, y) != scope[0]:
             message = (
                 f"'{element.name}' is in '{scope[1]}', but another window is on top of that "

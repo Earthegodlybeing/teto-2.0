@@ -437,3 +437,17 @@ class WatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnWindowTests(unittest.TestCase):
+    """Her control panel is ignored (Dawid 2026-10-23)."""
+
+    def test_own_titles(self):
+        for title in ("Teto 2.0", "Teto 2.0  ·  LIVE", "teto 2.0"):
+            self.assertTrue(screen.is_own_title(title), title)
+        for title in ("Teto - fan wiki - Opera", "", None, "Notepad"):
+            self.assertFalse(screen.is_own_title(title), title)
+
+    @unittest.skipIf(sys.platform == "win32", "the Windows path is checked on the PC")
+    def test_off_windows_nothing_is_her_own_window(self):
+        self.assertFalse(screen.is_own_window(123))

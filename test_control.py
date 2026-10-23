@@ -52,6 +52,9 @@ class FakeScreen:
         return Snapshot(image, shown)
 
 
+OWN_HWND = 666  # Teto's own control panel in these tests
+
+
 def build(
     *,
     changes=True,
@@ -104,6 +107,7 @@ def build(
         app_index=app_index,
         **({"clock": clock} if clock else {}),
         move_window=lambda hwnd: (moved.append(hwnd), True)[1],
+        own_window=lambda hwnd: hwnd == OWN_HWND,
     )
     return controller, backend, manager
 
@@ -1289,3 +1293,30 @@ class WorkScreenTests(unittest.TestCase):
         controller._move_window = lambda hwnd: False  # an administrator's window
         report = controller.handle("open notepad")
         self.assertIn("its window is up)", report.message)
+
+
+class OwnWindowTests(unittest.TestCase):
+    """She ignores her control panel (Dawid 2026-10-23: "how about she ignore her control panel")."""
+
+    def test_a_spot_under_her_own_window_is_never_clicked(self):
+        for dry in (False, True):
+            controller, backend, _ = build(window_at=lambda x, y: OWN_HWND, dry_run=dry)
+            report = controller.handle("click start")
+            self.assertFalse(report.ok)
+            self.assertIn("Teto control panel", report.message)
+            self.assertEqual(backend.calls, [])
+
+    def test_her_window_is_never_a_target_or_moved(self):
+        moved = []
+        controller, backend, _ = build(windows=("Teto 2.0  ·  LIVE", "Notes - Notepad"), moved=moved)
+        report = controller.handle("in teto, click play")
+        self.assertFalse(report.ok)
+        self.assertIn("couldn't find a window called 'teto'", report.message)
+        self.assertEqual((moved, backend.calls), ([], []))
+
+    def test_an_app_named_like_her_is_placed_but_she_is_not(self):
+        moved = []
+        index = FakeIndex(names=("Teto",))
+        controller, _, _ = build(app_index=index, windows=("Teto 2.0", "Teto - fan wiki - Opera"), moved=moved)
+        controller.handle("open teto")
+        self.assertEqual(moved, [2])

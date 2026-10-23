@@ -20,6 +20,7 @@ import argparse
 import base64
 import ctypes
 import logging
+import os
 import re
 import sys
 import time
@@ -31,6 +32,7 @@ from io import BytesIO
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+import config
 import monitors
 
 try:
@@ -372,8 +374,35 @@ def _cloaked(hwnd):
     return bool(value.value)
 
 
+def is_own_title(title):
+    """A title of Teto's own window (her control panel, config.OWN_WINDOW_TITLES: "Teto 2.0", "Teto 2.0 · LIVE")."""
+    title = (title or "").lower()
+    return any(own.lower() in title for own in config.OWN_WINDOW_TITLES)
+
+
+def is_own_window(hwnd):
+    """Teto's control panel (Dawid 2026-10-23: "she ignore her control panel"): a window of this very process, or
+    one titled like it (the window runs in another process than a job)."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    from ctypes import wintypes
+
+    user32 = _user32()
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == os.getpid():
+        return True
+    length = user32.GetWindowTextLengthW(hwnd)
+    buffer = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW(hwnd, buffer, length + 1)
+    return is_own_title(buffer.value)
+
+
 def work_window(area=None):
-    """The top window on Teto's screen (her "active window"), or None. Windows lists windows top first."""
+    """The top window on Teto's screen (her "active window"), or None. Windows lists windows top first. Her own
+    control panel is skipped."""
     if sys.platform != "win32":
         return None
     from ctypes import wintypes
@@ -387,6 +416,8 @@ def work_window(area=None):
             return True
         if user32.GetWindowLongW(hwnd, -20) & 0x80 or _class_name(hwnd) in _DESKTOP or _cloaked(hwnd):
             return True  # -20 = GWL_EXSTYLE, 0x80 = WS_EX_TOOLWINDOW (floating toolbars, tray popups)
+        if is_own_window(hwnd):
+            return True  # her control panel is never her "active window", even on her screen
         rect = window_rect(hwnd)
         if rect and area.holds(rect):
             found.append(hwnd)
