@@ -5,6 +5,8 @@
     python gui.py --live    # they really click and type (typing asks first)
 
 Pages (the rail on the left):
+  Home    her picture, what she is doing now (the orb), and cards for voice, jobs, notifications and the model;
+          her pictures are your own files in data/theme/ (idle, thinking, playful, ...: see gui_home.py)
   Chat    Teto, Miku and Neru, plus every command (/agent, /do, /remember, /calc, /models ...).
           Voice button: say "hey Teto" (a chime answers) and then a command; "stop" ends what she is doing.
   Jobs    the scripts that run on their own: WhatsApp, Instagram, the ChatGPT/DeepSeek meetups, the code duel,
@@ -26,7 +28,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QTextCursor
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontDatabase,
+    QIcon,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -66,6 +75,7 @@ import chatterbox_client
 import config
 import control
 import gui_core
+import gui_home
 import gui_icons
 import gui_settings
 import hands
@@ -95,18 +105,24 @@ VOICES = {
     "miku": "Fast coder",
     "neru": "Heavy debugger (a big model: the first answer takes a while)",
 }
-# Warm graphite like a vocal-synth editor at night; each voice keeps its own track colour.
+# Teto at night (Dawid 2026-10-23: Teto-themed): plum ink with her crimson hair and heart pink, from his reference
+# pictures; each voice keeps its own track colour.
 THEME = {
-    "bg": "#1c1a1f", "rail": "#17151a", "panel": "#242128", "raised": "#2e2a33", "line": "#3b3642",
-    "text": "#ece6ea", "dim": "#a39aa6", "faint": "#6f6874",
-    "teto": "#e2445c", "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#9db4ff", "auto": "#9db4ff",
+    "bg": "#1a1419", "rail": "#141015", "panel": "#231b22", "raised": "#2e242c", "line": "#3f313b",
+    "text": "#f7ecf1", "dim": "#bca6b3", "faint": "#7f6a76",
+    "teto": "#ee3a5f", "pink": "#ff5fa2", "blush": "#f7a8c0", "bread": "#e8b07a",
+    "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#a9b8ff", "auto": "#a9b8ff",
     "ok": "#64c98b", "fail": "#f08a5b", "stop": "#d63a3a",
 }  # fmt: skip
 COLORS = {**THEME, "note": THEME["dim"], "plain": THEME["text"]}  # the transcript's colours (gui_core.classify kinds)
 TINT = {
-    "auto": "rgba(157, 180, 255, 0.14)", "teto": "rgba(226, 68, 92, 0.16)",
+    "auto": "rgba(169, 184, 255, 0.14)", "teto": "rgba(238, 58, 95, 0.20)",
     "miku": "rgba(60, 196, 184, 0.14)", "neru": "rgba(230, 186, 69, 0.14)",
 }
+STATE_COLORS = {  # the status orb (gui_core.STATES)
+    "speaking": THEME["pink"], "listening": "#ff3d6a", "thinking": THEME["bread"], "working": THEME["miku"],
+    "alert": "#ff4d5e", "ready": "#ef7fa4", "idle": "#8f7a87",
+}  # fmt: skip
 FONTS = {
     "ui": ("Segoe UI Variable Text", "Segoe UI", "Noto Sans", "DejaVu Sans"),
     "display": ("Bahnschrift", "Segoe UI Variable Display", "Segoe UI Semibold", "DejaVu Sans"),
@@ -126,7 +142,7 @@ COMMANDS = (  # chips under the message box: they put the command into the box, 
     ("/reset", "Clear this voice's chat history (long-term memories stay)"),
 )
 INBOX_TICK_MS = 600  # the glow changes shade this often; the file is looked at every 3rd time
-PAGES = ("Chat", "Jobs", "Memory", "Models", "AI Stacks", "Notifications", "Settings")
+PAGES = ("Home", "Chat", "Jobs", "Memory", "Models", "AI Stacks", "Notifications", "Settings")
 UNREAD = "#ff7a7a"  # the colour of a notification you have not seen
 # Saving one of these reloads her real voice; these change the speaking voice at once.
 RVC_KEYS = ("SPEAK_RVC", "RVC_PITCH", "RVC_INDEX_RATE", "RVC_RMS_MIX", "RVC_PROTECT", "RVC_STEADY_PITCH", "RVC_FIX_SQUEAKS",
@@ -146,89 +162,122 @@ def make_style(fonts):
     voices = "".join(
         f"""
 QPushButton#voice_{n} {{ border-left: 4px solid {t[n]}; }}
-QPushButton#voice_{n}:checked {{ background: {TINT[n]}; color: {t['text']}; }}"""
+QPushButton#voice_{n}:checked {{ background: {TINT[n]}; color: {t['text']}; border-color: {t[n]}; }}"""
         for n in MODES
     )
+    pinkish = "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ee3a5f, stop:1 #ff5fa2)"
     return f"""
 QMainWindow, QWidget {{ background: {t['bg']}; color: {t['text']}; font-family: "{fonts['ui']}"; font-size: 14px; }}
-QFrame#rail, QFrame#rail QLabel {{ background: {t['rail']}; }}
-QLabel#brand {{ font-family: "{fonts['display']}"; font-size: 24px; font-weight: 600; color: {t['text']};
-    padding: 18px 16px 2px 16px; }}
-QLabel#brandsub {{ color: {t['faint']}; font-size: 12px; padding: 0 16px 14px 16px; }}
-QPushButton#nav {{ text-align: left; padding: 10px 16px 10px 14px; border: none; border-left: 3px solid transparent;
-    border-radius: 0; background: transparent; color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 16px; }}
+QFrame#rail, QFrame#rail QLabel, QFrame#rail QWidget#railTop {{ background: {t['rail']}; }}
+QFrame#rail {{ border-right: 1px solid {t['line']}; }}
+QLabel#brand {{ font-family: "{fonts['display']}"; font-size: 23px; font-weight: 700; color: {t['text']}; }}
+QLabel#brandsub {{ color: {t['faint']}; font-size: 12px; }}
+QLabel#orbText {{ color: {t['text']}; font-weight: 600; font-size: 13px; }}
+QLabel#orbDetail {{ color: {t['faint']}; font-size: 11px; }}
+QFrame#orbRow {{ background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 12px; margin: 0 12px; }}
+QFrame#orbRow QLabel, QFrame#orbRow QWidget {{ background: transparent; }}
+QPushButton#nav {{ text-align: left; padding: 9px 12px; margin: 1px 10px; border: none; border-radius: 10px;
+    background: transparent; color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 15px; }}
 QPushButton#nav:hover {{ color: {t['text']}; background: {t['panel']}; }}
-QPushButton#nav:checked {{ color: {t['text']}; border-left-color: {t['teto']}; background: {t['panel']}; }}
-QPushButton#nav[alert="1"] {{ color: {UNREAD}; border-left-color: #d63a3a; background: rgba(214, 58, 58, 0.22); }}
-QPushButton#nav[alert="2"] {{ color: #ffffff; border-left-color: #ff4d4d; background: rgba(240, 70, 70, 0.50); }}
+QPushButton#nav:checked {{ color: #ffffff; font-weight: 600;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(238, 58, 95, 0.42), stop:1 rgba(255, 95, 162, 0.10)); }}
+QPushButton#nav[alert="1"] {{ color: {UNREAD}; background: rgba(214, 58, 58, 0.22); }}
+QPushButton#nav[alert="2"] {{ color: #ffffff; background: rgba(240, 70, 70, 0.50); }}
 QLabel#modeDry {{ color: {t['ok']}; font-weight: 600; padding: 0 16px; }}
 QLabel#modeLive {{ color: {t['fail']}; font-weight: 600; padding: 0 16px; }}
 QLabel#railNote {{ color: {t['faint']}; font-size: 12px; padding: 2px 16px 0 16px; }}
 QPushButton#stop {{ background: {t['stop']}; border: 1px solid #f0605a; color: white; font-weight: 600;
-    font-size: 15px; padding: 11px; margin: 14px; border-radius: 6px; }}
+    font-size: 15px; padding: 11px; margin: 14px; border-radius: 12px; }}
 QPushButton#stop:hover {{ background: #e84a46; }}
 QLabel#title {{ font-family: "{fonts['display']}"; font-size: 26px; font-weight: 600; }}
 QLabel#about {{ color: {t['dim']}; }}
 QLabel#acts {{ color: {t['fail']}; }}
 QLabel#small, QLabel#busy {{ color: {t['dim']}; font-size: 12px; }}
-QTextBrowser {{ padding: 10px 16px; }}
+QLabel#busy {{ color: {t['bread']}; }}
+QTextBrowser {{ padding: 12px 18px; }}
 QPlainTextEdit, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QListWidget, QTableWidget {{ padding: 6px; }}
 QTextBrowser, QPlainTextEdit, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QListWidget, QTableWidget {{
-    background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 6px;
-    selection-background-color: #4a3a52; }}
+    background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 10px;
+    selection-background-color: #6a2a48; }}
+QTextBrowser {{ border-radius: 14px; }}
 QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
-    border-color: {t['dim']}; }}
+    border-color: {t['pink']}; }}
 QScrollArea#settingsScroll, QWidget#settingsInner {{ background: transparent; border: none; }}
-QFrame#card {{ background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 8px; }}
+QFrame#card {{ background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 14px; }}
 QFrame#card QLabel, QFrame#card QCheckBox, QFrame#card QWidget {{ background: transparent; }}
 QFrame#card QLineEdit, QFrame#card QSpinBox, QFrame#card QDoubleSpinBox, QFrame#card QComboBox {{
     background: {t['bg']}; }}
-QLabel#cardTitle {{ font-family: "{fonts['display']}"; font-size: 17px; font-weight: 600; padding-bottom: 6px; }}
+QLabel#cardTitle {{ font-family: "{fonts['display']}"; font-size: 17px; font-weight: 600; padding-bottom: 6px;
+    color: {t['blush']}; }}
 QLabel#settingName {{ color: {t['text']}; }}
 QLabel#settingHelp {{ color: {t['faint']}; font-size: 12px; }}
 QLabel#when {{ color: {t['neru']}; font-size: 11px; border: 1px solid {t['line']}; border-radius: 9px;
     padding: 1px 8px; }}
 QPlainTextEdit#console {{ font-family: "{fonts['mono']}"; font-size: 13px; background: {t['rail']}; }}
-QPushButton {{ background: {t['raised']}; border: 1px solid {t['line']}; border-radius: 6px; padding: 7px 14px; }}
-QPushButton:hover {{ border-color: {t['dim']}; }}
+QPushButton {{ background: {t['raised']}; border: 1px solid {t['line']}; border-radius: 10px; padding: 7px 14px; }}
+QPushButton:hover {{ border-color: {t['pink']}; }}
+QPushButton:checked {{ border-color: {t['teto']}; background: rgba(238, 58, 95, 0.18); }}
 QPushButton:disabled {{ color: {t['faint']}; border-color: {t['panel']}; }}
-QPushButton#primary {{ background: {t['teto']}; border-color: {t['teto']}; color: white; font-weight: 600; }}
-QPushButton#primary:disabled {{ background: {t['raised']}; border-color: {t['line']}; color: {t['faint']}; }}
+QPushButton#primary {{ background: {pinkish}; border: none; color: white; font-weight: 700; }}
+QPushButton#primary:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff4d70, stop:1 #ff7ab4); }}
+QPushButton#primary:disabled {{ background: {t['raised']}; border: 1px solid {t['line']}; color: {t['faint']}; }}
 QPushButton#chip {{ background: transparent; border: 1px solid {t['line']}; border-radius: 13px; padding: 3px 11px;
     color: {t['dim']}; font-size: 13px; }}
-QPushButton#chip:hover {{ color: {t['text']}; border-color: {t['dim']}; }}
-QPushButton[voice="true"] {{ text-align: left; padding: 8px 14px; border-radius: 4px; background: {t['panel']};
+QPushButton#chip:hover {{ color: {t['text']}; border-color: {t['pink']}; background: rgba(255, 95, 162, 0.10); }}
+QPushButton[voice="true"] {{ text-align: left; padding: 8px 14px; border-radius: 8px; background: {t['panel']};
     color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 16px; }}{voices}
 QListWidget {{ padding: 4px; }}
-QListWidget::item {{ padding: 7px 8px; border-radius: 4px; }}
-QListWidget::item:selected {{ background: {t['raised']}; color: {t['text']}; }}
+QListWidget::item {{ padding: 7px 8px; border-radius: 8px; }}
+QListWidget::item:selected {{ background: rgba(238, 58, 95, 0.25); color: {t['text']}; }}
+QListWidget::item:hover:!selected {{ background: {t['raised']}; }}
 QHeaderView::section {{ background: {t['rail']}; color: {t['dim']}; border: none; padding: 6px; }}
 QTableWidget {{ gridline-color: {t['line']}; }}
 QCheckBox {{ spacing: 8px; }}
-QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 4px;
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 5px;
     background: {t['bg']}; }}
-QCheckBox::indicator:hover {{ border-color: {t['text']}; }}
-QCheckBox::indicator:checked {{ background: {t['ok']}; border-color: {t['ok']}; }}
+QCheckBox::indicator:hover {{ border-color: {t['pink']}; }}
+QCheckBox::indicator:checked {{ background: {t['teto']}; border-color: {t['teto']}; }}
 QCheckBox::indicator:unchecked:disabled {{ border-color: {t['line']}; background: {t['panel']}; }}
 QCheckBox::indicator:checked:disabled {{ background: {t['faint']}; border-color: {t['faint']}; }}
-QTableWidget::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 3px;
+QTableWidget::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 4px;
     background: {t['panel']}; }}
-QTableWidget::indicator:checked {{ background: {t['ok']}; border-color: {t['ok']}; }}
-QTabWidget::pane {{ border: 1px solid {t['line']}; border-radius: 6px; top: -1px; }}
+QTableWidget::indicator:checked {{ background: {t['teto']}; border-color: {t['teto']}; }}
+QTabWidget::pane {{ border: 1px solid {t['line']}; border-radius: 10px; top: -1px; }}
 QTabBar::tab {{ background: {t['rail']}; color: {t['dim']}; padding: 8px 18px; border: 1px solid {t['line']};
-    border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px; }}
-QTabBar::tab:selected {{ background: {t['panel']}; color: {t['text']}; }}
-QToolTip {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['line']}; }}
+    border-bottom: none; border-top-left-radius: 10px; border-top-right-radius: 10px; margin-right: 2px; }}
+QTabBar::tab:selected {{ background: {t['panel']}; color: {t['text']}; border-top: 2px solid {t['pink']}; }}
+QToolTip {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['pink']}; border-radius: 6px; }}
 QFrame#divider {{ background: {t['line']}; margin: 0 16px; }}
 QScrollBar:vertical {{ background: transparent; width: 11px; margin: 2px 1px 2px 0; border: none; }}
 QScrollBar:horizontal {{ background: transparent; height: 11px; margin: 0 2px 1px 2px; border: none; }}
 QScrollBar::handle:vertical {{ background: {t['line']}; border-radius: 4px; min-height: 32px; margin: 0 2px; }}
 QScrollBar::handle:horizontal {{ background: {t['line']}; border-radius: 4px; min-width: 32px; margin: 2px 0; }}
-QScrollBar::handle:hover {{ background: {t['faint']}; }}
+QScrollBar::handle:hover {{ background: {t['teto']}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; background: none; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 QComboBox QAbstractItemView {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['line']};
-    selection-background-color: #4a3a52; outline: none; padding: 4px; }}
+    selection-background-color: #6a2a48; outline: none; padding: 4px; }}
+QFrame#hero {{ border-radius: 22px; border: 1px solid rgba(255, 95, 162, 0.35);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4a1530, stop:0.55 #331427, stop:1 #1f1420); }}
+QFrame#hero QLabel, QFrame#hero QWidget {{ background: transparent; }}
+QLabel#heroHello {{ font-family: "{fonts['display']}"; font-size: 30px; font-weight: 700; color: #ffffff; }}
+QLabel#heroState {{ color: {t['blush']}; font-size: 14px; font-weight: 600; }}
+QLabel#heroQuip {{ color: {t['text']}; font-size: 16px; font-style: italic; }}
+QPushButton#heroButton {{ background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #ffffff; }}
+QPushButton#heroButton:hover {{ background: rgba(255, 95, 162, 0.22); border-color: {t['pink']}; }}
+QFrame#hero QPushButton#primary {{ background: {pinkish}; border: none; padding: 8px 18px; }}
+QFrame#hero QPushButton#primary:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff4d70, stop:1 #ff7ab4); }}
+QFrame#statCard {{ background: {t['panel']}; border: 1px solid {t['line']}; border-radius: 16px; }}
+QFrame#statCard:hover {{ border-color: {t['pink']}; background: {t['raised']}; }}
+QFrame#statCard[tone="on"] {{ border-color: rgba(238, 58, 95, 0.75); }}
+QFrame#statCard[tone="busy"] {{ border-color: rgba(60, 196, 184, 0.75); }}
+QFrame#statCard[tone="alert"] {{ border-color: #ff4d5e; background: rgba(255, 77, 94, 0.12); }}
+QFrame#statCard QLabel {{ background: transparent; }}
+QLabel#statTitle {{ color: {t['faint']}; font-size: 11px; font-weight: 700; }}
+QLabel#statValue {{ font-family: "{fonts['display']}"; font-size: 24px; font-weight: 700; color: {t['text']}; }}
+QLabel#statDetail {{ color: {t['dim']}; font-size: 12px; }}
+QLabel#recent {{ color: {t['dim']}; font-family: "{fonts['mono']}"; font-size: 13px; }}
 """
 
 
@@ -366,11 +415,15 @@ class MainWindow(QMainWindow):
         self._notifications_filling = False
         self.fonts = choose_fonts()
         self.log_lines = []  # the transcript as plain text (Copy log)
+        self.images = gui_core.theme_images()  # data/theme: her pictures for each mood ({} when there are none)
+        self._hearing = False  # "hey Teto" was heard and she waits for the command
+        self._mood = None  # the last state shown by the orb and the Home page
         self.setWindowTitle("Teto 2.0")
         self.resize(1180, 760)
         self.setMinimumSize(920, 600)
 
         self.pages = QStackedWidget()
+        self.pages.addWidget(self._home_page())
         self.pages.addWidget(self._chat_page())
         self.pages.addWidget(self._jobs_page())
         self.pages.addWidget(self._memory_page())
@@ -401,10 +454,14 @@ class MainWindow(QMainWindow):
 
         self.mode_buttons.get(self.mode_now, self.mode_buttons["auto"]).setChecked(True)
         self._show_voice(getattr(session, "current", "teto"), self.mode_now)
-        self.show_page("Chat")
+        self.show_page("Home")
         self.inbox_clock.start()
         signals.event.connect(self.on_event)
         self.add_line("(Enter sends, Shift+Enter makes a new line. The chips below put a command in the box.)")
+        self.refresh_mood()
+        icon_picture = self.images.get("icon") or self.images.get("idle")
+        if icon_picture is not None:
+            self.setWindowIcon(QIcon(str(icon_picture)))
 
     # -- the rail ------------------------------------------------------------------------------------
     def _rail(self):
@@ -414,8 +471,39 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(rail)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(_label("Teto 2.0", "brand"))
-        layout.addWidget(_label("on Dawid's PC", "brandsub"))
+        top = QWidget()
+        top.setObjectName("railTop")
+        brand = QHBoxLayout(top)
+        brand.setContentsMargins(14, 16, 12, 12)
+        brand.setSpacing(10)
+        self.avatar = gui_home.Mascot(46, bob=False, round_frame=True)
+        self.avatar.set_image(gui_core.mood_image(self.images, "idle"))
+        brand.addWidget(self.avatar)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        title = _label(f'Teto <span style="color:{THEME["pink"]}">2.0</span>', "brand")
+        title.setTextFormat(Qt.TextFormat.RichText)
+        names.addWidget(title)
+        names.addWidget(_label("on Dawid's PC", "brandsub"))
+        brand.addLayout(names, 1)
+        layout.addWidget(top)
+        orb_row = QFrame()
+        orb_row.setObjectName("orbRow")
+        row = QHBoxLayout(orb_row)
+        row.setContentsMargins(8, 6, 10, 6)
+        row.setSpacing(8)
+        self.orb = gui_home.Orb(30)
+        row.addWidget(self.orb)
+        words = QVBoxLayout()
+        words.setSpacing(0)
+        self.orb_text = _label("", "orbText")
+        self.orb_detail = _label("", "orbDetail")
+        words.addWidget(self.orb_text)
+        words.addWidget(self.orb_detail)
+        row.addLayout(words, 1)
+        orb_row.setToolTip("What Teto is doing right now")
+        layout.addWidget(orb_row)
+        layout.addSpacing(12)
         self.nav = {}
         group = QButtonGroup(rail)
         for name in PAGES:
@@ -484,6 +572,40 @@ class MainWindow(QMainWindow):
         if stopped:
             titles = ", ".join(gui_core.JOB_BY_ID[j].title for j in stopped)
             self.add_line(f"(stopped the jobs: {titles})", "note")
+
+    # -- home page and the orb -------------------------------------------------------------------------
+    def _home_page(self):
+        self.home = gui_home.HomePage(open_page=self.open_from_home, toggle_voice=self.voice_from_home)
+        return self.home
+
+    def open_from_home(self, name):
+        self.show_page(name)
+        if name == "Chat":
+            self.prompt.setFocus()
+
+    def voice_from_home(self, *_):
+        """The Home page's Start/Stop listening: exactly the Chat page's Voice button."""
+        self.voice_button.click()
+
+    def refresh_mood(self):
+        """What Teto is doing now (gui_core.teto_state), shown by the orb, the Home page and her picture."""
+        if not hasattr(self, "orb"):
+            return None  # the window is still being built (the rail comes after the pages)
+        voice_on = self.voice_button.isChecked()
+        jobs = len(self.runner.running())
+        state = gui_core.teto_state(voice_on=voice_on, hearing=self._hearing and voice_on,
+                                    busy=getattr(self, "_busy_since", None) is not None, speaking=self._speaking, jobs=jobs,
+                                    unread=self._unread)  # fmt: skip
+        color = STATE_COLORS[state]
+        label, detail = gui_core.state_text(state, jobs=jobs, unread=self._unread)
+        self.orb.set_state(state, color)
+        self.orb_text.setText(label)
+        self.orb_detail.setText(detail)
+        model = self.status.text().removeprefix("Loaded model:").strip()
+        self.home.show_state(state, color, jobs=jobs, unread=self._unread, voice_on=voice_on, model=model,
+                             hour=time.localtime().tm_hour, picture=gui_core.mood_image(self.images, state))  # fmt: skip
+        self._mood = state
+        return state
 
     # -- chat page -----------------------------------------------------------------------------------
     def _chat_page(self):
@@ -588,6 +710,8 @@ class MainWindow(QMainWindow):
         kind = kind or gui_core.classify(line)
         self.log_lines.append(line)
         self.transcript.append(gui_core.render_line(line, kind, COLORS, self.fonts["display"]))
+        if kind != "note" and hasattr(self, "home"):
+            self.home.show_recent(self.log_lines[-40:])
 
     def log_text(self):
         return "\n".join(self.log_lines)
@@ -651,6 +775,7 @@ class MainWindow(QMainWindow):
         if not self.speaker.say(text) and self._speaking:
             self._speaking = False  # nothing to say after cleaning (all smileys, say): listen again
             self.voice.send("unmute")
+        self.refresh_mood()
 
     def _stop_speech(self):
         """End the talking (if any) and give the microphone back."""
@@ -658,6 +783,7 @@ class MainWindow(QMainWindow):
         self._speaking = False
         if was:
             self.voice.send("unmute")
+        self.refresh_mood()
 
     def start_rvc(self):
         """Load her real voice in the background (about half a minute); until then she uses the plain voice."""
@@ -762,6 +888,7 @@ class MainWindow(QMainWindow):
             return  # a late report from speech that was stopped or replaced
         self._speaking = False
         self.voice.send("unmute")
+        self.refresh_mood()
         if event.get("event") == "error":
             message = str(event.get("message", "unknown problem"))
             if message != self._speech_error:
@@ -792,14 +919,24 @@ class MainWindow(QMainWindow):
             return
         self.voice_button.setText("Voice: starting...")
         self.voice_state.setText("starting the listener...")
+        self.refresh_mood()
 
     def _voice_off(self):
         self.voice_button.setChecked(False)
         self.voice_button.setText("Voice: off")
         self.voice_state.setText("")
+        self._hearing = False
+        self.refresh_mood()
 
     def on_voice(self, event):
         """What the listener process reports (voice_core events). The microphone's raw words never get here."""
+        self._on_voice(event)
+        hearing = event.get("event") in ("wake", "listening") and self.voice_button.isChecked()
+        if hearing != self._hearing or event.get("event") in ("ready", "command"):
+            self._hearing = hearing
+            self.refresh_mood()
+
+    def _on_voice(self, event):
         kind = event.get("event")
         if kind == "exit":
             if event.get("current", True) and self.voice_button.isChecked():
@@ -1049,6 +1186,7 @@ class MainWindow(QMainWindow):
         count = len(self.runner.running())
         self.nav["Jobs"].setText(f"Jobs   {count} running" if count else "Jobs")
         self._update_clock()
+        self.refresh_mood()
         if running:
             view.state.setText("Running")
 
@@ -1299,6 +1437,7 @@ class MainWindow(QMainWindow):
             "Nothing yet. When Teto promises a friend to tell you something, it appears here.")  # fmt: skip
         self.show_notification_details()
         self.style_alert()
+        self.refresh_mood()
 
     def selected_notification_ids(self):
         rows = {index.row() for index in self.notification_table.selectedIndexes()}
@@ -1905,6 +2044,7 @@ class MainWindow(QMainWindow):
             self._show_voice(state["persona"], self.mode_now)
         if state["status"] is not None:
             self.status.setText(f"Loaded model: {state['status']}")
+        self.refresh_mood()
         if not busy:
             self.prompt.setFocus()
 

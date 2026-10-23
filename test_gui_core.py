@@ -551,3 +551,68 @@ class BackgroundTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HomeStateTests(unittest.TestCase):
+    """The orb and the Home page (Dawid 2026-10-23): one state, strongest first, and her picture for it."""
+
+    def test_the_strongest_state_wins(self):
+        st = gui_core.teto_state
+        self.assertEqual(st(), "idle")
+        self.assertEqual(st(voice_on=True), "ready")
+        self.assertEqual(st(voice_on=True, unread=2), "alert")
+        self.assertEqual(st(voice_on=True, unread=2, jobs=1), "working")
+        self.assertEqual(st(voice_on=True, unread=2, jobs=1, busy=True), "thinking")
+        self.assertEqual(st(voice_on=True, busy=True, hearing=True), "listening")
+        self.assertEqual(st(voice_on=True, busy=True, hearing=True, speaking=True), "speaking")
+        self.assertEqual(set(gui_core.STATES), {"speaking", "listening", "thinking", "working", "alert", "ready", "idle"})
+
+    def test_every_state_has_words(self):
+        for state in gui_core.STATES:
+            with self.subTest(state):
+                label, detail = gui_core.state_text(state, jobs=2, unread=1)
+                self.assertTrue(label and detail)
+                self.assertTrue(gui_core.quip(state))
+        self.assertEqual(gui_core.state_text("working", jobs=1)[1], "1 job running")
+        self.assertEqual(gui_core.state_text("alert", unread=3)[1], "3 notifications for you")
+
+    def test_quips_take_turns(self):
+        lines = {gui_core.quip("idle", turn) for turn in range(6)}
+        self.assertGreater(len(lines), 1)
+
+    def test_theme_images_finds_pictures_only(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("Idle.PNG", "thinking.jpg", "notes.txt", "playful.webp"):
+                (Path(folder) / name).write_bytes(b"x")
+            (Path(folder) / "sub.png").mkdir()
+            found = gui_core.theme_images(folder)
+            self.assertEqual(sorted(found), ["idle", "playful", "thinking"])
+        self.assertEqual(gui_core.theme_images("/no/such/folder"), {})
+
+    def test_each_state_falls_back_to_a_picture_that_fits(self):
+        pics = {"idle": "i", "thinking": "t", "playful": "p"}
+        self.assertEqual(gui_core.mood_image(pics, "idle"), "i")
+        self.assertEqual(gui_core.mood_image(pics, "thinking"), "t")
+        self.assertEqual(gui_core.mood_image(pics, "working"), "t")
+        self.assertEqual(gui_core.mood_image(pics, "listening"), "p")
+        self.assertEqual(gui_core.mood_image(pics, "alert"), "p")
+        self.assertEqual(gui_core.mood_image(pics, "speaking"), "i")
+        self.assertEqual(gui_core.mood_image({"bread": "b"}, "speaking"), "b")  # any picture beats none
+        self.assertIsNone(gui_core.mood_image({}, "idle"))
+
+    def test_greeting_follows_the_clock(self):
+        self.assertEqual(gui_core.greeting(3), "Still up, Dawid?")
+        self.assertEqual(gui_core.greeting(9), "Good morning, Dawid")
+        self.assertEqual(gui_core.greeting(15), "Good afternoon, Dawid")
+        self.assertEqual(gui_core.greeting(21), "Good evening, Dawid")
+
+    def test_recent_lines_skip_notes_and_trim(self):
+        lines = ["You > hi", "(loading teto...)", "Teto > " + "x" * 300, "", "[done] opened notepad"]
+        shown = gui_core.recent_lines(lines, count=5, width=40)
+        self.assertEqual(shown[0], "You > hi")
+        self.assertEqual(len(shown), 3)
+        self.assertTrue(shown[1].endswith("…") and len(shown[1]) == 40)
+        self.assertEqual(gui_core.recent_lines(lines, count=1), ["[done] opened notepad"])

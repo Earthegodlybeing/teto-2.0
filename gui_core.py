@@ -604,3 +604,105 @@ def pick_font(candidates, available):
         if name.casefold() in have:
             return have[name.casefold()]
     return candidates[-1]
+
+
+# -- Home page and the status orb: what Teto is doing right now -----------------------------------------
+# Dawid 2026-10-23: "remake the gui so it looks better", Teto-themed, with a Home page and a status orb, using his
+# own reference pictures. The pictures are HIS files in data/theme/ (git-ignored: fan art is not ours to commit);
+# without them the window draws a plain heart instead.
+THEME_DIR = HERE / "data" / "theme"
+IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
+STATES = ("speaking", "listening", "thinking", "working", "alert", "ready", "idle")  # strongest first
+_MOODS = {  # which picture each state shows: the first name found in data/theme wins
+    "speaking": ("speaking", "happy", "idle"),
+    "listening": ("listening", "playful", "idle"),
+    "thinking": ("thinking", "idle"),
+    "working": ("working", "thinking", "idle"),
+    "alert": ("alert", "playful", "idle"),
+    "ready": ("ready", "happy", "idle"),
+    "idle": ("idle",),
+}
+_QUIPS = {  # Teto's own little lines on the Home page (written for this window)
+    "speaking": ("Shh, I'm talking.", "Listen closely, this is the good part."),
+    "listening": ("I'm all ears. Well, all drills.", "Go on, I'm listening :)"),
+    "thinking": ("Hold on, my two brain cells are arguing.", "Thinking... don't rush a genius."),
+    "working": ("Jobs running. I'm basically a CEO now.", "Busy busy. Bread break later."),
+    "alert": ("Psst! Your friends left messages for you.", "Somebody wants you. Check the bell."),
+    "ready": ('Ears on. Say "hey Teto" and make it interesting.', "Waiting for my cue, boss."),
+    "idle": ("Bread first. Then world domination.", "Not idle. Buffering cuteness.",
+             "Poke me with a command, I dare you."),
+}
+
+
+def teto_state(*, voice_on=False, hearing=False, busy=False, speaking=False, jobs=0, unread=0):
+    """One word for what Teto is doing (STATES, strongest first): talking beats listening beats thinking..."""
+    if speaking:
+        return "speaking"
+    if hearing:
+        return "listening"
+    if busy:
+        return "thinking"
+    if jobs:
+        return "working"
+    if unread:
+        return "alert"
+    return "ready" if voice_on else "idle"
+
+
+def state_text(state, *, jobs=0, unread=0):
+    """(short label, one line of detail) for the orb and the Home page."""
+    jobs_word = f"{jobs} job{'s' if jobs != 1 else ''}"
+    return {
+        "speaking": ("Talking", "reading her answer aloud"),
+        "listening": ("Listening", "say your command"),
+        "thinking": ("Thinking", "working on your request"),
+        "working": ("Working", f"{jobs_word} running"),
+        "alert": ("Something new", f"{unread} notification{'s' if unread != 1 else ''} for you"),
+        "ready": ("Ready", 'say "hey Teto"'),
+        "idle": ("Idle", "voice is off"),
+    }.get(state, ("Idle", ""))
+
+
+def theme_images(folder=THEME_DIR):
+    """{name without extension, lower case: path} for the pictures in data/theme ({} when there is none)."""
+    try:
+        files = sorted(Path(folder).iterdir())
+    except OSError:
+        return {}
+    found = {}
+    for path in files:
+        if path.is_file() and path.suffix.lower() in IMAGE_TYPES:
+            found.setdefault(path.stem.lower(), path)
+    return found
+
+
+def mood_image(images, state):
+    """The picture for a state: its own, else the next mood that fits, else any picture, else None."""
+    for name in _MOODS.get(state, ("idle",)):
+        if name in images:
+            return images[name]
+    return next(iter(images.values()), None)
+
+
+def greeting(hour, name="Dawid"):
+    if hour < 5:
+        return f"Still up, {name}?"
+    if hour < 12:
+        return f"Good morning, {name}"
+    if hour < 18:
+        return f"Good afternoon, {name}"
+    return f"Good evening, {name}"
+
+
+def quip(state, turn=0):
+    """One of Teto's lines for this state (turn picks which, so it changes now and then)."""
+    lines = _QUIPS.get(state, _QUIPS["idle"])
+    return lines[turn % len(lines)]
+
+
+def recent_lines(lines, count=5, width=110):
+    """The last chat lines worth showing on the Home page (who said what, no notes), newest last."""
+    picked = [line for line in lines if line.strip() and classify(line) in ("teto", "miku", "neru", "plain", "ok", "fail")
+              and not line.startswith("(")]  # fmt: skip
+    picked = [" ".join(line.split()) for line in picked[-count:]]
+    return [line if len(line) <= width else line[: width - 1].rstrip() + "…" for line in picked]

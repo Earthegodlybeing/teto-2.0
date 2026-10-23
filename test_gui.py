@@ -890,9 +890,9 @@ class AIStacksPageTests(unittest.TestCase):
                 return
         self.fail(f"task #{number} is not in the table")
 
-    def test_it_is_the_fifth_page_with_its_own_button(self):
+    def test_it_is_the_sixth_page_with_its_own_button(self):
         window = self.make()
-        self.assertEqual(gui.PAGES[4], "AI Stacks")
+        self.assertEqual(gui.PAGES[5], "AI Stacks")
         window.nav["AI Stacks"].click()
         self.assertEqual(window.pages.currentIndex(), gui.PAGES.index("AI Stacks"))
         self.assertEqual([window.stack_tabs.tabText(i) for i in range(4)], ["Pipeline", "Models", "Routing", "Approvals"])
@@ -1315,6 +1315,129 @@ class RailIconTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         for name in gui.PAGES:
             self.assertFalse(window.nav[name].icon().isNull(), name)
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class HomePageTests(unittest.TestCase):
+    """The Home page and the status orb (Dawid 2026-10-23: Teto-themed, with a Home page and a status orb)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, store=None, images=None):
+        runner = FakeRunner()
+        with mock.patch.object(gui.gui_core, "theme_images", return_value=images or {}):
+            window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=runner, voice=FakeVoice(),
+                                    play=lambda: None, speaker=FakeSpeaker(),
+                                    notification_store=store or notifications.Store(None))  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window, runner
+
+    def test_the_window_opens_on_home(self):
+        window, _ = self.make()
+        self.assertEqual(gui.PAGES[0], "Home")
+        self.assertEqual(window.pages.currentIndex(), 0)
+        self.assertTrue(window.nav["Home"].isChecked())
+        self.assertEqual(window.orb.state, "idle")
+        self.assertEqual(window.orb_text.text(), "Idle")
+        self.assertTrue(window.home.hello.text().endswith(("Dawid", "Dawid?")))
+
+    def test_the_orb_follows_what_she_does(self):
+        window, runner = self.make()
+        window.home.voice_button.click()  # Start listening on Home = the Voice button
+        self.assertTrue(window.voice_button.isChecked())
+        self.assertEqual(window.voice.started, 1)
+        window.on_voice({"event": "ready", "device": "mic"})
+        self.assertEqual(window.orb.state, "ready")
+        self.assertEqual(window.home.voice_button.text(), "Stop listening")
+        window.on_voice({"event": "wake"})
+        self.assertEqual(window.orb.state, "listening")
+        self.assertEqual(window.home.cards["Voice"].value.text(), "Listening")
+        window.on_voice({"event": "command", "text": "hello"})
+        self.assertEqual(window.orb.state, "ready")  # (the fake engine never says it is busy)
+        window.on_event("state", {"busy": True, "persona": "teto", "status": None})
+        self.assertEqual(window.orb.state, "thinking")
+        window.on_event("state", {"busy": False, "persona": "teto", "status": "gemma"})
+        self.assertEqual(window.orb.state, "ready")
+        self.assertEqual(window.home.cards["Brain"].value.text(), "gemma")
+        runner.live.add("whatsapp")
+        window._job_running("whatsapp", True)
+        self.assertEqual(window.orb.state, "working")
+        self.assertEqual(window.home.cards["Jobs"].value.text(), "1")
+        runner.live.clear()
+        window._job_running("whatsapp", False)
+        window.toggle_voice(False)
+        self.assertEqual(window.orb.state, "idle")
+
+    def test_unread_notifications_turn_the_orb_red(self):
+        store = notifications.Store(None)
+        window, _ = self.make(store)
+        store.add("Instagram", "Anna", "tell Dawid hi", "Sure, I'll tell him", "Anna says hi")
+        window.refresh_notifications()
+        self.assertEqual(window.orb.state, "alert")
+        self.assertEqual(window.home.cards["Notifications"].value.text(), "1")
+        self.assertEqual(window.home.cards["Notifications"].property("tone"), "alert")
+
+    def test_talking_shows_on_the_orb(self):
+        window, _ = self.make()
+        window.say_aloud("hello")
+        self.assertEqual(window.orb.state, "speaking")
+        window._stop_speech()
+        self.assertEqual(window.orb.state, "idle")
+
+    def test_the_cards_open_their_pages(self):
+        window, _ = self.make()
+        for card, page in (("Jobs", "Jobs"), ("Notifications", "Notifications"), ("Brain", "Models"), ("Voice", "Chat")):
+            with self.subTest(card):
+                window.show_page("Home")
+                window.home.cards[card].clicked.emit()
+                self.assertEqual(gui.PAGES[window.pages.currentIndex()], page)
+        window.show_page("Home")
+        window.home.chat_button.click()
+        self.assertEqual(gui.PAGES[window.pages.currentIndex()], "Chat")
+
+    def test_the_latest_chat_lines_show_on_home(self):
+        window, _ = self.make()
+        self.assertIn("Nothing yet", window.home.recent.text())
+        window.on_event("lines", ["Teto > hey there :)"])
+        window.on_event("notice", "(loading miku...)")
+        self.assertIn("Teto > hey there :)", window.home.recent.text())
+        self.assertNotIn("loading miku", window.home.recent.text())
+
+    def test_her_pictures_and_the_fallback_heart(self):
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtGui import QColor, QPixmap
+
+        with tempfile.TemporaryDirectory() as folder:
+            framed = QPixmap(64, 64)
+            framed.fill(QColor("#3cc4ec"))
+            framed.save(str(Path(folder) / "thinking.png"))
+            sticker = QPixmap(64, 64)
+            sticker.fill(QColor(0, 0, 0, 0))
+            sticker.save(str(Path(folder) / "idle.png"))
+            window, _ = self.make(images=gui.gui_core.theme_images(folder))
+            self.assertTrue(window.home.mascot.has_picture())
+            self.assertTrue(window.home.mascot._sticker)  # see-through corners: drawn as a sticker
+            window.on_event("state", {"busy": True, "persona": "teto", "status": None})
+            self.assertEqual(Path(window.home.mascot.path).name, "thinking.png")
+            self.assertFalse(window.home.mascot._sticker)  # a plain picture: in a rounded frame
+            self.assertFalse(window.home.mascot.grab().isNull())
+            self.assertFalse(window.avatar.grab().isNull())
+        empty, _ = self.make()
+        self.assertFalse(empty.home.mascot.has_picture())
+        self.assertFalse(empty.home.mascot.grab().isNull())  # the heart
+
+    def test_every_orb_state_draws(self):
+        orb = gui.gui_home.Orb(40)
+        self.addCleanup(orb.deleteLater)
+        for state, color in gui.STATE_COLORS.items():
+            with self.subTest(state):
+                orb.set_state(state, color)
+                image = orb.grab().toImage()
+                self.assertGreater(image.pixelColor(20, 20).alpha(), 0)  # the ball is in the middle
 
 
 def gui_engine(session):

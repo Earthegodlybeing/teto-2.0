@@ -81,7 +81,18 @@ def _notifications(painter):  # a bell
     painter.drawArc(QRectF(8.2, 15.2, 3.6, 2.8), 180 * 16, 180 * 16)
 
 
+def _home(painter):  # a little house with a heart in the door
+    painter.drawPolyline(QPolygonF([QPointF(2.5, 9.5), QPointF(10, 3), QPointF(17.5, 9.5)]))
+    painter.drawPolyline(QPolygonF([QPointF(4.5, 8), QPointF(4.5, 17), QPointF(15.5, 17), QPointF(15.5, 8)]))
+    heart = QPainterPath()
+    heart.moveTo(10, 14.6)
+    heart.cubicTo(6.8, 12.4, 7.4, 9.4, 10, 10.9)
+    heart.cubicTo(12.6, 9.4, 13.2, 12.4, 10, 14.6)
+    painter.drawPath(heart)
+
+
 DRAWINGS = {
+    "Home": _home,
     "Chat": _chat,
     "Jobs": _jobs,
     "Memory": _memory,

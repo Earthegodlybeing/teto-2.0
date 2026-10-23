@@ -6,7 +6,7 @@ Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (hea
     python -m unittest      # tests
     ruff check .            # lint
     python gui.py           # the window (dry run); python gui.py --live really acts
-                            # pages: Chat, Jobs (WhatsApp, Instagram, Messenger, Discord, AI meetups, checks), Memory, Models, AI Stacks, Notifications, Settings
+                            # pages: Home, Chat, Jobs (WhatsApp, Instagram, Messenger, Discord, AI meetups, checks), Memory, Models, AI Stacks, Notifications, Settings
     python main.py          # console version; --live really acts
     python wiki_eval.py --baseline   # success-rate test (see the file for --live)
 
@@ -19,6 +19,10 @@ Teto talks: the Speak button reads her answers aloud (plain Windows voice, confi
 Her real voice: the Windows voice is turned into the Teto voice by RVC (voice_models/teto.pth + teto.index, built once with `python setup_rvc.py`, config.SPEAK_RVC / RVC_*); the plain voice speaks whenever it is not ready. `.venv_rvc\Scripts\python rvc_worker.py --selftest --play` plays both so you can compare.
 Natural words: Kokoro (offline, English, built once with `python setup_kokoro.py`, config.SPEAK_KOKORO / KOKORO_*) speaks the sentence instead of the Windows voice, RVC makes it Teto; the Windows voice is the fallback. `.venv_kokoro\Scripts\python kokoro_worker.py --selftest --play` plays one sentence.
 See CLAUDE.md for the architecture and rules.
+Look: Teto-themed (gui_home.py). The Home page shows her picture, what she is doing (the status orb, also in the rail),
+voice, jobs, notifications and the loaded model. Her pictures are your own files in data/theme/ (git-ignored):
+idle.png, thinking.png, playful.png (also happy, listening, speaking, working, alert, ready; icon.png for the window
+icon); a picture with a see-through background is drawn as a sticker. No pictures: a plain heart.
 Settings page (settings.py, gui_settings.py): voice speed/volume/pitch, listening, safety, memory and limits; Save keeps them in data/settings.json and says when each one takes effect.
 
 Open any installed app by name (apps.py): "open spotify" starts it when no button called that is on screen; shells and admin tools ask first; /apps shows what Teto can start.
