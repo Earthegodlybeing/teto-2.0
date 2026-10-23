@@ -165,7 +165,7 @@ class Session:
             tag = "[done]" if report.ok else "[not done]"
             lines.append(f"{tag} {report.message}")
             if self.dry_run:
-                lines.append("(dry run: nothing was clicked or typed; use --live to act)")
+                lines.append("(dry run: nothing was clicked or typed; to act, switch the window to Live or start with --live)")
             return lines
         if not decision.text:  # a bare /miku or /neru just switches
             return lines or [f"({self.current.capitalize()} here.)"]

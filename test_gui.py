@@ -152,6 +152,10 @@ class FakeEngine:
         self.submitted.append(text)
         return self.accept
 
+    def set_live(self, live):
+        self.lives = [*getattr(self, "lives", []), live]
+        return getattr(self, "can_switch", True)
+
     def stop(self):
         self.stopped += 1
 
@@ -1438,6 +1442,136 @@ class HomePageTests(unittest.TestCase):
                 orb.set_state(state, color)
                 image = orb.grab().toImage()
                 self.assertGreater(image.pixelColor(20, 20).alpha(), 0)  # the ball is in the middle
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class LiveButtonTests(unittest.TestCase):
+    """Dry run / Live from the rail (Dawid 2026-10-23: "change into live mode button")."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, live=False):
+        engine = FakeEngine()
+        window = gui.MainWindow(engine, gui.Signals(), live=live, runner=FakeRunner(), voice=FakeVoice(),
+                                play=lambda: None, speaker=FakeSpeaker())  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window, engine
+
+    def test_going_live_asks_first(self):
+        window, engine = self.make()
+        self.assertEqual((window.mode.text(), window.windowTitle()), ("Dry run", "Teto 2.0"))
+        with mock.patch.object(gui, "ask_yes_no", return_value=True) as ask:
+            window.mode.click()
+        ask.assert_called_once()
+        self.assertTrue(window.live)
+        self.assertEqual(engine.lives, [True])
+        self.assertEqual(window.mode.text(), "Live")
+        self.assertEqual(window.mode.property("live"), "1")
+        self.assertIn("LIVE", window.windowTitle())
+        self.assertIn("Live: chat requests really click", window.log_text())
+
+    def test_saying_no_keeps_the_dry_run(self):
+        window, engine = self.make()
+        with mock.patch.object(gui, "ask_yes_no", return_value=False):
+            window.mode.click()
+        self.assertFalse(window.live)
+        self.assertFalse(window.mode.isChecked())
+        self.assertEqual(getattr(engine, "lives", []), [])
+
+    def test_back_to_dry_run_never_asks(self):
+        window, engine = self.make(live=True)
+        self.assertEqual(window.mode.text(), "Live")
+        with mock.patch.object(gui, "ask_yes_no", side_effect=AssertionError("must not ask")):
+            window.mode.click()
+        self.assertFalse(window.live)
+        self.assertEqual(engine.lives, [False])
+        self.assertEqual(window.mode.text(), "Dry run")
+
+    def test_not_while_she_works(self):
+        window, engine = self.make()
+        engine.can_switch = False
+        with mock.patch.object(gui, "ask_yes_no", return_value=True):
+            window.mode.click()
+        self.assertFalse(window.live)
+        self.assertEqual(window.mode.text(), "Dry run")
+        self.assertIn("still working on a request", window.log_text())
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class MicrophonePickerTests(unittest.TestCase):
+    """The microphone picker on the Chat page and in Settings (Dawid 2026-10-23: "change input device")."""
+
+    NAMES = ("Microphone (HD Pro Webcam C920", "Headset Microphone (Wave Link)")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        patcher = mock.patch.object(config, "VOICE_DEVICE", "C920")  # the saves below change config
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make(self):
+        voice = FakeVoice()
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=voice,
+                                play=lambda: None, speaker=FakeSpeaker(), settings_store=settings.Store(None))  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window, voice
+
+    def items(self, window):
+        return [window.mic_box.itemText(i) for i in range(window.mic_box.count())]
+
+    def test_before_the_list_arrives_it_shows_the_setting(self):
+        window, _ = self.make()
+        self.assertEqual(self.items(window), ["Windows default microphone", "C920"])
+        self.assertEqual(window.mic_box.currentText(), "C920")
+        window.find_microphones()  # no finder in this window: nothing runs
+        self.assertTrue(window.mic_refresh.isEnabled())
+
+    def test_the_list_fills_both_pickers_and_selects_what_the_setting_picks(self):
+        window, _ = self.make()
+        window.got_microphones(("ok", self.NAMES))
+        self.assertEqual(self.items(window), ["Windows default microphone", *self.NAMES])
+        self.assertEqual(window.mic_box.currentText(), self.NAMES[0])
+        box = window.settings_page.widgets["VOICE_DEVICE"]
+        self.assertEqual([box.itemText(i) for i in range(box.count())], list(self.NAMES))
+        self.assertEqual(box.text(), "C920")  # the saved text stays as it is
+
+    def test_choosing_one_saves_it_and_restarts_the_listener(self):
+        window, voice = self.make()
+        window.start_voice()
+        window.on_voice({"event": "ready", "device": "C920"})
+        window.got_microphones(("ok", self.NAMES))
+        window.mic_box.setCurrentIndex(2)
+        window.mic_box.activated.emit(2)
+        self.assertEqual(config.VOICE_DEVICE, self.NAMES[1])
+        self.assertEqual(window.settings_page.widgets["VOICE_DEVICE"].text(), self.NAMES[1])
+        self.assertEqual(voice.started, 2)  # off and on again with the new microphone
+        self.assertIn("--device", voice.args)
+        self.assertEqual(voice.args[voice.args.index("--device") + 1], self.NAMES[1])
+        self.assertIn("microphone: Headset", window.log_text())
+        window.mic_box.setCurrentIndex(0)
+        window.mic_box.activated.emit(0)  # the Windows default
+        self.assertIsNone(config.VOICE_DEVICE)
+        self.assertNotIn("--device", voice.args)
+
+    def test_choosing_what_is_already_used_does_nothing(self):
+        window, voice = self.make()
+        window.got_microphones(("ok", self.NAMES))
+        window.mic_box.activated.emit(1)  # the C920 the setting already picks
+        self.assertEqual(config.VOICE_DEVICE, "C920")
+        self.assertEqual(voice.started, 0)
+
+    def test_a_missing_microphone_is_marked_and_a_failed_search_is_said(self):
+        window, _ = self.make()
+        with mock.patch.object(config, "VOICE_DEVICE", "Blue Yeti"):
+            window.got_microphones(("ok", self.NAMES))
+            self.assertEqual(window.mic_box.currentText(), "Blue Yeti  (not found)")
+        window.got_microphones(["[error] the voice add-on is not installed yet"])
+        self.assertIn("(microphones: the voice add-on is not installed yet)", window.log_text())
 
 
 def gui_engine(session):

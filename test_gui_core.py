@@ -616,3 +616,83 @@ class HomeStateTests(unittest.TestCase):
         self.assertEqual(len(shown), 3)
         self.assertTrue(shown[1].endswith("…") and len(shown[1]) == 40)
         self.assertEqual(gui_core.recent_lines(lines, count=1), ["[done] opened notepad"])
+
+
+class LiveSwitchTests(unittest.TestCase):
+    """The Dry run / Live button (Dawid 2026-10-23): both flags flip together, never during a request."""
+
+    def test_set_live_flips_the_hands_and_the_session(self):
+        engine, _, hands, _, session = build()
+        hands.dry_run = session.dry_run = True
+        self.assertTrue(engine.set_live(True))
+        self.assertEqual((hands.dry_run, session.dry_run), (False, False))
+        self.assertTrue(engine.set_live(False))
+        self.assertEqual((hands.dry_run, session.dry_run), (True, True))
+
+    def test_not_while_a_request_runs(self):
+        release = threading.Event()
+        engine, rec, hands, _, _ = build(lambda t: (release.wait(3), ["done"])[1])
+        hands.dry_run = True
+        self.assertTrue(engine.submit("open notepad"))
+        try:
+            self.assertFalse(engine.set_live(True))
+            self.assertTrue(hands.dry_run)  # it keeps the mode it started with
+        finally:
+            release.set()
+            rec.wait_for("state", 2)
+
+
+class MicrophoneTests(unittest.TestCase):
+    """The microphone picker (Dawid 2026-10-23: "add the option to change input device")."""
+
+    LISTING = """{"index": 0, "name": "Microsoft Sound Mapper - Input", "api": "MME"}
+{"index": 1, "name": "Microphone (HD Pro Webcam C920", "api": "MME"}
+{"index": 2, "name": "Headset Microphone (Wave Link)", "api": "MME"}
+{"index": 5, "name": "Primary Sound Capture Driver", "api": "Windows DirectSound"}
+{"index": 6, "name": "Microphone (HD Pro Webcam C920)", "api": "Windows DirectSound"}
+{"index": 9, "name": "Microphone (HD Pro Webcam C920)", "api": "Windows WASAPI"}
+not json at all
+{"index": 1, "name": "Microphone (HD Pro Webcam C920", "api": "MME"}
+"""
+
+    def test_one_name_per_microphone_from_mme(self):
+        self.assertEqual(gui_core.parse_microphones(self.LISTING),
+                         ["Microphone (HD Pro Webcam C920", "Headset Microphone (Wave Link)"])  # fmt: skip
+
+    def test_without_mme_every_system_counts(self):
+        text = '{"index": 3, "name": "USB Mic", "api": "ALSA"}\n{"index": 4, "name": "USB  Mic", "api": "ALSA"}'
+        self.assertEqual(gui_core.parse_microphones(text), ["USB Mic"])
+        self.assertEqual(gui_core.parse_microphones(""), [])
+
+    def test_the_setting_picks_like_the_listener(self):
+        names = ["Microphone (HD Pro Webcam C920", "Headset Microphone (Wave Link)"]
+        self.assertEqual(gui_core.match_microphone(names, "c920"), names[0])
+        self.assertEqual(gui_core.match_microphone(names, "wave"), names[1])
+        self.assertIsNone(gui_core.match_microphone(names, "Blue Yeti"))
+        self.assertIsNone(gui_core.match_microphone(names, None))
+
+    def test_list_microphones_asks_the_voice_venv(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=self.LISTING)
+
+        with tempfile.TemporaryDirectory() as folder:
+            python = Path(folder) / "python.exe"
+            python.write_text("")
+            names = gui_core.list_microphones(folder, python=python, run=run)
+            self.assertEqual(len(names), 2)
+            self.assertEqual(seen[0][1:], [str(Path(folder) / "voice_worker.py"), "--list-microphones"])
+
+            def broken(cmd, **kw):
+                return subprocess.CompletedProcess(cmd, 1, stdout='@voice {"event": "error"}\nno sounddevice')
+
+            with self.assertRaisesRegex(RuntimeError, "no sounddevice"):
+                gui_core.list_microphones(folder, python=python, run=broken)
+        with self.assertRaisesRegex(RuntimeError, "setup_voice"):
+            gui_core.list_microphones("/no/such/place", python="/no/such/python")

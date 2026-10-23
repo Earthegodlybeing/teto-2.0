@@ -5,7 +5,7 @@ Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (hea
 
     python -m unittest      # tests
     ruff check .            # lint
-    python gui.py           # the window (dry run); python gui.py --live really acts
+    python gui.py           # the window (dry run); python gui.py --live really acts (or the Dry run / Live button in it)
                             # pages: Home, Chat, Jobs (WhatsApp, Instagram, Messenger, Discord, AI meetups, checks), Memory, Models, AI Stacks, Notifications, Settings
     python main.py          # console version; --live really acts
     python wiki_eval.py --baseline   # success-rate test (see the file for --live)
@@ -15,6 +15,7 @@ Browser tasks run in the separate "Teto browser" (tools/make_teto_browser_shortc
 Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no
 model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. Stop: Ctrl+Alt+Q.
 Voice: python setup_voice.py once (builds .venv_voice), then press Voice in the window and say "hey Teto" + a command.
+Microphone: the picker next to the voice status on the Chat page (or Settings > Microphone); a change restarts the listener.
 Teto talks: the Speak button reads her answers aloud (plain Windows voice, config.SPEAK_*); `python speech.py "hello"` tests it.
 Her real voice: the Windows voice is turned into the Teto voice by RVC (voice_models/teto.pth + teto.index, built once with `python setup_rvc.py`, config.SPEAK_RVC / RVC_*); the plain voice speaks whenever it is not ready. `.venv_rvc\Scripts\python rvc_worker.py --selftest --play` plays both so you can compare.
 Natural words: Kokoro (offline, English, built once with `python setup_kokoro.py`, config.SPEAK_KOKORO / KOKORO_*) speaks the sentence instead of the Windows voice, RVC makes it Teto; the Windows voice is the fallback. `.venv_kokoro\Scripts\python kokoro_worker.py --selftest --play` plays one sentence.

@@ -19,6 +19,7 @@ is already being generated cannot be interrupted (the HTTP call just finishes).
 import codecs
 import contextlib
 import html
+import json
 import os
 import queue
 import re
@@ -87,6 +88,17 @@ class Engine:
         """Update the status bar in the background (no-op while a request is running)."""
         if self._busy.acquire(blocking=False):
             threading.Thread(target=self._run, args=(None,), daemon=True).start()
+
+    def set_live(self, live):
+        """Switch between Live (chat requests really click and type) and Dry run (they only describe) while the
+        window runs (Dawid 2026-10-23: a Live button). False while a request is running: it keeps the mode it
+        started with, and the switch waits until it is done or stopped."""
+        if self.busy:
+            return False
+        self.hands.dry_run = not live
+        if hasattr(self.session, "dry_run"):
+            self.session.dry_run = not live
+        return True
 
     def stop(self):
         self.hands.abort()
@@ -706,3 +718,57 @@ def recent_lines(lines, count=5, width=110):
               and not line.startswith("(")]  # fmt: skip
     picked = [" ".join(line.split()) for line in picked[-count:]]
     return [line if len(line) <= width else line[: width - 1].rstrip() + "…" for line in picked]
+
+
+# -- microphones: the picker on the Chat page and in Settings (Dawid 2026-10-23: "change input device") ----------
+_MIC_ALIASES = ("microsoft sound mapper", "primary sound capture driver")  # Windows' names for "the default one"
+
+
+def parse_microphones(text):
+    """The microphone names in voice_worker.py --list-microphones output, once each. Windows lists every microphone
+    under several sound systems (MME, DirectSound, WASAPI, WDM-KS); the MME copy is kept when there is one, because
+    the listener takes the FIRST device whose name contains the setting, and that is the MME one (it opens at any
+    sample rate). Windows' own "default" aliases are left out (the picker has its own "Windows default")."""
+    found = []
+    for line in text.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            found.append(item)
+    if any(item.get("api") == "MME" for item in found):
+        found = [item for item in found if item.get("api") == "MME"]
+    names = []
+    for item in found:
+        name = " ".join(item["name"].split())
+        if name and not name.lower().startswith(_MIC_ALIASES) and name not in names:
+            names.append(name)
+    return names
+
+
+def list_microphones(root=HERE, *, python=None, run=subprocess.run, timeout=30):
+    """The microphones of this PC (asks the voice venv, which has the sound package). RuntimeError when it cannot."""
+    python = Path(python) if python else voice_core.voice_python(root)
+    if not python.exists():
+        raise RuntimeError("the voice add-on is not installed yet: run  python setup_voice.py  once")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        done = run([str(python), str(Path(root) / "voice_worker.py"), "--list-microphones"], cwd=str(root),
+                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                   creationflags=flags)  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"could not ask for the microphones: {exc}") from exc
+    names = parse_microphones(done.stdout or "")
+    if done.returncode != 0 and not names:
+        tail = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
+        raise RuntimeError(f"could not list the microphones (code {done.returncode}): {tail[-1] if tail else 'no message'}")
+    return names
+
+
+def match_microphone(names, wanted):
+    """The listed name that the setting (part of a name, like "C920", or None) picks, like the listener does."""
+    if not wanted:
+        return None
+    wanted = str(wanted).lower()
+    return next((name for name in names if wanted in name.lower()), None)

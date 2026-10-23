@@ -257,6 +257,12 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none;
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 QComboBox QAbstractItemView {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['line']};
     selection-background-color: #6a2a48; outline: none; padding: 4px; }}
+QPushButton#modeButton {{ text-align: left; margin: 0 12px; padding: 7px 12px; border-radius: 10px; font-weight: 700;
+    color: {t['ok']}; background: rgba(100, 201, 139, 0.10); border: 1px solid rgba(100, 201, 139, 0.45); }}
+QPushButton#modeButton:hover {{ background: rgba(100, 201, 139, 0.20); }}
+QPushButton#modeButton[live="1"] {{ color: #ffffff; background: rgba(240, 90, 60, 0.32); border-color: #f0605a; }}
+QPushButton#modeButton[live="1"]:hover {{ background: rgba(240, 90, 60, 0.45); }}
+QComboBox#micBox {{ padding: 3px 8px; font-size: 12px; border-radius: 8px; }}
 QFrame#hero {{ border-radius: 22px; border: 1px solid rgba(255, 95, 162, 0.35);
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4a1530, stop:0.55 #331427, stop:1 #1f1420); }}
 QFrame#hero QLabel, QFrame#hero QWidget {{ background: transparent; }}
@@ -379,7 +385,7 @@ class JobView:
 class MainWindow(QMainWindow):
     def __init__(self, engine, signals, *, live, runner=None, voice=None, play=None, speaker=None, rvc=None,
                  settings_store=None, make_rvc=None, kokoro=None, make_kokoro=None, chatterbox=None,
-                 make_chatterbox=None, notification_store=None):  # fmt: skip
+                 make_chatterbox=None, notification_store=None, microphones=None):  # fmt: skip
         super().__init__()
         self.engine = engine
         self.signals = signals
@@ -416,6 +422,8 @@ class MainWindow(QMainWindow):
         self.fonts = choose_fonts()
         self.log_lines = []  # the transcript as plain text (Copy log)
         self.images = gui_core.theme_images()  # data/theme: her pictures for each mood ({} when there are none)
+        self._list_microphones = microphones  # () -> [names] (gui_core.list_microphones), None: no picker list
+        self.microphones = []  # what it found last
         self._hearing = False  # "hey Teto" was heard and she waits for the command
         self._mood = None  # the last state shown by the orb and the Home page
         self.setWindowTitle("Teto 2.0")
@@ -522,12 +530,17 @@ class MainWindow(QMainWindow):
         divider.setFixedHeight(1)
         layout.addWidget(divider)
         layout.addSpacing(10)
-        self.mode = _label("Live" if self.live else "Dry run", "modeLive" if self.live else "modeDry")
-        self.mode.setToolTip("Live: chat requests really click and type. Dry run: they only describe. "
-                             "Jobs always act for real.")  # fmt: skip
+        self.mode = QPushButton()
+        self.mode.setObjectName("modeButton")
+        self.mode.setCheckable(True)
+        self.mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode.setToolTip("Click to switch. Live: chat requests really click and type (risky steps still ask). "
+                             "Dry run: they only describe. Jobs always act for real.")  # fmt: skip
+        self.mode.clicked.connect(self.toggle_live)
         layout.addWidget(self.mode)
-        layout.addWidget(_label("Chat requests really click and type." if self.live
-                                else "Chat requests only describe what they would do.", "railNote", wrap=True))  # fmt: skip
+        self.mode_note = _label("", "railNote", wrap=True)
+        layout.addWidget(self.mode_note)
+        self._show_mode()
         self.status = _label("Loaded model: ...", "railNote", wrap=True)
         layout.addWidget(self.status)
         self.stop_button = QPushButton("■  Stop everything")
@@ -562,6 +575,37 @@ class MainWindow(QMainWindow):
         if self.voice.stop() or self.voice_button.isChecked():
             self._voice_off()
             self.add_line("(voice listening is off)", "note")
+
+    # -- Dry run / Live (Dawid 2026-10-23: "change into live mode button") ------------------------------------
+    def toggle_live(self, *_):
+        """The mode button in the rail. Going Live asks first; going back to Dry run never does."""
+        wanted = not self.live
+        if wanted and not ask_yes_no(self, "Live mode", "Switch to Live?\n\nChat requests (\"open notepad\", "
+                                     "\"in opera, search ...\") will really click and type on this PC. Typing and "
+                                     "risky steps still ask you first, and Stop everything / Ctrl+Alt+Q stop her."):  # fmt: skip
+            self._show_mode()
+            return
+        setter = getattr(self.engine, "set_live", None)
+        if setter is not None and not setter(wanted):
+            self.add_line("(Teto is still working on a request: switch when she is done, or press Stop everything)",
+                          "note")  # fmt: skip
+            self._show_mode()
+            return
+        self.live = wanted
+        self._show_mode()
+        self.add_line("(Live: chat requests really click and type now)" if wanted else
+                      "(Dry run: chat requests only describe what they would do)", "note")  # fmt: skip
+
+    def _show_mode(self):
+        self.mode.setChecked(self.live)
+        self.mode.setText("Live" if self.live else "Dry run")
+        if self.mode.property("live") != ("1" if self.live else "0"):
+            self.mode.setProperty("live", "1" if self.live else "0")
+            self.mode.style().unpolish(self.mode)
+            self.mode.style().polish(self.mode)
+        self.mode_note.setText("Chat requests really click and type. Click to go back to Dry run." if self.live
+                               else "Chat requests only describe what they would do. Click to go Live.")  # fmt: skip
+        self.setWindowTitle("Teto 2.0  ·  LIVE" if self.live else "Teto 2.0")
 
     def _stop_actions(self):
         self.engine.stop()
@@ -661,6 +705,20 @@ class MainWindow(QMainWindow):
         status_row = QHBoxLayout()
         status_row.addWidget(self.busy, 1)
         status_row.addWidget(self.voice_state)
+        status_row.addSpacing(10)
+        self.mic_box = QComboBox()
+        self.mic_box.setObjectName("micBox")
+        self.mic_box.setMinimumWidth(230)
+        self.mic_box.setMaximumWidth(320)
+        self.mic_box.setToolTip('The microphone for "hey Teto" (saved like the Settings page; Voice restarts with it)')
+        self.mic_box.activated.connect(self.choose_microphone)
+        status_row.addWidget(self.mic_box)
+        self.mic_refresh = QPushButton("Find mics")
+        self.mic_refresh.setObjectName("chip")
+        self.mic_refresh.setToolTip("Look for microphones again (after you plug one in)")
+        self.mic_refresh.clicked.connect(self.find_microphones)
+        status_row.addWidget(self.mic_refresh)
+        self.fill_mic_box()
         layout.addLayout(status_row)
 
         bottom = QHBoxLayout()
@@ -971,6 +1029,63 @@ class MainWindow(QMainWindow):
         elif kind == "error":
             self._voice_off()
             self.add_line(f"[error] voice: {event.get('message', 'unknown problem')}")
+
+    def restart_voice(self):
+        """Voice off and on again, with the settings in config now (a new microphone, a new speech model)."""
+        self.voice.stop()
+        self._hearing = False
+        self.voice_button.setChecked(True)
+        self.toggle_voice(True)
+
+    # -- the microphone picker (Chat page; the Settings page has the same list) ----------------------------------
+    def find_microphones(self, *_):
+        """Ask the voice venv which microphones there are (in the background: it takes a second or two)."""
+        if self._list_microphones is None:
+            return
+        self.mic_refresh.setEnabled(False)
+        self.mic_refresh.setText("Looking...")
+        finder = self._list_microphones
+        gui_core.in_background(lambda: ("ok", finder()), self.signals.event.emit, "mics")
+
+    def got_microphones(self, payload):
+        self.mic_refresh.setEnabled(True)
+        self.mic_refresh.setText("Find mics")
+        if isinstance(payload, tuple) and payload[:1] == ("ok",):
+            self.microphones = list(payload[1])
+            self.fill_mic_box()
+            self.settings_page.set_microphones(self.microphones)
+            return
+        problem = str(payload[0] if payload else "unknown problem").removeprefix("[error] ")
+        self.add_line(f"(microphones: {problem})", "note")
+
+    def fill_mic_box(self):
+        """The picker: Windows default, every microphone found, and the saved one (marked when it is not found)."""
+        wanted = config.VOICE_DEVICE
+        chosen = gui_core.match_microphone(self.microphones, wanted)
+        box = self.mic_box
+        box.blockSignals(True)
+        try:
+            box.clear()
+            box.addItem("Windows default microphone", "")
+            for name in self.microphones:
+                box.addItem(name, name)
+            if wanted and chosen is None:
+                chosen = str(wanted)
+                box.addItem(f"{wanted}  (not found)" if self.microphones else chosen, chosen)
+            box.setCurrentIndex(max(0, box.findData(chosen or "")))
+        finally:
+            box.blockSignals(False)
+
+    def choose_microphone(self, index):
+        value = self.mic_box.itemData(index) or ""
+        current = config.VOICE_DEVICE or ""
+        if value == current or (value and gui_core.match_microphone([value], current) == value):
+            return  # what the setting picks already
+        if not self.settings_page.save_one("VOICE_DEVICE", value):
+            self.add_line(f"(the microphone was not saved: {self.settings_page.status.text()})", "note")
+            self.fill_mic_box()
+            return
+        self.add_line(f"(microphone: {value or 'the Windows default'})", "note")
 
     def voice_command(self, text):
         if not text:
@@ -1943,8 +2058,11 @@ class MainWindow(QMainWindow):
             self.restart_chatterbox()
         if any(key in changed for key in RVC_KEYS):
             self.restart_rvc()
+        if "VOICE_DEVICE" in changed:
+            self.fill_mic_box()
         if any(settings.BY_KEY[key].when == settings.VOICE_ON for key in changed) and self.voice_button.isChecked():
-            self.add_line("(the new listening settings are used the next time you switch Voice on)", "note")
+            self.add_line("(restarting the listener with the new settings...)", "note")
+            self.restart_voice()
 
     def restart_rvc(self):
         """Her real voice again, with the settings in config now (off: the plain voice only)."""
@@ -2025,6 +2143,8 @@ class MainWindow(QMainWindow):
                 self.refresh_stack_models()
         elif kind == "stackroster":
             self.fill_stack_models(payload)
+        elif kind == "mics":
+            self.got_microphones(payload)
 
     def apply_state(self, state):
         busy = state["busy"]
@@ -2175,10 +2295,12 @@ def _main(argv):
         )  # every finished job leaves a short note in her memory (automemory.py)
         window = MainWindow(engine, signals, live=live, runner=runner, rvc=build_rvc(signals.event.emit),
                             kokoro=build_kokoro(signals.event.emit), chatterbox=build_chatterbox(signals.event.emit),
-                            settings_store=store, notification_store=notifications.Store())  # fmt: skip
+                            settings_store=store, notification_store=notifications.Store(),
+                            microphones=gui_core.list_microphones)  # fmt: skip
         for note in notes:
             window.add_line(f"(settings: {note})", "note")
         window.show()
+        window.find_microphones()  # in the background: the picker fills in a second or two
         engine.refresh()
         if config.VOICE_AUTOSTART:
             window.start_voice()

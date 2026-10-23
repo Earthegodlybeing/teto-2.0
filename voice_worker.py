@@ -14,6 +14,7 @@ models), only the recognised COMMAND goes to the window, speech that was not mea
 """
 import argparse
 import array
+import json
 import queue
 import sys
 import threading
@@ -198,6 +199,8 @@ def _main(argv):
     parser.add_argument("--wait", type=float, default=core.WAIT, help="seconds a lone 'hey Teto' waits for the command")
     parser.add_argument("--level", type=float, default=350.0, help="quietest sound that can start a sentence")
     parser.add_argument("--list-devices", action="store_true")
+    parser.add_argument("--list-microphones", action="store_true",
+                        help="one JSON line per microphone: index, name, sound system (the window's picker)")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--no-hey", action="store_true", help='accept just "Teto, ..." without "hey"')
     parser.add_argument("--english-only", action="store_true",
@@ -214,6 +217,13 @@ def _main(argv):
     except ImportError:
         emit({"event": "error", "message": "sounddevice is not installed in the voice venv: run setup_voice.py"})
         return 1
+    if args.list_microphones:
+        apis = sounddevice.query_hostapis()
+        for index, info in enumerate(sounddevice.query_devices()):
+            if info["max_input_channels"] > 0:
+                api = apis[info["hostapi"]]["name"] if 0 <= info["hostapi"] < len(apis) else ""
+                print(json.dumps({"index": index, "name": info["name"], "api": api}), flush=True)
+        return 0
     if args.list_devices:
         for index, info in enumerate(sounddevice.query_devices()):
             if info["max_input_channels"] > 0:

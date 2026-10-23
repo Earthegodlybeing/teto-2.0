@@ -31,7 +31,7 @@ RVC_RELOAD = "rvc reload"  # Save reloads her real voice with it (about half a m
 WHEN_TEXT = {
     NOW: "works at once",
     NEXT_START: "after a restart of Teto",
-    VOICE_ON: "the next time Voice is switched on",
+    VOICE_ON: "restarts the listener",
     RVC_RELOAD: "reloads her real voice (about half a minute)",
 }
 
@@ -154,7 +154,8 @@ SETTINGS = (
     Setting("VOICE_WAIT", "Listening (hey Teto)", "Seconds a lone \"hey Teto\" waits for the command", "float", "",
             2.0, 30.0, when=VOICE_ON, step=0.5),
     Setting("VOICE_DEVICE", "Listening (hey Teto)", "Microphone", "text",
-            "Part of its name (C920 is the webcam). Empty: the Windows default microphone.", when=VOICE_ON,
+            "Pick one from the list, or type part of its name (C920 is the webcam). Empty: the Windows default. "
+            "The Chat page has the same picker next to the voice status.", when=VOICE_ON,
             empty_is_none=True),
     Setting("MEMORY_ENABLED", "Memory", "Long-term memory", "bool", "Off: she keeps nothing between chats.",
             when=NEXT_START),

@@ -28,6 +28,35 @@ import settings
 
 TEST_SENTENCE = "Hi Dawid! This is how I sound now."
 EDITOR_COLUMN = 300  # pixels for the editors, so they line up from card to card
+MIC_KEY = "VOICE_DEVICE"  # a drop-down of the PC's microphones (you can still type part of a name)
+
+
+class MicBox(QComboBox):
+    """The Microphone setting: the microphones the window found, or any text (part of a name); empty = the Windows
+    default. text()/setText() like the line edits, so the page treats it as one."""
+
+    def __init__(self):
+        super().__init__()
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.lineEdit().setPlaceholderText("Windows default microphone")
+        self.setMinimumWidth(260)
+
+    def text(self):
+        return self.currentText().strip()
+
+    def setText(self, text):
+        self.setEditText(text)
+
+    def set_names(self, names):
+        kept = self.text()
+        self.blockSignals(True)
+        try:
+            self.clear()
+            self.addItems(list(names))
+            self.setEditText(kept)
+        finally:
+            self.blockSignals(False)
 
 
 def _label(text, name=None, wrap=False):
@@ -197,6 +226,9 @@ class SettingsPage(QWidget):
                 boxes[name] = box
                 row.addWidget(box)
             widget.boxes = boxes
+        elif setting.key == MIC_KEY:
+            widget = MicBox()
+            widget.editTextChanged.connect(self._edited)
         else:  # text, sites
             widget = QLineEdit()
             widget.setMinimumWidth(260)
@@ -287,6 +319,32 @@ class SettingsPage(QWidget):
         self.status.setText(summary(changed))
         self.saved.emit(changed)
         return changed
+
+    def save_one(self, key, value):
+        """Keep one setting at once (the microphone picker on the Chat page), leaving the other rows and any unsaved
+        edits on this page as they are. Returns the keys that changed ([] when not saved)."""
+        values = self.store.current()
+        values[key] = value
+        try:
+            checked = self.store.save(values)
+        except settings.SettingsError as exc:
+            self.status.setText(f"Not saved: {exc}")
+            return []
+        except OSError as exc:
+            self.status.setText(f"Not saved: the settings file could not be written ({exc})")
+            return []
+        changed = self.store.apply({key: checked[key]})
+        self.show_values({key: self.store.current()[key]})
+        if changed:
+            self.status.setText(summary(changed))
+            self.saved.emit(changed)
+        return changed
+
+    def set_microphones(self, names):
+        """The microphones found on this PC, for the drop-down of the Microphone row."""
+        widget = self.widgets.get(MIC_KEY)
+        if isinstance(widget, MicBox):
+            widget.set_names(names)
 
     def undo(self):
         self.show_values(self.store.current())
