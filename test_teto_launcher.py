@@ -23,7 +23,7 @@ class LauncherTests(unittest.TestCase):
             original, teto_launcher.LOG = teto_launcher.LOG, log
             try:
                 code = teto_launcher.main(["--live"], start=lambda argv: (seen.append(argv), print("window up"), 0)[2],
-                                          quiet=True)  # fmt: skip
+                                          quiet=True, alert=self.fail)  # fmt: skip
             finally:
                 sys.stdout, sys.stderr = old
                 teto_launcher.LOG = original
@@ -41,12 +41,14 @@ class LauncherTests(unittest.TestCase):
             def broken(argv):
                 raise RuntimeError("no PySide6")
 
+            alerts = []
             try:
-                code = teto_launcher.main([], start=broken, quiet=True)
+                code = teto_launcher.main([], start=broken, quiet=True, alert=alerts.append)  # never a real box
             finally:
                 sys.stdout, sys.stderr = old
                 teto_launcher.LOG = original
             self.assertEqual(code, 1)
+            self.assertIn("could not start", alerts[0])
             self.assertIn("RuntimeError: no PySide6", log.read_text(encoding="utf-8"))
 
     def test_a_big_log_starts_over(self):

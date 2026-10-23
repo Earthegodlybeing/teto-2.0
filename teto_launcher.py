@@ -49,8 +49,10 @@ def _message_box(text, title="Teto 2.0"):
         pass
 
 
-def main(argv, *, start=None, quiet=None):
-    """Start the window (gui._main) from the project folder. Returns its exit code."""
+def main(argv, *, start=None, quiet=None, alert=None):
+    """Start the window (gui._main) from the project folder. Returns its exit code. alert(text) tells a person
+    that it failed (a Windows message box; tests pass their own, so no box ever blocks a test run)."""
+    alert = alert or _message_box
     os.chdir(HERE)
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
@@ -70,7 +72,7 @@ def main(argv, *, start=None, quiet=None):
     except Exception:  # noqa: BLE001 - nobody sees a console here: say it once, plainly
         traceback.print_exc()
         if quiet:
-            _message_box(f"Teto could not start. What went wrong is in:\n{LOG}")
+            alert(f"Teto could not start. What went wrong is in:\n{LOG}")
         return 1
     finally:
         if log is not None:
