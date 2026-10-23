@@ -20,7 +20,8 @@ Pages (the rail on the left):
   Settings   voice, listening, safety, memory and limits; Save keeps them in data/settings.json (settings.py)
 "Stop everything" (bottom left, always visible) halts the chat's desktop actions AND ends every running job.
 Chat requests run in a background thread, so the window never freezes during a model swap; a reply the model
-is already writing cannot be interrupted. This window is on screen too, so say "in opera, click ..." to aim.
+is already writing cannot be interrupted. Teto sees, clicks and types on her OWN screen (config.WORK_SCREEN, screen 2;
+monitors.py): apps she starts and windows you name move there, so keep your own windows on your screen.
 """
 import functools
 import sys

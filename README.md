@@ -10,6 +10,8 @@ Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (hea
     python main.py          # console version; --live really acts
     python wiki_eval.py --baseline   # success-rate test (see the file for --live)
 
+Teto's screen: she sees, clicks and types only on screen 2 (config.WORK_SCREEN, Settings > Safety); her browser and the
+apps she opens go there. Your main screen stays yours.
 Chat: just talk. Control: "open notepad", "in opera, search youtube for lo-fi", or /agent <goal>.
 Browser tasks run in the separate "Teto browser" (tools/make_teto_browser_shortcut.ps1).
 Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import cdp
 import config
+import monitors
 import wiki_eval
 
 
@@ -33,10 +34,27 @@ def teto_browser_command(env=None):
     return None
 
 
+def place_browser(browser, area=None):
+    """Teto's browser on Teto's screen (Dawid 2026-10-23: her workspace is screen 2). Never stops a job."""
+    place = getattr(browser, "place_window", None)
+    if place is None or not config.WORK_SCREEN_MOVE_WINDOWS:
+        return False
+    try:
+        moved = place(area or monitors.current())
+    except (cdp.CDPError, monitors.MonitorError, OSError) as exc:
+        print(f"(could not put the Teto browser on Teto's screen: {exc})")
+        return False
+    if moved:
+        print("(moved the Teto browser to Teto's screen)")
+    return moved
+
+
 def ensure_teto_browser(browser=None, start=subprocess.Popen, sleep=time.sleep, wait=20.0, env=None):
-    """True when the Teto browser answers on its port (started here if needed), else False."""
+    """True when the Teto browser answers on its port (started here if needed), else False. It is put on Teto's
+    screen (config.WORK_SCREEN) either way."""
     browser = browser or cdp.Browser()
     if browser.is_up():
+        place_browser(browser)
         return True
     command = teto_browser_command(env)
     if command is None:
@@ -47,6 +65,7 @@ def ensure_teto_browser(browser=None, start=subprocess.Popen, sleep=time.sleep, 
     for _ in range(int(wait / 0.5)):
         sleep(0.5)
         if browser.is_up():
+            place_browser(browser)
             return True
     print("[error] the Teto browser did not answer on its port")
     return False

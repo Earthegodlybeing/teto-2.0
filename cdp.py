@@ -284,6 +284,34 @@ class Browser:
             raise CDPError("The Teto browser has no open tab.")
         return tabs[0]
 
+    def place_window(self, area, tab=None):
+        """Put the browser window on Teto's screen (a monitors.Area), maximised, through the browser's own
+        DevTools commands (Browser.getWindowForTarget / setWindowBounds; no clicks). Returns True when it was moved,
+        False when it already was there. Raises CDPError when the browser cannot do it."""
+        tab = tab or (self.tabs() or [None])[0]
+        if tab is None:
+            raise CDPError("The Teto browser has no open tab.")
+        url = self.version().get("webSocketDebuggerUrl")
+        if not url:
+            raise CDPError("the browser did not say where its own DevTools connection is")
+        with Session(url, connect=self._connect) as session:
+            got = session.call("Browser.getWindowForTarget", {"targetId": tab["id"]})
+            window, bounds = got.get("windowId"), got.get("bounds", {})
+            if window is None:
+                raise CDPError("the browser did not say which window the tab is in")
+            if bounds.get("windowState") == "minimized":
+                bounds = {}  # where a minimised window sits says nothing
+            middle = (bounds.get("left", 0) + bounds.get("width", 0) // 2, bounds.get("top", 0) + bounds.get("height", 0) // 2)
+            if bounds and area.contains(*middle):
+                return False
+            if bounds.get("windowState", "normal") != "normal":
+                session.call("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "normal"}})
+            session.call("Browser.setWindowBounds", {"windowId": window, "bounds": {
+                "left": area.left + 40, "top": area.top + 40, "width": max(400, area.width - 80),
+                "height": max(300, area.height - 80)}})  # fmt: skip
+            session.call("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "maximized"}})
+        return True
+
 
 def _main(argv):
     port = int(argv[0]) if argv else None

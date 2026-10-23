@@ -13,6 +13,8 @@ from unittest import mock
 
 from PIL import Image
 
+import config
+import monitors
 import screen
 from screen import Element, ScreenError, Snapshot
 
@@ -35,7 +37,7 @@ class MonitorTests(unittest.TestCase):
         with self.assertRaises(ScreenError):
             screen.pick_primary([UNION, SECOND])
 
-    def test_grab_converts_bgra_to_rgb_from_the_primary_monitor(self):
+    def test_grab_converts_bgra_to_rgb_from_tetos_screen(self):
         class FakeSct:
             monitors = (UNION, SECOND, PRIMARY)
 
@@ -48,11 +50,15 @@ class MonitorTests(unittest.TestCase):
                 return SimpleNamespace(size=(2, 1), bgra=pixels)
 
         sct = FakeSct()
-        image = screen.grab(sct)
-        self.assertEqual(sct.grabbed, [PRIMARY])
+        with mock.patch.object(config, "WORK_SCREEN", "second"):
+            image = screen.grab(sct)
+        self.assertEqual(sct.grabbed, [SECOND])  # her screen, not the main one (Dawid 2026-10-23)
         self.assertEqual(image.size, (2, 1))
         self.assertEqual(image.getpixel((0, 0)), (30, 20, 10))
         self.assertEqual(image.getpixel((1, 0)), (60, 50, 40))
+        with mock.patch.object(config, "WORK_SCREEN", "primary"):
+            screen.grab(sct)
+        self.assertEqual(sct.grabbed[-1], PRIMARY)
 
     def test_grab_without_mss_is_a_clear_error(self):
         with mock.patch.object(screen, "mss", None), self.assertRaises(ScreenError):
@@ -302,19 +308,28 @@ class WindowTests(unittest.TestCase):
 
 
 class SnapshotFlowTests(unittest.TestCase):
-    def run_snapshot(self, rows=None, **kwargs):
+    def run_snapshot(self, rows=None, area=None, **kwargs):
         image = Image.new("RGB", SIZE)
         rows = rows or [raw(name="Save")]
+        area = area or monitors.Area(0, 0, *SIZE)
         with (
+            mock.patch.object(screen, "work_area", return_value=area),
             mock.patch.object(screen, "grab", return_value=image),
-            mock.patch.object(screen, "_foreground_hwnd", return_value=7),
-            mock.patch.object(screen, "_taskbar_hwnd", return_value=8),
+            mock.patch.object(screen, "work_window", return_value=7),
+            mock.patch.object(screen, "work_taskbar", return_value=8),
             mock.patch.object(screen, "collect_uia", return_value=(rows, False)) as collect,
         ):
             snap = screen.snapshot(**kwargs)
         return snap, collect
 
-    def test_default_reads_foreground_window_and_taskbar(self):
+    def test_elements_are_in_the_pixels_of_tetos_screen(self):
+        area = monitors.Area(-1920, 357, *SIZE)  # Dawid's BenQ sits left of and lower than the main screen
+        rows = [raw(name="Save", rect=(-1910, 367, -1810, 397)), raw(name="On your screen", rect=(100, 100, 200, 130))]
+        snap, _ = self.run_snapshot(rows=rows, area=area)
+        self.assertEqual([(e.name, e.rect) for e in snap.elements], [("Save", (10, 10, 110, 40))])
+        self.assertEqual(snap.origin, (-1920, 357))
+
+    def test_default_reads_tetos_top_window_and_her_taskbar(self):
         snap, collect = self.run_snapshot()
         self.assertEqual(collect.call_args.args[0], [7, 8])
         self.assertEqual([e.name for e in snap.elements], ["Save"])

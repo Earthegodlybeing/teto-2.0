@@ -71,8 +71,10 @@ def build(
     screen_factory=None,
     app_index=None,
     type_char=None,
+    moved=None,
 ):
     backend = FakeBackend(size=SIZE)
+    moved = [] if moved is None else moved  # windows the controller moved to Teto's screen (never real ones here)
     manager = hands.Hands(backend, confirm=confirm, dry_run=dry_run, abort_hotkey=None, type_char=type_char,
                           sleep=lambda seconds: None)  # fmt: skip
     sequence = list(titles or [title])
@@ -101,6 +103,7 @@ def build(
         notify=notify,
         app_index=app_index,
         **({"clock": clock} if clock else {}),
+        move_window=lambda hwnd: (moved.append(hwnd), True)[1],
     )
     return controller, backend, manager
 
@@ -1246,3 +1249,43 @@ class AppLaunchTests(unittest.TestCase):
         self.assertIn("you did not name it", asked[0])
         controller._agent_goal = "play lo-fi on spotify"
         self.assertTrue(controller.handle("open spotify").ok)
+
+
+class WorkScreenTests(unittest.TestCase):
+    """Teto's workspace is her own screen (Dawid 2026-10-23): the windows she works in are moved there."""
+
+    TITLES = ("Clover - YouTube - Opera", "Home - File Explorer")
+
+    def test_a_named_window_is_moved_to_her_screen_first(self):
+        moved = []
+        controller, _, _ = build(windows=self.TITLES, moved=moved)
+        self.assertTrue(controller.handle("in opera, click start").ok)
+        self.assertEqual(moved, [1])
+
+    def test_a_dry_run_moves_nothing(self):
+        moved = []
+        controller, _, _ = build(windows=self.TITLES, moved=moved, dry_run=True)
+        controller.handle("in opera, click start")
+        self.assertEqual(moved, [])
+
+    def test_the_setting_can_switch_it_off(self):
+        moved = []
+        controller, _, _ = build(windows=self.TITLES, moved=moved)
+        with mock.patch.object(config, "WORK_SCREEN_MOVE_WINDOWS", False):
+            controller.handle("in opera, click start")
+        self.assertEqual(moved, [])
+
+    def test_an_app_she_starts_goes_to_her_screen(self):
+        moved = []
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, windows=["Untitled - Notepad", "Notepad++"], moved=moved)
+        report = controller.handle("open notepad")
+        self.assertIn("its window is up on my screen", report.message)
+        self.assertEqual(moved, [1, 2])  # every window with its name
+
+    def test_a_window_that_will_not_move_is_not_claimed(self):
+        index = FakeIndex()
+        controller, _, _ = build(app_index=index, windows=["Untitled - Notepad"])
+        controller._move_window = lambda hwnd: False  # an administrator's window
+        report = controller.handle("open notepad")
+        self.assertIn("its window is up)", report.message)

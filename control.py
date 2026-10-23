@@ -206,8 +206,10 @@ class Controller:
         notify=None,
         clock=time.monotonic,
         app_index=None,
+        move_window=screen.move_to_work_area,
     ):
         self.hands = manager
+        self._move_window = move_window  # (hwnd) -> True when it is on Teto's screen now (screen.move_to_work_area)
         self._snapshot = snapshot
         self._foreground_title = foreground_title
         self._find_windows = find_windows
@@ -425,12 +427,23 @@ class Controller:
         found = self._find_windows(pattern)
         if not found:
             return Report(False, f"I couldn't find a window called '{name}'.", retry=True)
+        chosen = found[0]
         if len(found) > 1:  # several matches (popups, other windows): prefer the one in front
             front = self._foreground_title()
-            for match in found:
-                if match[1] == front:
-                    return match
-        return found[0]
+            chosen = next((match for match in found if match[1] == front), found[0])
+        self._to_work_screen(chosen[0])
+        return chosen
+
+    def _to_work_screen(self, hwnd):
+        """A window she is told to work in goes to her screen first (config.WORK_SCREEN; never in a dry run, which
+        changes nothing). Returns True when it was moved or is there already."""
+        if self.hands.dry_run or not config.WORK_SCREEN_MOVE_WINDOWS:
+            return False
+        try:
+            return bool(self._move_window(hwnd))
+        except (OSError, screen.ScreenError) as exc:
+            self.trace.log(kind="window", ok=False, message=f"could not move the window: {exc}")
+            return False
 
     def _find_and_click(self, intent):
         scope = None
@@ -501,7 +514,15 @@ class Controller:
         self._field = None  # whatever we clicked before is gone
         self._searched = False
         shown = self._wait_for_window(app.name, before)
-        return Report(True, f"started '{app.name}'" + (" (its window is up)" if shown else " (I can't see its window yet)"))
+        placed = False
+        if shown:
+            try:
+                windows = self._find_windows(re.escape(app.name.split(" (")[0]))
+            except screen.ScreenError:
+                windows = []
+            placed = sum(bool(self._to_work_screen(handle)) for handle, _ in windows) > 0  # every one of its windows
+        where = " on my screen" if placed else ""
+        return Report(True, f"started '{app.name}'" + (f" (its window is up{where})" if shown else " (I can't see its window yet)"))
 
     def _wait_for_window(self, name, before):
         """True once a window with the app's name is on screen, or the window in front changed."""

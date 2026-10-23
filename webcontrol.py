@@ -112,18 +112,36 @@ class WebController:
         self._searched = False  # did we just type into a search box by ourselves?
         self._laps = None  # the stopwatch of the action in progress
         self.last_view = control.View("")
+        self._placed = False  # the browser window was put on Teto's screen once (live only)
 
     # -- seeing --------------------------------------------------------------------------------
 
     @contextlib.contextmanager
     def _session(self):
-        session = self.browser.open(self.browser.active_tab())
+        tab = self.browser.active_tab()
+        self._place(tab)
+        session = self.browser.open(tab)
         try:
             web.prepare(session)
             self._lap("connect")
             yield session
         finally:
             session.close()
+
+    def _place(self, tab):
+        """Once per run, live only: the Teto browser goes to Teto's screen (config.WORK_SCREEN)."""
+        if self._placed or self.hands.dry_run or not config.WORK_SCREEN_MOVE_WINDOWS:
+            return
+        self._placed = True
+        place = getattr(self.browser, "place_window", None)
+        if place is None:
+            return
+        try:
+            area = self.hands.work_area() if hasattr(self.hands, "work_area") else None
+            if area is not None and place(area, tab):
+                self._notify("(moved the Teto browser to my screen)")
+        except (cdp.CDPError, hands.HandsError, OSError) as exc:
+            self.trace.log(kind="browser", ok=False, message=f"could not move the browser window: {exc}")
 
     def _lap(self, name):
         if self._laps is not None:

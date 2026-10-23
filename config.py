@@ -82,6 +82,12 @@ KNOWN_WINDOWS = (
     "file explorer", "settings", "notepad", "spotify", "discord",
 )
 
+# Teto's own screen (monitors.py; Dawid 2026-10-23: "make teto workspace in screen 2 always"): she sees, clicks and
+# types only there, and moves her browser and the apps she opens there. "second" = the monitor that is not the main
+# one (the main one when there is only one), "primary" = the main one, or part of a monitor id ("BNQ"), or a number.
+WORK_SCREEN = "second"
+WORK_SCREEN_MOVE_WINDOWS = True  # put windows she starts or is told to use ("in spotify, ...") on her screen, maximised
+
 # Starting installed apps by name (apps.py): "open spotify" when no button called that is on screen.
 APPS_ENABLED = True
 APPS_CACHE_SECONDS = 600  # how long the list of installed apps is kept before it is read again

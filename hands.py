@@ -3,7 +3,7 @@
 Safety layers: only actions that actions.parse_action() accepted can run; typing and
 key presses need confirmation; the pyautogui failsafe (mouse to the top-left corner)
 is on; Ctrl+Alt+Q aborts if the optional pynput package is installed; dry-run mode
-only describes what would happen. Only the primary monitor is supported.
+only describes what would happen. Positions are in Teto's own screen (monitors.py, config.WORK_SCREEN).
 
 Typing: plain ASCII goes through pyautogui as before. Text with other letters (Polish ż, Vietnamese ế, emoji)
 is sent as Unicode key events (Windows SendInput with KEYEVENTF_UNICODE), one character at a time, with the
@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass
 
 import actions
+import monitors
 
 try:
     import pyautogui
@@ -128,7 +129,14 @@ class Hands:
         abort_hotkey="<ctrl>+<alt>+q",
         type_char=None,
         sleep=time.sleep,
+        area=None,
     ):
+        # area: () -> monitors.Area, Teto's screen. Clicks and moves are in THAT screen's pixels and are shifted
+        # onto it here (Dawid 2026-10-23: her workspace is screen 2). The real mouse uses monitors.current; a test
+        # backend without an area keeps (0, 0) and its own size.
+        if area is None and backend is None:
+            area = monitors.current
+        self._area = area
         if backend is None:
             if pyautogui is None:
                 raise HandsError("pyautogui is not installed (pip install pyautogui)")
@@ -169,9 +177,26 @@ class Hands:
     def aborted(self):
         return self._abort.is_set()
 
+    def work_area(self):
+        """Teto's screen (monitors.Area), or None when this backend has no area (tests)."""
+        if self._area is None:
+            return None
+        try:
+            return self._area()
+        except monitors.MonitorError as exc:
+            raise HandsError(f"I cannot read the monitors: {exc}") from exc
+
     def screen_size(self):
+        area = self.work_area()
+        if area is not None:
+            return area.size
         width, height = self.backend.size()
         return int(width), int(height)
+
+    def _desktop(self, x, y):
+        """A point of Teto's screen in Windows desktop pixels (what the mouse needs)."""
+        area = self.work_area()
+        return area.to_global(x, y) if area is not None else (x, y)
 
     def close(self):
         if self._listener is not None:
@@ -217,12 +242,12 @@ class Hands:
     def _perform(self, action):
         backend = self.backend
         if action.kind == "move":
-            backend.moveTo(action.x, action.y, duration=0.2)
+            x, y = self._desktop(action.x, action.y)
+            backend.moveTo(x, y, duration=0.2)
         elif action.kind == "click":
             clicks = 2 if action.double else 1
-            backend.click(
-                x=action.x, y=action.y, clicks=clicks, button=action.button, duration=0.2
-            )
+            x, y = self._desktop(action.x, action.y)
+            backend.click(x=x, y=y, clicks=clicks, button=action.button, duration=0.2)
         elif action.kind == "type":
             if action.text.isascii():
                 backend.write(action.text, interval=TYPE_INTERVAL)

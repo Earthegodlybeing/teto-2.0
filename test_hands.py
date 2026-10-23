@@ -260,3 +260,28 @@ class UnicodeTypingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkScreenTests(unittest.TestCase):
+    """Positions are in Teto's own screen and the mouse is moved onto it (Dawid 2026-10-23: screen 2)."""
+
+    def make(self):
+        import monitors
+
+        backend = FakeBackend()
+        area = monitors.Area(-1920, 357, 1920, 1080)
+        manager = hands.Hands(backend, abort_hotkey=None, sleep=lambda seconds: None, area=lambda: area)
+        return manager, backend
+
+    def test_clicks_and_moves_land_on_her_screen(self):
+        manager, backend = self.make()
+        self.assertEqual(manager.screen_size(), (1920, 1080))
+        manager.execute(actions.parse_action({"action": "click", "x": 10, "y": 20}, manager.screen_size()))
+        manager.execute(actions.parse_action({"action": "move", "x": 1919, "y": 1079}, manager.screen_size()))
+        self.assertEqual(backend.calls, [("click", -1910, 377, 1, "left"), ("moveTo", -1, 1436)])
+
+    def test_a_point_outside_her_screen_is_refused(self):
+        manager, backend = self.make()
+        with self.assertRaises(actions.ActionError):
+            manager.execute(Action("click", x=1920, y=10))
+        self.assertEqual(backend.calls, [])

@@ -360,3 +360,54 @@ class RealHttpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlaceWindowTests(unittest.TestCase):
+    """The Teto browser goes to Teto's screen (Dawid 2026-10-23: her workspace is screen 2)."""
+
+    class Socket:
+        def __init__(self, bounds):
+            self.bounds, self.sent, self._answers = bounds, [], []
+
+        def send(self, text):
+            message = json.loads(text)
+            self.sent.append((message["method"], message["params"]))
+            result = {"windowId": 7, "bounds": self.bounds} if message["method"] == "Browser.getWindowForTarget" else {}
+            self._answers.append(json.dumps({"id": message["id"], "result": result}))
+
+        def recv(self, timeout=None):
+            return self._answers.pop(0)
+
+        def close(self):
+            pass
+
+    def place(self, bounds):
+        import monitors
+
+        sock = self.Socket(bounds)
+        http = FakeHttp([tab("a")])
+        http_version = http.__call__
+
+        def calls(port, path, *args, **kwargs):
+            if path == "/json/version":
+                return {"Browser": "Opera", "webSocketDebuggerUrl": "ws://127.0.0.1:1/browser"}
+            return http_version(port, path, *args, **kwargs)
+
+        browser = cdp.Browser(1, http=calls, connect=lambda url, timeout: sock)
+        moved = browser.place_window(monitors.Area(-1920, 357, 1920, 1080))
+        return moved, sock.sent
+
+    def test_a_window_on_the_main_screen_is_moved_and_maximised(self):
+        moved, sent = self.place({"left": 100, "top": 50, "width": 1600, "height": 900, "windowState": "maximized"})
+        self.assertTrue(moved)
+        self.assertEqual(sent[0], ("Browser.getWindowForTarget", {"targetId": "a"}))
+        self.assertEqual([p["bounds"] for _, p in sent[1:]], [
+            {"windowState": "normal"},
+            {"left": -1880, "top": 397, "width": 1840, "height": 1000},
+            {"windowState": "maximized"},
+        ])  # fmt: skip
+
+    def test_a_window_already_there_is_left_alone(self):
+        moved, sent = self.place({"left": -1920, "top": 357, "width": 1920, "height": 1040, "windowState": "maximized"})
+        self.assertFalse(moved)
+        self.assertEqual([m for m, _ in sent], ["Browser.getWindowForTarget"])
