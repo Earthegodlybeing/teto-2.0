@@ -137,3 +137,5 @@ voice_models/
 .venv_rvc/
 .venv_kokoro/
 _to_delete/
+# Teto's shortcuts (tools/make_teto_shortcut.py): paths of this PC only
+*.lnk

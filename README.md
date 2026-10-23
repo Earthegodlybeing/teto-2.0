@@ -5,6 +5,8 @@ Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (hea
 
     python -m unittest      # tests
     ruff check .            # lint
+    teto.pyw                # double-click: the window without a console (or the "Teto 2.0" shortcut)
+    python tools/make_teto_shortcut.py   # her app icon + "Teto 2.0" shortcuts (folder, Desktop, Start menu)
     python gui.py           # the window (dry run); python gui.py --live really acts (or the Dry run / Live button in it)
                             # pages: Home, Chat, Jobs (WhatsApp, Instagram, Messenger, Discord, AI meetups, checks), Memory, Models, AI Stacks, Notifications, Settings
     python main.py          # console version; --live really acts
