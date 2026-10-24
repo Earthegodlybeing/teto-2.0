@@ -308,6 +308,15 @@ JOBS = (
         "Teto and DeepSeek solve one problem together, round by round.",
         "Teto will type into chat.deepseek.com in the Teto browser by herself (DeepSeek must be logged in).",
         (_problem("Any problem with a checkable answer."),), log_prefix="deepseek_dialog"),
+    Job("voiceid", "Teach Teto your voice", "Voice", "setup_voice_id.py",
+        "Only your voice wakes her: you say a few short phrases (\"Hey Teto, open notepad\"...) and she keeps a voice "
+        "print, numbers that describe your voice (data/voice_id.json; never sound; delete it and she forgets). The first "
+        "run installs sherpa-onnx (about 2 MB) into the voice add-on and downloads a speaker model (about 26 MB).",
+        "Teto will listen to the microphone for the phrases shown here (Voice listening pauses meanwhile and comes back "
+        "after). Speak each phrase when it appears, from where you usually sit.",
+        (Option("count", "Phrases", "number", "--count", 8, "More phrases make a steadier voice print (3 to 15).",
+                low=3, high=15),),
+        browser=False),
     Job("checks", "Tests and lint", "Checks", "run_checks.py",
         "Runs every unit test, then ruff. Nothing is clicked or typed.",
         "", browser=False, log_prefix="checks.txt"),

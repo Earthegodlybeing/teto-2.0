@@ -4,7 +4,9 @@ Everything here is plain Python (no third-party packages), so it runs in the win
 separate voice venv, and the tests can run it with made-up text and synthetic sound.
 
   find_wake(text)      "Hey, Teto, open notepad" -> Wake(command="open notepad"); None when she was not called
-  gate(text, ...)      keeps Vietnamese talk (and unsure guesses) from waking her: English only, like "Hey Google"
+  gate(text, ...)      keeps other people's talk from waking her: with a voice print (voice ID) only Dawid's voice
+                       counts; without one, the older English-only guess (Vietnamese talk never wakes her)
+  voice ID             cosine / make_profile / load_profile / save_profile: Dawid's voice print (data/voice_id.json)
   is_stop(text)        "stop" / "cancel" / "never mind": ends what Teto is doing, without asking a model
   is_noise(text)       what a speech model invents out of silence ("Thank you.", "..."): ignored
   WakeFlow             hear(text) -> events: wake, command, listening, timeout. "Hey Teto" alone opens a short
@@ -115,18 +117,38 @@ def summary(language_probs, logprob, seconds=None):
     return f"language {best} {probs.get(best, 0.0):.2f}, english {probs.get('en', 0.0):.2f}, confidence {sure}{length}"
 
 
-def gate(text, language_probs, logprob, *, english_only=True, waiting=False, seconds=None, confirm=None):
+def gate(text, language_probs, logprob, *, english_only=True, waiting=False, seconds=None, confirm=None,
+         speaker=None):
     """(text to pass on, why it was dropped or "", detail for the log).
 
-    language_probs is a function (called only when the text looks like a call or she waits for a command, because
-    guessing the language costs time) returning [(language, chance), ...]. logprob: how sure the model was.
-    seconds: length of the clip. confirm: a function returning what the model hears in the same clip WITHOUT the
-    "Hey Teto" hint; a call that is not heard again that way was the hint echoing (called last, only for calls).
+    Only sentences that look like a call, or that arrive while she waits for a command, are checked.
+    speaker: a function returning (how much the voice matches Dawid's voice print, the match needed) or None; when
+    it answers, it alone decides (Dawid 2026-10-24: "only my voice wakes her"; the language guess below could not tell
+    his accented English from his family's Vietnamese). Without it, the English-only checks:
+    language_probs is a function (called only when needed, guessing the language costs time) returning
+    [(language, chance), ...]. logprob: how sure the model was. seconds: length of the clip. confirm: a function
+    returning what the model hears in the same clip WITHOUT the "Hey Teto" hint.
+    While she waits for a command, a "Hey Teto" that only the hint put in front of the command is taken off instead of
+    dropping the command (bug of 2026-10-24: "she doesn't understand what I said").
     """
-    if not english_only or not text:
+    if not text:
         return text, "", ""
     wake = find_wake(text, needs_hey=False) is not None
     if not (wake or waiting):
+        return text, "", ""
+    if speaker is not None:
+        try:
+            match = speaker()
+        except Exception:  # noqa: BLE001 - voice ID failed on this clip: the checks below decide instead
+            match = None
+        if match is not None:
+            score, needed = match
+            length = "" if seconds is None else f", {seconds:.1f} s long"
+            detail = f"voice {score:.2f} (needs {needed:.2f}){length}"
+            if score < needed:
+                return "", "not your voice", detail
+            return text, "", detail
+    if not english_only:
         return text, "", ""
     try:
         probs = list(language_probs())
@@ -145,6 +167,8 @@ def gate(text, language_probs, logprob, *, english_only=True, waiting=False, sec
         except Exception:  # noqa: BLE001 - no second listen: do not block her
             again = None
         if again is not None and find_wake(again, needs_hey=False) is None:
+            if waiting and again.strip():
+                return again.strip(), "", detail  # the hint echoed "Hey Teto" onto his command: keep what he said
             return "", "not heard again without the hint", detail
     return text, "", detail
 
@@ -364,3 +388,84 @@ def voice_python(root):
     """The python of the voice venv (.venv_voice next to the project), whether or not it exists yet."""
     scripts = Path(root) / ".venv_voice"
     return scripts / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+
+
+# -- voice ID: only Dawid's voice wakes her (2026-10-24) ------------------------------------------------------------
+# A speaker model (voice_worker.load_speaker, sherpa-onnx) turns a clip into a list of numbers that describe the VOICE,
+# not the words or the language. His voice print is the average of his samples (setup_voice_id.py records them);
+# a clip whose numbers point the same way (cosine) is his. No recording is kept, only the numbers.
+ENROLL_PHRASES = (
+    "Hey Teto", "Hey Teto, open notepad", "Hey Teto, what time is it?", "Hey Teto",
+    "Hey Teto, search YouTube for lo-fi", "Stop", "Hey Teto, open Spotify", "Hey Teto, how are you?",
+    "Hey Teto, close it", "Hey Teto", "Hey Teto, play some music", "Hey Teto, what's the weather?",
+    "Hey Teto, open the browser", "Hey Teto", "Hey Teto, remember that I like techno",
+)  # fmt: skip
+VOICE_MIN_FLOOR = 0.25  # the match needed is never set lower than this (anyone would pass)
+VOICE_MIN_CEILING = 0.55  # nor higher than this (he would not pass on a noisy day)
+VOICE_MIN_MARGIN = 0.15  # below his own worst sample: a quieter room or another distance must still pass
+
+
+def _unit(vector):
+    length = math.sqrt(sum(value * value for value in vector))
+    return [value / length for value in vector] if length else list(vector)
+
+
+def cosine(first, second):
+    """How much two voice descriptions point the same way: 1 = the same, about 0 = unrelated."""
+    if not first or not second or len(first) != len(second):
+        return 0.0
+    return sum(a * b for a, b in zip(_unit(first), _unit(second), strict=True))
+
+
+def make_profile(vectors):
+    """(his voice print: the normalised average of the samples, each sample against the average of the OTHERS)."""
+    units = [_unit(vector) for vector in vectors]
+    if len(units) < 2:
+        raise ValueError("at least two samples are needed for a voice print")
+    size = len(units[0])
+    if any(len(vector) != size for vector in units):
+        raise ValueError("the samples do not have the same length")
+    total = [sum(column) for column in zip(*units, strict=True)]
+    scores = [cosine(vector, [t - v for t, v in zip(total, vector, strict=True)]) for vector in units]
+    return _unit(total), scores
+
+
+def pick_minimum(scores):
+    """The match a clip needs: a margin below his own worst sample, kept between VOICE_MIN_FLOOR and _CEILING."""
+    if not scores:
+        return VOICE_MIN_CEILING
+    return round(min(VOICE_MIN_CEILING, max(VOICE_MIN_FLOOR, min(scores) - VOICE_MIN_MARGIN)), 3)
+
+
+def save_profile(path, vectors, *, model="", now=None):
+    """Write the voice print (numbers only, never sound). Returns the profile dict."""
+    vector, scores = make_profile(vectors)
+    profile = {
+        "kind": "teto-voice-id", "version": 1, "model": model, "samples": len(vectors),
+        "made": now or time.strftime("%Y-%m-%d %H:%M:%S"), "self_scores": [round(s, 3) for s in scores],
+        "minimum": pick_minimum(scores), "vector": [round(v, 6) for v in vector],
+    }  # fmt: skip
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(profile), encoding="utf-8")
+    os.replace(temporary, path)
+    return profile
+
+
+def load_profile(path):
+    """The voice print, or None when there is none (or it is not one)."""
+    try:
+        profile = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(profile, dict) or profile.get("kind") != "teto-voice-id":
+        return None
+    vector = profile.get("vector")
+    if not isinstance(vector, list) or len(vector) < 16 or not all(isinstance(v, (int, float)) for v in vector):
+        return None
+    try:
+        profile["minimum"] = float(profile.get("minimum", VOICE_MIN_CEILING))
+    except (TypeError, ValueError):
+        profile["minimum"] = VOICE_MIN_CEILING
+    return profile

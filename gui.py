@@ -343,6 +343,11 @@ def voice_args():
         args.append("--no-hey")
     if config.VOICE_ENGLISH_ONLY:
         args.append("--english-only")  # Vietnamese talk never wakes her
+    profile, model = gui_core.HERE / config.VOICE_ID_PROFILE, gui_core.HERE / config.VOICE_ID_MODEL
+    if config.VOICE_ID and profile.is_file() and model.is_file():  # only Dawid's voice wakes her (voice ID)
+        args += ["--voice-id", str(profile), "--speaker-model", str(model)]
+        if config.VOICE_ID_MIN:
+            args += ["--voice-min", str(config.VOICE_ID_MIN)]
     args += ["--gate-log", str(gui_core.HERE / "logs" / "voice_gate.log")]  # what was heard as a call or dropped
     return args
 
@@ -426,6 +431,7 @@ class MainWindow(QMainWindow):
         self._list_microphones = microphones  # () -> [names] (gui_core.list_microphones), None: no picker list
         self.microphones = []  # what it found last
         self._hearing = False  # "hey Teto" was heard and she waits for the command
+        self._voice_after_job = False  # Voice was on when "Teach Teto your voice" started: switch it on again after
         self._mood = None  # the last state shown by the orb and the Home page
         self.setWindowTitle("Teto 2.0")
         self.resize(1180, 760)
@@ -1012,6 +1018,8 @@ class MainWindow(QMainWindow):
             self.voice_state.setText(self.READY_TEXT)
             self.add_line(f"(voice on - microphone: {event.get('device', '?')}. Say \"hey Teto\", then a command; "
                           "\"stop\" ends what she is doing.)", "note")  # fmt: skip
+            if event.get("voice_id"):
+                self.add_line("(voice ID on: only your voice wakes her)", "note")
         elif kind == "thinking":
             self.voice_state.setText("understanding...")
         elif kind == "wake":
@@ -1259,8 +1267,16 @@ class MainWindow(QMainWindow):
         if question and not confirm(question):
             return False
         argv = gui_core.job_argv(job, values)
+        listening = job_id == "voiceid" and self.voice_button.isChecked()
+        if listening:  # she must not take the "Hey Teto" samples for calls
+            self.voice.stop()
+            self._voice_off()
         if not self.runner.start(job, argv):
+            if listening:
+                self.start_voice()
             return False
+        if job_id == "voiceid":
+            self._voice_after_job = listening
         view.started, view.stopped_by_you = time.monotonic(), False
         shown = " ".join([job.script, *(f'"{a}"' if " " in a else a for a in argv)])
         self._console(job_id, f"\n$ {shown}\n")
@@ -1316,6 +1332,9 @@ class MainWindow(QMainWindow):
         view, code = self.job_views[job_id], payload.get("exit")
         view.started = None
         self._job_running(job_id, False)
+        if job_id == "voiceid" and self._voice_after_job:
+            self._voice_after_job = False
+            self.start_voice()  # on again, now with the new voice print
         if view.stopped_by_you:
             view.state.setText("Stopped by you")
         elif code == 0:

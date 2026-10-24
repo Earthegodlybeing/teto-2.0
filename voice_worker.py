@@ -7,6 +7,8 @@ its "@voice {json}" lines (voice_core.encode); nothing here ever touches the des
     .venv_voice\\Scripts\\python.exe voice_worker.py                 # listen (the window does this)
     .venv_voice\\Scripts\\python.exe voice_worker.py --list-devices  # which microphones exist
     .venv_voice\\Scripts\\python.exe voice_worker.py --selftest      # 5 s: levels, and what it understood
+    ... voice_worker.py --enroll data/voice_id.json --speaker-model M  # learn Dawid's voice (setup_voice_id.py does it)
+    ... voice_worker.py --voice-id data/voice_id.json --speaker-model M  # only his voice wakes her (the window does it)
 
 Events printed: loading, ready, thinking, wake, listening, command, timeout, ignored, error.
 Privacy: the sound stays on this PC (the model runs locally on the CPU, so the GPU stays free for the chat
@@ -117,11 +119,85 @@ def write_gate_log(path, line, *, now=time.strftime):
         pass
 
 
-def load_transcriber(model_name, language, *, english_only=False, gate_log=None):
+def load_speaker(model_path, *, threads=1):
+    """A function pcm bytes (16 kHz, 16-bit mono) -> the list of numbers that describe the voice (sherpa-onnx, CPU).
+    Raises ImportError / ValueError when the package or the model is missing."""
+    import numpy
+    import sherpa_onnx
+
+    model_path = Path(model_path)
+    if not model_path.is_file():
+        raise ValueError(f"the speaker model is missing ({model_path.name}): run setup_voice_id.py")
+    config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(model_path), num_threads=threads, debug=False,
+                                                         provider="cpu")  # fmt: skip
+    if hasattr(config, "validate") and not config.validate():
+        raise ValueError(f"the speaker model {model_path.name} was not accepted")
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
+
+    def embed(pcm):
+        audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+        stream = extractor.create_stream()
+        stream.accept_waveform(sample_rate=RATE, waveform=audio)
+        stream.input_finished()
+        if not extractor.is_ready(stream):
+            raise ValueError("the clip is too short to tell the voice")
+        return [float(value) for value in extractor.compute(stream)]
+
+    return embed
+
+
+def enroll(blocks, embed, path, *, count=8, model="", say=None, segmenter=None, clock=time.monotonic, timeout=12.0,
+           tries=3):  # fmt: skip
+    """Learn Dawid's voice: ask for `count` short phrases, describe each one (embed) and save the voice print.
+    blocks yields (time, bytes) or (time, None) like microphone_blocks. Returns the profile, None when it gave up."""
+    say = say or (lambda text: print(text, flush=True))
+    segmenter = segmenter or core.Segmenter(RATE)
+    phrases = [core.ENROLL_PHRASES[i % len(core.ENROLL_PHRASES)] for i in range(count)]
+    vectors = []
+    say("Learning your voice. Speak like you usually talk to Teto, from where you usually sit.")
+    say("Nothing is recorded to disk: only numbers that describe your voice are kept (data/voice_id.json).")
+    stream = iter(blocks)
+    for number, phrase in enumerate(phrases, 1):
+        got = None
+        for attempt in range(tries):
+            say(f"\n[{number}/{count}] Say: \"{phrase}\"" + ("  (again, a little louder)" if attempt else ""))
+            started = clock()
+            got = None
+            for stamp, block in stream:
+                if block is not None:
+                    got = segmenter.feed(block)
+                if got is not None or stamp - started > timeout:
+                    break
+            if got is None:
+                say("   I heard nothing.")
+                continue
+            seconds = len(got) / 2 / RATE
+            try:
+                vectors.append(embed(got))
+            except ValueError as exc:
+                say(f"   too short ({seconds:.1f} s): {exc}")
+                got = None
+                continue
+            say(f"   got it ({seconds:.1f} s)")
+            break
+        if got is None:
+            say(f"\nI could not hear phrase {number}. Is the right microphone chosen (Chat page)? Nothing was saved.")
+            return None
+    profile = core.save_profile(path, vectors, model=model)
+    scores = ", ".join(f"{s:.2f}" for s in profile["self_scores"])
+    say(f"\nSaved your voice print: {path}")
+    say(f"How alike your samples are (1 = identical): {scores}")
+    say(f"From now on a call needs a voice match of at least {profile['minimum']:.2f}.")
+    say("Switch Voice on and say \"hey Teto\". logs/voice_gate.log shows the match of every call.")
+    return profile
+
+
+def load_transcriber(model_name, language, *, english_only=False, gate_log=None, speaker=None):
     """A function bytes -> text, backed by faster-whisper on the CPU (int8).
 
-    With english_only (and language "en") a sentence that looks like a call for Teto, or that arrives while she waits
-    for a command (transcribe.waiting() says so), must also pass voice_core.gate: Vietnamese talk never wakes her.
+    A sentence that looks like a call for Teto, or that arrives while she waits for a command (transcribe.waiting()
+    says so), must pass voice_core.gate. speaker = (embed, his voice print, the match needed): only his voice passes
+    (voice ID). Without it, english_only (and language "en"): Vietnamese talk never wakes her.
     """
     import numpy
     from faster_whisper import WhisperModel
@@ -135,11 +211,13 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None)
         )  # fmt: skip
         return list(segments)
 
+    check_language = english_only and language == "en"
+
     def transcribe(pcm):
         audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
         parts = decode(audio, PROMPT)
         text = " ".join(part.text.strip() for part in parts).strip()
-        if not (english_only and language == "en"):
+        if not check_language and speaker is None:
             return text
         letters = sum(len(part.text) for part in parts)
         logprob = sum(part.avg_logprob * len(part.text) for part in parts) / letters if letters else None
@@ -147,8 +225,16 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None)
         def plain():  # the same clip with no "Hey Teto" hint in the prompt
             return " ".join(part.text.strip() for part in decode(audio, None)).strip()
 
+        voice = None
+        if speaker is not None:
+            embed, vector, minimum = speaker
+
+            def voice():
+                return core.cosine(embed(pcm), vector), minimum
+
         kept, why, detail = core.gate(text, lambda: model.detect_language(audio)[2], logprob, waiting=transcribe.waiting(),
-                                      seconds=len(audio) / RATE, confirm=plain)  # fmt: skip
+                                      seconds=len(audio) / RATE, confirm=plain, english_only=check_language,
+                                      speaker=voice)  # fmt: skip
         if why:
             write_gate_log(gate_log, f"ignored ({why}): {detail}")
         elif kept and core.find_wake(kept, needs_hey=False) is not None:
@@ -207,6 +293,11 @@ def _main(argv):
                         help="a sentence that sounds like Vietnamese can never wake her or become a command")
     parser.add_argument("--gate-log", default=None, help="file for one line per call that was heard or dropped (no speech text of dropped ones)")
     parser.add_argument("--control", action="store_true", help="read mute/unmute lines from stdin (the window does)")
+    parser.add_argument("--speaker-model", default=None, help="the speaker model (.onnx) for voice ID")
+    parser.add_argument("--voice-id", default=None, help="Dawid's voice print (data/voice_id.json): only his voice wakes her")
+    parser.add_argument("--voice-min", type=float, default=0.0, help="the voice match a call needs (0: the voice print's own)")
+    parser.add_argument("--enroll", default=None, help="learn Dawid's voice and save the voice print to this file")
+    parser.add_argument("--count", type=int, default=8, help="how many phrases --enroll asks for")
     args = parser.parse_args(argv)
 
     def emit(event):
@@ -229,10 +320,38 @@ def _main(argv):
             if info["max_input_channels"] > 0:
                 print(f"{index}: {info['name']}")
         return 0
+    if args.enroll:
+        try:
+            device = pick_device(sounddevice, args.device)
+            embed = load_speaker(args.speaker_model or "")
+        except (ImportError, ValueError) as exc:
+            print(f"[error] {exc}", flush=True)
+            return 1
+        name = sounddevice.query_devices(device, "input")["name"]
+        print(f"Microphone: {name}", flush=True)
+        done = {"stop": False}
+        blocks = microphone_blocks(sounddevice, device, stop=lambda: done["stop"])
+        try:
+            profile = enroll(blocks, embed, args.enroll, count=max(3, args.count), model=Path(args.speaker_model).name)
+        finally:
+            done["stop"] = True
+        return 0 if profile else 1
+    speaker = None
+    if args.voice_id and args.speaker_model:
+        profile = core.load_profile(args.voice_id)
+        try:
+            if profile is None:
+                raise ValueError("no voice print yet (Jobs > Teach Teto your voice)")
+            minimum = args.voice_min if args.voice_min > 0 else profile["minimum"]
+            speaker = (load_speaker(args.speaker_model), profile["vector"], minimum)
+            write_gate_log(args.gate_log, f"voice ID on: a call needs a voice match of {minimum:.2f}")
+        except (ImportError, ValueError, OSError, RuntimeError) as exc:
+            write_gate_log(args.gate_log, f"voice ID off: {exc}")
     try:
         device = pick_device(sounddevice, args.device)
         emit({"event": "loading", "model": args.model})
-        transcribe = load_transcriber(args.model, args.language, english_only=args.english_only, gate_log=args.gate_log)
+        transcribe = load_transcriber(args.model, args.language, english_only=args.english_only, gate_log=args.gate_log,
+                                      speaker=speaker)  # fmt: skip
     except ImportError as exc:
         emit({"event": "error", "message": f"a speech package is missing in the voice venv ({exc}): run setup_voice.py"})
         return 1
@@ -254,7 +373,7 @@ def _main(argv):
         threading.Thread(target=control.watch, args=(sys.stdin,), daemon=True).start()
     try:
         name = sounddevice.query_devices(device, "input")["name"]
-        emit({"event": "ready", "model": args.model, "device": name})
+        emit({"event": "ready", "model": args.model, "device": name, "voice_id": speaker is not None})
         blocks = microphone_blocks(sounddevice, device, stop=lambda: control.closed)
         run(blocks, transcribe, emit, flow=flow, segmenter=segmenter, muted=lambda: control.muted)
     except Exception as exc:  # noqa: BLE001 - e.g. no microphone, or Windows blocks it for desktop apps

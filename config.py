@@ -159,6 +159,12 @@ VOICE_MODEL = "base"  # speech model: "tiny" (fastest), "base", "small" (best of
 VOICE_LANGUAGE = "en"  # what you speak to Teto: "en", "pl", ... or "auto"
 VOICE_AUTOSTART = True  # the window starts listening as soon as it opens (the Voice button switches it off)
 VOICE_DEVICE = "C920"  # microphone: part of its name (the HD Pro Webcam C920), an index, or None = the Windows default
+# Voice ID (Dawid 2026-10-24: "only my voice wakes her"): with his voice print, a call or a command counts only in
+# his voice, in any language. Jobs > Voice > "Teach Teto your voice" (setup_voice_id.py) makes the voice print.
+VOICE_ID = True  # off, or no voice print yet: the English-only guess above decides, as before
+VOICE_ID_MIN = 0.0  # the voice match a call needs (0 to 1); 0 = the one worked out from his own samples
+VOICE_ID_PROFILE = "data/voice_id.json"  # numbers that describe his voice (git-ignored, never sound)
+VOICE_ID_MODEL = "voice_models/speaker/wespeaker_en_voxceleb_resnet34.onnx"  # the speaker model (git-ignored)
 VOICE_WAIT = 8.0  # seconds a lone "hey Teto" waits for the command
 VOICE_ENGLISH_ONLY = True  # a sentence that sounds like Vietnamese never wakes her (like "Hey Google": the English phrase only)
 VOICE_NEEDS_HEY = True  # False: "Teto, open notepad" works too (more false alarms when you talk about her)

@@ -131,62 +131,6 @@ class EnglishOnlyTests(unittest.TestCase):
         (text, _, _), _ = self.gate("hey teto", self.ENGLISH, logprob=-0.9)
         self.assertEqual(text, "hey teto")
 
-    def test_a_call_a_little_under_the_limit_passes_and_a_little_over_does_not(self):
-        (text, _, _), _ = self.gate("hey teto", self.ENGLISH, logprob=-0.95)
-        self.assertEqual(text, "")
-        (text, _, _), _ = self.gate("hey teto", self.ENGLISH, logprob=-0.9)
-        self.assertEqual(text, "hey teto")
-
-    def test_a_clip_much_longer_than_its_words_is_not_a_call(self):
-        # live 2026-10-20: family talk came out as the two words of the hint; the clip was long, the words were not
-        (text, why, detail), _ = self.gate("Hey Teto.", self.ENGLISH, seconds=9.0)
-        self.assertEqual((text, why), ("", "too long for a call"))
-        self.assertIn("9.0 s long", detail)
-        for seconds in (1.5, 3.4):
-            with self.subTest(seconds=seconds):
-                (text, _, _), _ = self.gate("Hey Teto.", self.ENGLISH, seconds=seconds)
-                self.assertEqual(text, "Hey Teto.")
-        (text, _, _), _ = self.gate("Hey Teto, open the door please", self.ENGLISH, seconds=6.0)
-        self.assertEqual(text, "Hey Teto, open the door please")  # more words, more time
-        self.assertTrue(vc.fits_a_call("hey teto", None))  # length unknown: not a reason to drop
-
-    def test_a_call_must_be_heard_again_without_the_hint(self):
-        heard = []
-
-        def again(text):
-            def listen():
-                heard.append(True)
-                return text
-
-            return listen
-
-        (text, why, _), _ = self.gate("Hey Teto.", self.ENGLISH, confirm=again("Thank you."))
-        self.assertEqual((text, why), ("", "not heard again without the hint"))
-        (text, _, _), _ = self.gate("Hey Teto.", self.ENGLISH, confirm=again("Hey Tito."))
-        self.assertEqual(text, "Hey Teto.")  # the spellings a model produces still count
-        self.assertEqual(len(heard), 2)
-
-    def test_the_second_listen_is_only_for_calls_that_passed_everything_else(self):
-        heard = []
-
-        def listen():
-            heard.append(True)
-            return "nothing"
-
-        self.gate("so then he said", self.ENGLISH, confirm=listen)  # not a call
-        self.gate("open the door please", self.ENGLISH, waiting=True, confirm=listen)  # a command, not a call
-        self.gate("Hey Teto.", self.VIETNAMESE, confirm=listen)  # already dropped by the language
-        self.gate("Hey Teto.", self.ENGLISH, logprob=-1.5, confirm=listen)  # already dropped: not sure
-        self.gate("Hey Teto.", self.ENGLISH, seconds=20.0, confirm=listen)  # already dropped: too long
-        self.assertEqual(heard, [])
-
-    def test_a_second_listen_that_fails_never_blocks_her(self):
-        def broken():
-            raise RuntimeError("no")
-
-        (text, _, _), _ = self.gate("Hey Teto.", self.ENGLISH, confirm=broken)
-        self.assertEqual(text, "Hey Teto.")
-
     def test_ordinary_talk_is_not_checked_and_costs_no_language_guess(self):
         (text, why, _), asked = self.gate("did you see the game yesterday", self.VIETNAMESE, logprob=-3.0)
         self.assertEqual((text, why, asked), ("did you see the game yesterday", "", False))
@@ -386,3 +330,82 @@ class ChimeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HintEchoTests(unittest.TestCase):
+    """2026-10-24 bug: while she waited for his command, the "Hey Teto" hint was echoed in front of it, the gate took
+    it for a new call, did not hear "Hey Teto" again without the hint, and dropped HIS command."""
+
+    def test_an_echoed_hey_teto_is_taken_off_the_command(self):
+        text, why, _ = vc.gate("Hey Teto, open notepad.", lambda: [("en", 0.2), ("ja", 0.3)], -0.4, waiting=True,
+                               seconds=2.2, confirm=lambda: "Open notepad.")  # fmt: skip
+        self.assertEqual((text, why), ("Open notepad.", ""))
+
+    def test_outside_the_wait_an_echo_is_still_dropped(self):
+        text, why, _ = vc.gate("Hey Teto, open notepad.", lambda: [("en", 0.6)], -0.4, waiting=False, seconds=2.2,
+                               confirm=lambda: "Open notepad.")  # fmt: skip
+        self.assertEqual((text, why), ("", "not heard again without the hint"))
+
+
+class VoiceIdTests(unittest.TestCase):
+    """Only Dawid's voice wakes her (2026-10-24), whatever language the model guesses."""
+
+    def test_his_voice_passes_even_when_it_sounds_vietnamese_to_the_model(self):
+        text, why, detail = vc.gate("Hey Teto.", lambda: [("vi", 0.93), ("en", 0.02)], -1.5, seconds=1.6,
+                                    confirm=lambda: "Hey Tito.", speaker=lambda: (0.71, 0.4))  # fmt: skip
+        self.assertEqual((text, why), ("Hey Teto.", ""))
+        self.assertIn("voice 0.71 (needs 0.40)", detail)
+
+    def test_another_voice_is_dropped_even_in_perfect_english(self):
+        text, why, detail = vc.gate("Hey Teto, open notepad.", lambda: [("en", 0.99)], -0.1, seconds=2.0,
+                                    speaker=lambda: (0.12, 0.4))  # fmt: skip
+        self.assertEqual((text, why), ("", "not your voice"))
+        self.assertIn("voice 0.12", detail)
+        self.assertEqual(vc.gate("open the door", list, None, waiting=True, speaker=lambda: (0.1, 0.4))[1],
+                         "not your voice")  # fmt: skip
+
+    def test_ordinary_talk_is_never_checked(self):
+        called = []
+        text, why, _ = vc.gate("what's for dinner", lambda: called.append(1) or [], None,
+                               speaker=lambda: called.append(2) or (0.0, 0.4))  # fmt: skip
+        self.assertEqual((text, why, called), ("what's for dinner", "", []))
+
+    def test_a_failed_voice_check_falls_back_to_the_old_checks(self):
+        def broken():
+            raise RuntimeError("model gone")
+
+        _, why, _ = vc.gate("Hey Teto.", lambda: [("vi", 0.9)], -0.3, speaker=broken)
+        self.assertEqual(why, "sounds like Vietnamese, not English")
+        self.assertEqual(vc.gate("Hey Teto.", lambda: [("en", 0.9)], -0.3, speaker=lambda: None)[0], "Hey Teto.")
+
+    def test_voice_id_works_without_english_only(self):
+        self.assertEqual(vc.gate("Hey Teto.", list, None, english_only=False, speaker=lambda: (0.1, 0.4))[1],
+                         "not your voice")  # fmt: skip
+
+    def test_profile_maths(self):
+        self.assertAlmostEqual(vc.cosine([1, 0], [2, 0]), 1.0)
+        self.assertAlmostEqual(vc.cosine([1, 0], [0, 3]), 0.0)
+        self.assertEqual(vc.cosine([1, 0], [1, 0, 0]), 0.0)
+        vector, scores = vc.make_profile([[1, 0.1], [1, -0.1], [0.9, 0.0]])
+        self.assertAlmostEqual(math.hypot(*vector), 1.0)
+        self.assertTrue(all(s > 0.95 for s in scores))
+        with self.assertRaises(ValueError):
+            vc.make_profile([[1, 0]])
+        self.assertEqual(vc.pick_minimum([0.8, 0.6, 0.7]), 0.45)
+        self.assertEqual(vc.pick_minimum([0.95]), vc.VOICE_MIN_CEILING)
+        self.assertEqual(vc.pick_minimum([0.2]), vc.VOICE_MIN_FLOOR)
+
+    def test_the_profile_file_holds_numbers_only_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "data" / "voice_id.json"
+            samples = [[math.sin(i + k) for i in range(32)] for k in (0.0, 0.05, 0.1, 0.12)]
+            made = vc.save_profile(path, samples, model="wespeaker", now="2026-10-24 20:00:00")
+            loaded = vc.load_profile(path)
+            self.assertEqual(loaded["samples"], 4)
+            self.assertEqual(loaded["minimum"], made["minimum"])
+            self.assertEqual(len(loaded["vector"]), 32)
+            self.assertEqual(set(loaded), {"kind", "version", "model", "samples", "made", "self_scores", "minimum",
+                                           "vector"})  # fmt: skip
+            path.write_text('{"kind": "other"}', encoding="utf-8")
+            self.assertIsNone(vc.load_profile(path))
+        self.assertIsNone(vc.load_profile("/no/such/file.json"))

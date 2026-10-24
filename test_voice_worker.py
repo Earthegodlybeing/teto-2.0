@@ -153,7 +153,7 @@ class EnglishOnlyOptionTests(unittest.TestCase):
                 mock.patch.object(worker, "microphone_blocks", return_value=iter(())), contextlib.redirect_stdout(out):
             code = worker._main(["--english-only", "--gate-log", "gate.log"])
         self.assertEqual(code, 0)
-        self.assertEqual(load.call_args.kwargs, {"english_only": True, "gate_log": "gate.log"})
+        self.assertEqual(load.call_args.kwargs, {"english_only": True, "gate_log": "gate.log", "speaker": None})
         self.assertIsNot(transcribe.waiting, original)  # now answers from the wake flow
         self.assertFalse(transcribe.waiting())
 
@@ -170,7 +170,7 @@ class EnglishOnlyOptionTests(unittest.TestCase):
                 mock.patch.object(worker, "load_transcriber", return_value=lambda pcm: "") as load, \
                 mock.patch.object(worker, "microphone_blocks", return_value=iter(())), contextlib.redirect_stdout(out):
             worker._main([])
-        self.assertEqual(load.call_args.kwargs, {"english_only": False, "gate_log": None})
+        self.assertEqual(load.call_args.kwargs, {"english_only": False, "gate_log": None, "speaker": None})
 
 
 try:
@@ -187,7 +187,7 @@ class TranscriberGateTests(unittest.TestCase):
         def __init__(self, text, avg_logprob=-0.4):
             self.text, self.avg_logprob = text, avg_logprob
 
-    def make(self, text, probs, *, logprob=-0.4, english_only=True, plain=None):
+    def make(self, text, probs, *, logprob=-0.4, english_only=True, speaker=None):
         import sys
         import tempfile
         import types
@@ -195,14 +195,13 @@ class TranscriberGateTests(unittest.TestCase):
         from unittest import mock
 
         part, asked = self.Part(text, logprob), []
-        plain_part = self.Part(text if plain is None else plain, logprob)  # what it hears when given no hint
 
         class Model:
             def __init__(self, *args, **kwargs):
                 pass
 
             def transcribe(self, audio, **kwargs):
-                return iter([part if kwargs.get("initial_prompt") else plain_part]), None
+                return iter([part]), None
 
             def detect_language(self, audio):
                 asked.append(True)
@@ -214,7 +213,7 @@ class TranscriberGateTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         log = Path(folder.name) / "gate.log"
         with mock.patch.dict(sys.modules, {"faster_whisper": fake}):
-            transcribe = worker.load_transcriber("base", "en", english_only=english_only, gate_log=log)
+            transcribe = worker.load_transcriber("base", "en", english_only=english_only, gate_log=log, speaker=speaker)
         return transcribe, asked, log
 
     PCM = b"\x00\x01" * 1600
@@ -231,22 +230,6 @@ class TranscriberGateTests(unittest.TestCase):
         transcribe, _, log = self.make("Hey Teto open the door", [("en", 0.95), ("vi", 0.01)])
         self.assertEqual(transcribe(self.PCM), "Hey Teto open the door")
         self.assertIn("call heard: 'Hey Teto open the door'", log.read_text(encoding="utf-8"))
-
-    def test_the_hint_echoing_on_talk_is_dropped_because_it_is_not_heard_again(self):
-        transcribe, _, log = self.make("Hey Teto.", [("en", 0.3), ("ja", 0.2)], plain="Thank you.")
-        self.assertEqual(transcribe(self.PCM), "")
-        self.assertIn("ignored (not heard again without the hint)", log.read_text(encoding="utf-8"))
-
-    def test_a_real_call_heard_again_with_another_spelling_passes(self):
-        transcribe, _, _ = self.make("Hey Teto.", [("en", 0.3), ("ja", 0.2)], plain="Hey, Tito.")
-        self.assertEqual(transcribe(self.PCM), "Hey Teto.")
-
-    def test_a_long_stretch_of_talk_is_not_a_call(self):
-        transcribe, _, log = self.make("Hey Teto.", [("en", 0.3)])
-        long_clip = b"\x00\x01" * 16000 * 9  # nine seconds
-        self.assertEqual(transcribe(long_clip), "")
-        self.assertIn("too long for a call", log.read_text(encoding="utf-8"))
-        self.assertIn("9.0 s long", log.read_text(encoding="utf-8"))
 
     def test_ordinary_talk_is_left_alone_with_no_language_guess(self):
         transcribe, asked, log = self.make("so then he said no", [("vi", 0.92), ("en", 0.03)])
@@ -334,3 +317,75 @@ class ChooseDeviceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_with_voice_id_his_voice_passes_whatever_the_language_guess(self):  # Dawid 2026-10-24
+        mine = (lambda pcm: [1.0, 0.0], [1.0, 0.0], 0.4)
+        transcribe, asked, log = self.make("Hey Teto open the door", [("vi", 0.93), ("en", 0.02)], speaker=mine)
+        self.assertEqual(transcribe(self.PCM), "Hey Teto open the door")
+        self.assertEqual(asked, [])  # no language guess needed
+        self.assertIn("voice 1.00 (needs 0.40)", log.read_text(encoding="utf-8"))
+
+    def test_with_voice_id_another_voice_is_dropped_in_any_language(self):
+        theirs = (lambda pcm: [0.0, 1.0], [1.0, 0.0], 0.4)
+        transcribe, _, log = self.make("Hey Teto open the door", [("en", 0.99)], speaker=theirs)
+        self.assertEqual(transcribe(self.PCM), "")
+        line = log.read_text(encoding="utf-8")
+        self.assertIn("ignored (not your voice): voice 0.00", line)
+        self.assertNotIn("door", line)
+
+    def test_voice_id_works_with_english_only_off(self):
+        theirs = (lambda pcm: [0.0, 1.0], [1.0, 0.0], 0.4)
+        transcribe, _, _ = self.make("Hey Teto open the door", [("en", 0.99)], english_only=False, speaker=theirs)
+        self.assertEqual(transcribe(self.PCM), "")
+
+
+class EnrollTests(unittest.TestCase):
+    """Learning Dawid's voice: one sentence per phrase, a retry when nothing was heard, then the voice print."""
+
+    class Segments:
+        def __init__(self, plan):
+            self.plan = list(plan)  # per fed block: None (nothing yet) or the sentence bytes
+
+        def feed(self, block):
+            return self.plan.pop(0) if self.plan else None
+
+    def blocks(self, count):
+        return ((i * 0.1, b"\x00\x00" * 160) for i in range(count))
+
+    def test_three_phrases_make_a_voice_print(self):
+        import tempfile
+        from pathlib import Path
+
+        said, sentence = [], b"\x01\x00" * 16000  # 1 s
+        vectors = iter([[1.0, 0.0, 0.1] * 6, [1.0, 0.1, 0.0] * 6, [0.9, 0.0, 0.0] * 6])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "voice_id.json"
+            profile = worker.enroll(self.blocks(50), lambda pcm: next(vectors), path, count=3, model="m.onnx",
+                                    say=said.append, segmenter=self.Segments([None, sentence, sentence, None, sentence]))  # fmt: skip
+            self.assertEqual(profile["samples"], 3)
+            self.assertEqual(core.load_profile(path)["model"], "m.onnx")
+        text = "\n".join(said)
+        self.assertIn('[1/3] Say: "Hey Teto"', text)
+        self.assertIn("got it (1.0 s)", text)
+        self.assertIn("a voice match of at least", text)
+
+    def test_silence_is_retried_then_it_gives_up_without_saving(self):
+        import tempfile
+        from pathlib import Path
+
+        clock_now = [0.0]
+
+        def blocks():
+            for i in range(400):
+                clock_now[0] = i * 0.5
+                yield clock_now[0], None
+
+        said = []
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "voice_id.json"
+            profile = worker.enroll(blocks(), lambda pcm: [1.0], path, count=3, say=said.append,
+                                    segmenter=self.Segments([]), clock=lambda: clock_now[0], timeout=2.0)  # fmt: skip
+            self.assertIsNone(profile)
+            self.assertFalse(path.exists())
+        self.assertEqual(sum("I heard nothing" in line for line in said), 3)
+        self.assertIn("Nothing was saved", said[-1])

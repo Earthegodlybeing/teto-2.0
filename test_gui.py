@@ -1574,6 +1574,68 @@ class MicrophonePickerTests(unittest.TestCase):
         self.assertIn("(microphones: the voice add-on is not installed yet)", window.log_text())
 
 
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class VoiceIdWindowTests(unittest.TestCase):
+    """Voice ID (Dawid 2026-10-24: "only my voice wakes her"): the job and the listener's options."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self):
+        voice = FakeVoice()
+        window = gui.MainWindow(FakeEngine(), gui.Signals(), live=False, runner=FakeRunner(), voice=voice,
+                                play=lambda: None, speaker=FakeSpeaker())  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window, voice
+
+    def test_listening_pauses_while_he_records_and_comes_back_after(self):
+        window, voice = self.make()
+        window.start_voice()
+        self.assertTrue(window.start_job("voiceid", confirm=lambda q: True))
+        self.assertFalse(window.voice_button.isChecked())  # the "Hey Teto" samples are not calls
+        self.assertEqual(voice.stops, 1)
+        window.runner.live.discard("voiceid")
+        window.on_event("job", {"id": "voiceid", "exit": 0})
+        self.assertTrue(window.voice_button.isChecked())
+        self.assertEqual(voice.started, 2)
+
+    def test_with_voice_off_it_stays_off(self):
+        window, voice = self.make()
+        window.start_job("voiceid", confirm=lambda q: True)
+        window.runner.live.discard("voiceid")
+        window.on_event("job", {"id": "voiceid", "exit": 0})
+        self.assertFalse(window.voice_button.isChecked())
+        self.assertEqual(voice.started, 0)
+
+    def test_the_listener_gets_voice_id_only_with_a_voice_print_and_the_model(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(gui.gui_core, "HERE", Path(folder)), \
+                mock.patch.object(config, "VOICE_ID", True), mock.patch.object(config, "VOICE_ID_MIN", 0.0):
+            self.assertNotIn("--voice-id", gui.voice_args())
+            for name in (config.VOICE_ID_PROFILE, config.VOICE_ID_MODEL):
+                (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / name).write_text("x")
+            args = gui.voice_args()
+            self.assertIn("--voice-id", args)
+            self.assertIn("--speaker-model", args)
+            self.assertNotIn("--voice-min", args)
+            with mock.patch.object(config, "VOICE_ID_MIN", 0.5):
+                args = gui.voice_args()
+                self.assertEqual(args[args.index("--voice-min") + 1], "0.5")
+            with mock.patch.object(config, "VOICE_ID", False):
+                self.assertNotIn("--voice-id", gui.voice_args())
+
+    def test_the_chat_says_when_voice_id_is_on(self):
+        window, _ = self.make()
+        window.start_voice()
+        window.on_voice({"event": "ready", "device": "C920", "voice_id": True})
+        self.assertIn("voice ID on: only your voice wakes her", window.log_text())
+
+
 def gui_engine(session):
     return FakeEngine(session=session)
 
