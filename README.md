@@ -23,6 +23,8 @@ Voice ID: only your voice wakes her. Jobs > Voice > "Teach Teto your voice" (set
 and keeps a voice print (numbers, never sound) in data/voice_id.json; delete it and she forgets.
 Answering her "Allow Teto to ...?" box: with voice ID on, say "yes" or "no" instead of clicking (only a lone word in your voice;
 a yes to anything that could send, delete, pay or install still needs a click (Enter is allowed; config.VOICE_ANSWERS).
+Normal apps (Notepad, Blender, games...): guessed clicks and everyday keys (Enter, Ctrl+S/Z/C/V...) do not ask (config.NORMAL_APPS_TRUSTED);
+browsers, messaging/login windows, VS Code and other terminals/system tools, send/delete/pay buttons and typing in non-search fields still ask.
 Microphone: the picker next to the voice status on the Chat page (or Settings > Microphone); a change restarts the listener.
 Teto talks: the Speak button reads her answers aloud (plain Windows voice, config.SPEAK_*); `python speech.py "hello"` tests it.
 Her real voice: the Windows voice is turned into the Teto voice by RVC (voice_models/teto.pth + teto.index, built once with `python setup_rvc.py`, config.SPEAK_RVC / RVC_*); the plain voice speaks whenever it is not ready. `.venv_rvc\Scripts\python rvc_worker.py --selftest --play` plays both so you can compare.

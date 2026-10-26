@@ -60,6 +60,24 @@ NAV_KEYS = frozenset({
 })  # fmt: skip
 MAX_AUTO_TYPE = 120
 
+# "Use apps like normal" (Dawid 2026-10-26: "normal keys + clicks, except core system apps and VS Code"): in an ordinary
+# desktop app, a click the AI only guessed and the everyday keys below do not ask. Everything else here still asks:
+# destructive or outgoing buttons, sensitive and messaging windows, secret fields, typing outside search boxes.
+# Never "normal": a browser (its page can say anything), a window we cannot read, and these protected apps.
+PROTECTED_APP = re.compile(
+    r"visual studio|\bvs ?code\b|pycharm|intellij|\bcursor\b|windsurf|antigravity|sublime|powershell|command prompt|\bcmd\b"
+    r"|terminal|\bconsole\b|\bbash\b|\bwsl\b|ubuntu|\bshell\b|task manager|registry|regedit|control panel"
+    r"|^\s*settings\s*$|device manager|computer management|disk management|diskpart|\bservices\b|event viewer"
+    r"|task scheduler|group policy|system configuration|msconfig|windows security|defender|firewall|bios"
+    r"|user account control|\bsetup\b|install|uninstall|\bupdate\b|\bformat\b|\bdelete\b|\bremove\b|\berase\b"
+    r"|file explorer|this pc|\bgit\b|\bssh\b|\bftp\b|anydesk|teamviewer|\bvpn\b|balenaetcher|diskgenius",
+    re.IGNORECASE,
+)
+NORMAL_KEYS = frozenset({
+    "enter", "space", "backspace", "ctrl+s", "ctrl+z", "ctrl+y", "ctrl+shift+z", "ctrl+a", "ctrl+c", "ctrl+v",
+    "ctrl+x", "ctrl+n", "ctrl+b", "ctrl+i", "ctrl+u", "ctrl+enter",
+})  # fmt: skip
+
 
 @dataclass(frozen=True)
 class Decision:
@@ -97,6 +115,19 @@ def _sensitive(window_title):
     return MESSAGING_WINDOW.search(title) is not None and not trusted_site(title)
 
 
+def normal_app(window_title):
+    """True for an ordinary desktop app we may use without asking about guessed clicks and everyday keys
+    (config.NORMAL_APPS_TRUSTED). False for an unreadable title, a browser or web page, a sensitive or messaging
+    window, and the protected apps (editors with terminals, shells, system tools, installers, remote desktops)."""
+    title = (window_title or "").strip()
+    if not config.NORMAL_APPS_TRUSTED or not title:
+        return False
+    if _ADDRESS.search(title) or _sensitive(title) or PROTECTED_APP.search(title):
+        return False
+    lowered = title.lower()
+    return not any(hint.lower() in lowered for hint in config.BROWSER_HINTS)
+
+
 def is_search_field(name):
     """Typing here only searches, so Enter right after it may run by itself."""
     return bool(name) and SEARCH_FIELD.search(name) is not None and SECRET_FIELD.search(name) is None
@@ -119,7 +150,7 @@ def click_risk(*, risky, ai_pick, kind, window_title="", name=""):
         reasons.append("this sends, posts or calls")
     if _sensitive(window_title):
         reasons.append("this window looks sensitive (bank, login, payment, messages...)")
-    if ai_pick and config.CONFIRM_AI_PICKS and kind not in TEXT_KINDS:
+    if ai_pick and config.CONFIRM_AI_PICKS and kind not in TEXT_KINDS and not normal_app(window_title):
         reasons.append("a guess, not an exact match (picked by the AI, or only spelled alike)")
     return _ask(*reasons) if reasons else Decision(AUTO)
 
@@ -152,6 +183,8 @@ def press_risk(key, *, after_search_type, window_title=""):
         return _ask("this window looks sensitive (bank, login, payment, messages...)")
     key = key.lower()
     if key in NAV_KEYS:
+        return Decision(AUTO)
+    if key in NORMAL_KEYS and normal_app(window_title):
         return Decision(AUTO)
     if key == "enter" and after_search_type:
         return Decision(AUTO)

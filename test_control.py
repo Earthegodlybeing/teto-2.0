@@ -166,6 +166,9 @@ class AiPickTests(unittest.TestCase):
     def setUp(self):
         self.asked = []
         self.calls = []
+        patcher = mock.patch.object(config, "NORMAL_APPS_TRUSTED", False)  # these test the "ask" rules themselves
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def confirm(self, question):
         self.asked.append(question)
@@ -540,6 +543,9 @@ class UrlTests(unittest.TestCase):
 
 class KeyboardTests(unittest.TestCase):
     def test_typing_and_keys_ask_first(self):
+        patcher = mock.patch.object(config, "NORMAL_APPS_TRUSTED", False)  # these test the "ask" rules themselves
+        patcher.start()
+        self.addCleanup(patcher.stop)
         asked = []
 
         def confirm(description):
@@ -678,6 +684,9 @@ class AutonomyTests(unittest.TestCase):
         self.assertEqual(len(self.asked), 1)
 
     def test_enter_after_a_confirmed_non_search_text_still_asks(self):
+        patcher = mock.patch.object(config, "NORMAL_APPS_TRUSTED", False)  # these test the "ask" rules themselves
+        patcher.start()
+        self.addCleanup(patcher.stop)
         controller, _backend, _ = self.make()
         controller.handle("click message, type hi and press enter")
         self.assertEqual(len(self.asked), 2)  # the typing and the Enter
@@ -1062,6 +1071,9 @@ class SpelledAlikeClickTests(unittest.TestCase):
     """2026-10-14 review: "click play" clicked "Pay now" with no question, as if it were the name."""
 
     def test_a_click_found_only_by_spelling_asks_first_and_says_so(self):
+        patcher = mock.patch.object(config, "NORMAL_APPS_TRUSTED", False)  # these test the "ask" rules themselves
+        patcher.start()
+        self.addCleanup(patcher.stop)
         asked = []
         slave = [Element(1, "Slave mode", "Button", (10, 10, 50, 30)), Element(2, "Help", "Button", (60, 10, 99, 30))]
         controller, backend, _ = build(elements=slave, confirm=lambda q: asked.append(q) or False)
@@ -1320,3 +1332,51 @@ class OwnWindowTests(unittest.TestCase):
         controller, _, _ = build(app_index=index, windows=("Teto 2.0", "Teto - fan wiki - Opera"), moved=moved)
         controller.handle("open teto")
         self.assertEqual(moved, [2])
+
+
+class NormalAppTests(unittest.TestCase):
+    """Dawid 2026-10-26: "allow her to use apps like normal" (normal keys + clicks, except core system apps and VS Code).
+    The default test window is "Notes", an ordinary app."""
+
+    def setUp(self):
+        self.asked = []
+
+    def confirm(self, question):
+        self.asked.append(question)
+        return True
+
+    def pick(self, target, elements):
+        return ELEMENTS[1]
+
+    def test_a_guessed_click_in_a_normal_app_runs_without_a_question(self):
+        controller, backend, _ = build(confirm=self.confirm, pick=self.pick)
+        report = controller.handle("click the folders thing")
+        self.assertTrue(report.ok)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(backend.calls, [("click", 80, 775, 1, "left")])
+        self.assertIn("[AI pick]", report.message)  # still said in the report
+
+    def test_a_guessed_click_in_vs_code_still_asks(self):
+        controller, _backend, _ = build(confirm=self.confirm, pick=self.pick, title="main.py - teto2 - Visual Studio Code")
+        controller.handle("click the folders thing")
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("picked by the AI", self.asked[0])
+
+    def test_an_everyday_key_in_a_normal_app_runs_without_a_question(self):
+        controller, backend, _ = build(confirm=self.confirm)
+        report = controller.handle("press ctrl+s")
+        self.assertTrue(report.ok)
+        self.assertEqual((self.asked, backend.calls), ([], [("hotkey", "ctrl", "s")]))
+
+    def test_the_same_key_in_a_terminal_or_a_browser_asks(self):
+        for title in ("Windows PowerShell", "Claude - Opera"):
+            self.asked.clear()
+            controller, _backend, _ = build(confirm=self.confirm, title=title)
+            controller.handle("press ctrl+s")
+            self.assertEqual(len(self.asked), 1, title)
+
+    def test_typing_text_into_a_normal_app_field_still_asks(self):
+        controller, _, _ = build(confirm=self.confirm)
+        controller.handle("type hello")
+        self.assertEqual(len(self.asked), 1)  # "I don't know which field": typing is not part of this change
+

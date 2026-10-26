@@ -73,6 +73,10 @@ SETTINGS = (
     Setting("AUTO_APPROVE_SAFE", "Safety", "Safe actions run without asking", "bool",
             "Off: every typing, key press and opening asks first. Sending, deleting, logging in and payments always "
             "ask either way."),
+    Setting("NORMAL_APPS_TRUSTED", "Safety", "Use normal apps without asking (guessed clicks, everyday keys)", "bool",
+            "In an ordinary desktop app, a click the AI guessed and keys like Enter, Space, Backspace and Ctrl+S/Z/C/V "
+            "do not ask. Browsers, messaging and login windows, VS Code and other editors with terminals, shells, system "
+            "tools and installers always ask, and so do send, delete and payment buttons."),
     Setting("CONFIRM_AI_PICKS", "Safety", "Ask before clicking what the AI only guessed", "bool",
             "When no name matches, a model picks the element (right about 93 % of the time, not always)."),
     Setting("TRUSTED_SITES", "Safety", "Sites where she may type a message without asking", "sites",

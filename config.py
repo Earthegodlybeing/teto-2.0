@@ -47,6 +47,12 @@ SWAP_SECONDS_BY_ALIAS = {"neru": 90}  # 38 GB model: a guess, the real number re
 # Autonomy. Safe actions run by themselves, slightly dangerous ones ask (see policy.py).
 # Set AUTO_APPROVE_SAFE = False to get a confirmation for every type/press/open again.
 AUTO_APPROVE_SAFE = True
+# Dawid 2026-10-26: "allow her to use apps like normal" -> "normal keys + clicks (except core system apps, VS Code)".
+# In an ordinary desktop app (not a browser, not a messaging/login/bank window, not an editor with a terminal, a shell, a
+# system tool or an installer: policy.PROTECTED_APP) a click the AI only guessed and everyday keys (Enter, Space,
+# Backspace, Ctrl+S/Z/Y/A/C/V/X/N/B/I/U) run without asking. Destructive or outgoing buttons and typing outside search
+# boxes still ask.
+NORMAL_APPS_TRUSTED = True
 # Sites where you allowed messaging without popups (Dawid, 2026-10-13): clicking and typing a
 # message run by themselves. Only the real address counts (the Teto browser knows it; a desktop
 # window title like "Instagram - Opera" does not), and log-in pages, password fields, long text,

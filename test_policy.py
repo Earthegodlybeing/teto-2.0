@@ -187,3 +187,52 @@ class TrustedSiteTests(unittest.TestCase):
     def test_the_list_can_be_emptied(self):
         with mock.patch.object(config, "TRUSTED_SITES", ()):
             self.assertEqual(policy.type_risk("hi", "Message...", DM).level, "ask")
+
+
+class NormalAppTests(unittest.TestCase):
+    """Dawid 2026-10-26: "allow her to use apps like normal" -> normal keys + clicks, except core system apps and VS Code."""
+
+    NORMAL = ("Untitled - Notepad", "Calculator", "Blender", "Steam", "Document1 - Word", "Paint")
+    NOT_NORMAL = (
+        "settings.py - teto2 - Visual Studio Code", "Windows PowerShell", "Command Prompt", "Settings", "Task Manager",
+        "Registry Editor", "Device Manager", "mBank - Opera", "Instagram - Opera", "WhatsApp", "Inbox (3) - Gmail",
+        "Windows Security", "User Account Control", "Setup - Something", "PyCharm", "File Explorer", "Delete file",
+        "Wikipedia https://en.wikipedia.org/wiki/Cat", "AnyDesk", "",
+    )  # fmt: skip
+
+    def test_which_windows_count_as_normal_apps(self):
+        for title in self.NORMAL:
+            self.assertTrue(policy.normal_app(title), title)
+        for title in self.NOT_NORMAL:
+            self.assertFalse(policy.normal_app(title), title)
+        self.assertFalse(policy.normal_app(None))
+
+    def test_a_guessed_click_in_a_normal_app_runs_but_not_in_the_others(self):
+        for title in self.NORMAL:
+            self.assertEqual(policy.click_risk(risky=False, ai_pick=True, kind="Button", window_title=title).level, "auto")
+        for title in ("Visual Studio Code", "Windows PowerShell", "Instagram - Opera", "", "Wikipedia https://x.org/"):
+            self.assertEqual(policy.click_risk(risky=False, ai_pick=True, kind="Button", window_title=title).level, "ask")
+
+    def test_destructive_and_outgoing_buttons_still_ask_in_a_normal_app(self):
+        title = "Untitled - Notepad"
+        self.assertEqual(policy.click_risk(risky=True, ai_pick=True, kind="Button", window_title=title).level, "ask")
+        self.assertEqual(policy.click_risk(risky=False, ai_pick=False, kind="Button", window_title=title,
+                                           name="Send").level, "ask")  # fmt: skip
+
+    def test_everyday_keys_run_in_a_normal_app_only(self):
+        for key in ("enter", "space", "backspace", "ctrl+s", "ctrl+z", "ctrl+v", "ctrl+a", "CTRL+X"):
+            self.assertEqual(policy.press_risk(key, after_search_type=False, window_title="Untitled - Notepad").level, "auto", key)
+            self.assertEqual(policy.press_risk(key, after_search_type=False, window_title="x.py - Visual Studio Code").level,
+                             "ask", key)  # fmt: skip
+            self.assertEqual(policy.press_risk(key, after_search_type=False).level, "ask", key)  # unknown window
+
+    def test_closing_and_system_keys_still_ask_in_a_normal_app(self):
+        for key in ("alt+f4", "ctrl+w", "win", "delete", "ctrl+shift+delete", "ctrl+p"):
+            self.assertEqual(policy.press_risk(key, after_search_type=False, window_title="Untitled - Notepad").level, "ask", key)
+
+    def test_it_can_be_switched_off_and_auto_approve_off_beats_it(self):
+        with mock.patch.object(config, "NORMAL_APPS_TRUSTED", False):
+            self.assertFalse(policy.normal_app("Untitled - Notepad"))
+            self.assertEqual(policy.press_risk("ctrl+s", after_search_type=False, window_title="Untitled - Notepad").level, "ask")
+        with mock.patch.object(config, "AUTO_APPROVE_SAFE", False):
+            self.assertEqual(policy.press_risk("ctrl+s", after_search_type=False, window_title="Untitled - Notepad").level, "ask")
