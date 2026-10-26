@@ -9,7 +9,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # no real window needed
 
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     import gui
@@ -1634,6 +1634,85 @@ class VoiceIdWindowTests(unittest.TestCase):
         window.start_voice()
         window.on_voice({"event": "ready", "device": "C920", "voice_id": True})
         self.assertIn("voice ID on: only your voice wakes her", window.log_text())
+
+
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class SpokenAnswerTests(unittest.TestCase):
+    """Dawid 2026-10-26: "i'm tired of clicking yes, can i say yes instead?" Her "Allow Teto to ...?" box takes a yes / no."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, *, listening=True):
+        voice = FakeVoice()
+        engine = FakeEngine()
+        window = gui.MainWindow(engine, gui.Signals(), live=False, runner=FakeRunner(), voice=voice,
+                                play=lambda: None, speaker=FakeSpeaker())  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        window.start_voice()
+        window.on_voice({"event": "ready", "device": "C920", "voice_id": listening, "answers": listening})
+        return window, engine, voice
+
+    def say(self, window, *answers):
+        """While the box is open (a real modal box, offscreen) the listener reports these answers, one after another."""
+        for number, yes in enumerate(answers):
+            QTimer.singleShot(50 + 50 * number, lambda yes=yes: window.on_voice({"event": "answer", "yes": yes}))
+        QTimer.singleShot(2500, lambda: window._question is not None and window._question.done(0))  # never hang
+
+    def test_voice_args_ask_for_spoken_answers_only_with_voice_id_and_the_setting(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(gui.gui_core, "HERE", Path(folder)), \
+                mock.patch.object(config, "VOICE_ID", True), mock.patch.object(config, "VOICE_ANSWERS", True):
+            self.assertNotIn("--answers", gui.voice_args())  # no voice print: nobody to tell his voice from
+            for name in (config.VOICE_ID_PROFILE, config.VOICE_ID_MODEL):
+                (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / name).write_text("x")
+            self.assertIn("--answers", gui.voice_args())
+            with mock.patch.object(config, "VOICE_ANSWERS", False):
+                self.assertNotIn("--answers", gui.voice_args())
+
+    def test_the_chat_says_when_answers_by_voice_work(self):
+        window, _, _ = self.make()
+        self.assertIn("answer her", window.log_text())
+        window, _, _ = self.make(listening=False)
+        self.assertNotIn("answer her", window.log_text())
+
+    def test_saying_yes_answers_the_box(self):
+        window, engine, voice = self.make()
+        self.say(window, True)
+        window.on_event("confirm", "click 'Save'")
+        self.assertEqual(engine.bridge.answers, [True])
+        self.assertEqual([w for w in voice.sent if w in ("ask", "unask")], ["ask", "unask"])
+        self.assertIsNone(window._question)
+        self.assertIn("you answered yes by voice", window.log_text())
+
+    def test_saying_no_answers_the_box(self):
+        window, engine, _ = self.make()
+        self.say(window, False)
+        window.on_event("confirm", "click 'Save'")
+        self.assertEqual(engine.bridge.answers, [False])
+
+    def test_a_yes_to_something_that_could_send_or_delete_must_be_a_click_but_a_no_works(self):
+        window, engine, _ = self.make()
+        self.say(window, True, False)  # the yes is refused, the no after it answers
+        window.on_event("confirm", "click 'Delete all'")
+        self.assertEqual(engine.bridge.answers, [False])
+        self.assertIn("needs a click", window.log_text())
+
+    def test_without_spoken_answers_the_box_is_unchanged(self):
+        window, engine, voice = self.make(listening=False)
+        with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Yes):
+            window.on_event("confirm", "click 'Save'")
+        self.assertEqual(engine.bridge.answers, [True])
+        self.assertNotIn("ask", voice.sent)
+
+    def test_a_late_answer_when_no_box_is_open_does_nothing(self):
+        window, engine, _ = self.make()
+        window.on_voice({"event": "answer", "yes": True})
+        self.assertEqual(engine.bridge.answers, [])
 
 
 def gui_engine(session):

@@ -315,6 +315,100 @@ class ChooseDeviceTests(unittest.TestCase):
         self.assertIn("plugged in", event["message"])
 
 
+class AnswerLoopTests(unittest.TestCase):
+    """While her question box is open, the next sentence is only a yes or a no (and "hey Teto" is not listened for)."""
+
+    QUIET = "." * 12
+    SENTENCE = "#" * 20 + "." * 16
+
+    def listen(self, pattern, asks, heard, *, answer=None):
+        clock = Clock()
+        events, texts, state = [], iter(heard), {"i": 0}
+
+        def asking():
+            state["i"] += 1
+            return asks(state["i"])
+
+        worker.run(
+            sound(pattern, clock), lambda pcm: next(texts), events.append, flow=core.WakeFlow(clock=clock),
+            segmenter=core.Segmenter(), clock=clock, asking=asking, answer=answer,
+        )  # fmt: skip
+        return events
+
+    def test_a_yes_while_the_box_is_open_is_an_answer_event(self):
+        events = self.listen(self.QUIET + self.SENTENCE, lambda n: True, [], answer=lambda pcm: True)
+        self.assertEqual([e["event"] for e in events], ["thinking", "answer"])
+        self.assertIs(events[-1]["yes"], True)
+
+    def test_a_no_is_an_answer_too(self):
+        events = self.listen(self.QUIET + self.SENTENCE, lambda n: True, [], answer=lambda pcm: False)
+        self.assertEqual(events[-1], {"event": "answer", "yes": False})
+
+    def test_something_that_is_not_an_answer_gives_no_event_and_never_wakes_her(self):
+        events = self.listen(self.QUIET + self.SENTENCE, lambda n: True, ["Hey Teto, open notepad"],
+                             answer=lambda pcm: None)  # fmt: skip
+        self.assertEqual([e["event"] for e in events], ["thinking"])  # the speech model was not even asked
+
+    def test_when_nothing_is_asked_a_yes_is_just_talk(self):
+        events = self.listen(self.QUIET + self.SENTENCE, lambda n: False, ["yes"], answer=lambda pcm: True)
+        self.assertNotIn("answer", [e["event"] for e in events])
+
+    def test_without_an_answer_function_the_box_changes_nothing(self):
+        events = self.listen(self.QUIET + self.SENTENCE, lambda n: True, ["Hey Teto, open notepad"])
+        self.assertEqual([e["event"] for e in events], ["thinking", "wake", "command"])
+
+    def test_a_yes_said_before_the_box_opened_is_not_the_answer(self):
+        # the box opens 5 blocks into a 8-block "yes": what was said so far is thrown away, 3 blocks are too short
+        kept = self.listen(self.QUIET + "#" * 8 + "." * 16, lambda n: n > 17, [], answer=lambda pcm: True)
+        self.assertNotIn("answer", [e["event"] for e in kept])
+        whole = self.listen(self.QUIET + "#" * 8 + "." * 16, lambda n: True, [], answer=lambda pcm: True)
+        self.assertIn("answer", [e["event"] for e in whole])  # the same sound is an answer when the box was already open
+
+
+@unittest.skipIf(_numpy is None, "numpy is not installed")
+class AnswerTranscriberTests(unittest.TestCase):
+    Part = TranscriberGateTests.Part
+    make = TranscriberGateTests.make
+    PCM = TranscriberGateTests.PCM
+
+    def test_his_yes_is_accepted_and_logged(self):
+        mine = (lambda pcm: [1.0, 0.0], [1.0, 0.0], 0.55)
+        transcribe, _, log = self.make("Yes.", [("en", 0.9)], speaker=mine)
+        self.assertIs(transcribe.answer(self.PCM), True)
+        self.assertIn("answer yes (voice 1.00 (needs 0.55)", log.read_text(encoding="utf-8"))
+
+    def test_his_no_is_accepted(self):
+        mine = (lambda pcm: [1.0, 0.0], [1.0, 0.0], 0.55)
+        transcribe, _, _ = self.make("No.", [("en", 0.9)], speaker=mine)
+        self.assertIs(transcribe.answer(self.PCM), False)
+
+    def test_another_voice_saying_yes_is_ignored_and_logged(self):
+        theirs = (lambda pcm: [0.0, 1.0], [1.0, 0.0], 0.55)
+        transcribe, _, log = self.make("Yes.", [("en", 0.9)], speaker=theirs)
+        self.assertIsNone(transcribe.answer(self.PCM))
+        self.assertIn("answer ignored (not your voice)", log.read_text(encoding="utf-8"))
+
+    def test_talk_that_is_not_a_yes_or_no_leaves_no_trace(self):
+        mine = (lambda pcm: [1.0, 0.0], [1.0, 0.0], 0.55)
+        transcribe, _, log = self.make("I think so, yes, open notepad", [("en", 0.9)], speaker=mine)
+        self.assertIsNone(transcribe.answer(self.PCM))
+        self.assertFalse(log.exists())
+
+    def test_without_voice_id_nothing_is_ever_an_answer(self):
+        transcribe, _, _ = self.make("Yes.", [("en", 0.9)], speaker=None)
+        self.assertIsNone(transcribe.answer(self.PCM))
+
+
+class AskControlTests(unittest.TestCase):
+    def test_ask_and_unask_lines_are_followed(self):
+        control = worker.Control()
+        control.watch(["ask\n"])
+        self.assertTrue(control.asking)
+        control = worker.Control()
+        control.watch(["ask\n", " UNASK \n"])
+        self.assertFalse(control.asking)
+
+
 if __name__ == "__main__":
     unittest.main()
 

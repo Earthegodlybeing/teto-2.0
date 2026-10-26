@@ -6,6 +6,7 @@ separate voice venv, and the tests can run it with made-up text and synthetic so
   find_wake(text)      "Hey, Teto, open notepad" -> Wake(command="open notepad"); None when she was not called
   gate(text, ...)      keeps other people's talk from waking her: with a voice print (voice ID) only Dawid's voice
                        counts; without one, the older English-only guess (Vietnamese talk never wakes her)
+  parse_answer / answer_gate   a bare "yes" / "no" (his voice only) answers her "Allow Teto to ...?" box
   voice ID             cosine / make_profile / load_profile / save_profile: Dawid's voice print (data/voice_id.json)
   is_stop(text)        "stop" / "cancel" / "never mind": ends what Teto is doing, without asking a model
   is_noise(text)       what a speech model invents out of silence ("Thank you.", "..."): ignored
@@ -171,6 +172,62 @@ def gate(text, language_probs, logprob, *, english_only=True, waiting=False, sec
                 return again.strip(), "", detail  # the hint echoed "Hey Teto" onto his command: keep what he said
             return "", "not heard again without the hint", detail
     return text, "", detail
+
+
+# -- answering her question with the voice (Dawid 2026-10-26: "i'm tired of clicking yes, can i say yes instead?") ----
+# Only while her "Allow Teto to ...?" box is open (the window tells the worker with "ask"/"unask"), only with voice ID
+# (a bare "yes" has no "Hey Teto" to anchor it, so the voice is the only proof it was him), only a short sentence that
+# is NOTHING but a yes or a no. "ok"/"okay"/"sure" are not yes: they are what he says to himself and what a speech
+# model invents out of noise. A "no" always works; a "yes" to something that could send, delete or spend does not.
+YES_PHRASES = frozenset({"yes", "yeah", "yep", "yup", "yes please", "yes do it", "do it", "go ahead", "allow", "allow it"})
+NO_PHRASES = frozenset({"no", "nope", "nah", "no thanks", "no thank you", "dont", "don't", "do not", "dont do it",
+                        "don't do it", "deny", "cancel", "stop", "never mind"})  # fmt: skip
+ANSWER_MAX_SECONDS = 3.5  # the clip holds about 1.2 s of lead-in and trailing quiet around the word
+_ANSWER_NAME = re.compile(r"\b(?:hey\s+)?(?:teto|tetto|tito|tedo)\b", re.IGNORECASE)
+_RISKY = re.compile(
+    r"\b(?:delet\w*|remov\w*|eras\w*|format\w*|send\w*|repl(?:y|ies)|post\w*|publish\w*|submit\w*|pay\w*|buy\w*|"
+    r"purchas\w*|order\w*|checkout|transfer\w*|(?:un)?install\w*|password\w*|log\s?out|sign\s?(?:in|out)|shut\w*|"
+    r"restart\w*|enter|return)\b",
+    re.IGNORECASE,
+)  # fmt: skip
+
+
+def parse_answer(text):
+    """True for a bare yes, False for a bare no, None for anything else ("yes, and open notepad" is not an answer)."""
+    words = " ".join(_words(_ANSWER_NAME.sub(" ", text)))
+    if words in YES_PHRASES:
+        return True
+    if words in NO_PHRASES:
+        return False
+    return None
+
+
+def risky_for_voice(description):
+    """True when a yes to this question must be a click: it could send, delete, pay, install or press Enter."""
+    return _RISKY.search(str(description)) is not None
+
+
+def answer_gate(text, speaker, seconds=None):
+    """(True / False / None, why it was dropped or "", detail for the log). speaker() -> (match, needed) or None.
+    Without a working voice ID nothing is accepted: the box then waits for a click, as before."""
+    answer = parse_answer(text)
+    if answer is None:
+        return None, "not a yes or a no", ""
+    if seconds is not None and seconds > ANSWER_MAX_SECONDS:
+        return None, "too long for an answer", f"{seconds:.1f} s long"
+    if speaker is None:
+        return None, "voice ID is off", ""
+    try:
+        match = speaker()
+    except Exception:  # noqa: BLE001 - no voice check, no answer
+        match = None
+    if match is None:
+        return None, "voice could not be checked", ""
+    score, needed = match
+    detail = f"voice {score:.2f} (needs {needed:.2f})" + ("" if seconds is None else f", {seconds:.1f} s long")
+    if score < needed:
+        return None, "not your voice", detail
+    return answer, "", detail
 
 
 def is_stop(text):

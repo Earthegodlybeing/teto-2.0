@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import Mock
 
 import voice_core as vc
 
@@ -409,3 +410,40 @@ class VoiceIdTests(unittest.TestCase):
             path.write_text('{"kind": "other"}', encoding="utf-8")
             self.assertIsNone(vc.load_profile(path))
         self.assertIsNone(vc.load_profile("/no/such/file.json"))
+
+
+class AnswerTests(unittest.TestCase):
+    """Dawid 2026-10-26: "i'm tired of clicking yes, can i say yes instead?" - a lone yes / no in his voice."""
+
+    def test_a_bare_yes_or_no_is_an_answer_and_nothing_else_is(self):
+        for text in ("Yes.", "yeah", "Yes, please!", "Teto, yes", "hey Teto yes", "go ahead", "Do it."):
+            self.assertIs(vc.parse_answer(text), True, text)
+        for text in ("No.", "nope", "No thanks", "don't", "Don't do it!", "cancel", "never mind"):
+            self.assertIs(vc.parse_answer(text), False, text)
+        for text in ("", "ok", "okay", "sure", "yes and open notepad", "so yeah he said no", "no no no wait", "thank you"):
+            self.assertIsNone(vc.parse_answer(text), text)  # "ok" and "sure" are what he says to himself
+
+    def test_only_his_voice_answers(self):
+        mine, theirs = (lambda: (0.9, 0.55)), (lambda: (0.2, 0.55))
+        self.assertEqual(vc.answer_gate("Yes.", mine, 1.5)[:2], (True, ""))
+        self.assertEqual(vc.answer_gate("No.", mine, 1.5)[:2], (False, ""))
+        answer, why, detail = vc.answer_gate("Yes.", theirs, 1.5)
+        self.assertEqual((answer, why), (None, "not your voice"))
+        self.assertIn("voice 0.20 (needs 0.55)", detail)
+
+    def test_without_a_working_voice_check_nothing_is_accepted(self):
+        self.assertEqual(vc.answer_gate("Yes.", None, 1.0)[:2], (None, "voice ID is off"))
+        broken = Mock(side_effect=RuntimeError("boom"))
+        self.assertEqual(vc.answer_gate("Yes.", broken, 1.0)[:2], (None, "voice could not be checked"))
+        self.assertEqual(vc.answer_gate("Yes.", lambda: None, 1.0)[:2], (None, "voice could not be checked"))
+
+    def test_a_long_clip_is_talk_not_an_answer(self):
+        self.assertEqual(vc.answer_gate("Yes.", lambda: (0.9, 0.5), 9.0)[:2], (None, "too long for an answer"))
+        self.assertEqual(vc.answer_gate("so I said yes", lambda: (0.9, 0.5), 1.0)[:2], (None, "not a yes or a no"))
+
+    def test_a_yes_to_something_that_could_send_delete_or_spend_must_be_a_click(self):
+        for text in ("press Enter", "click 'Send'", "click 'Delete all'", "click 'Pay now'", "click 'Buy'",
+                     "install the update", "type your password", "click 'Submit'", "click 'Sign out'"):  # fmt: skip
+            self.assertTrue(vc.risky_for_voice(text), text)
+        for text in ("click 'Save'", "click 'File'", "start the app 'Notepad'", "scroll down", "click 'Close Tab'"):
+            self.assertFalse(vc.risky_for_voice(text), text)

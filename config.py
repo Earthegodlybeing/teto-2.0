@@ -165,6 +165,7 @@ VOICE_ID = True  # off, or no voice print yet: the English-only guess above deci
 VOICE_ID_MIN = 0.0  # the voice match a call needs (0 to 1); 0 = the one worked out from his own samples
 VOICE_ID_PROFILE = "data/voice_id.json"  # numbers that describe his voice (git-ignored, never sound)
 VOICE_ID_MODEL = "voice_models/speaker/wespeaker_en_voxceleb_resnet34.onnx"  # the speaker model (git-ignored)
+VOICE_ANSWERS = True  # say "yes" / "no" (only his voice, needs voice ID) instead of clicking her "Allow Teto to ...?" box
 VOICE_WAIT = 8.0  # seconds a lone "hey Teto" waits for the command
 VOICE_ENGLISH_ONLY = True  # a sentence that sounds like Vietnamese never wakes her (like "Hey Google": the English phrase only)
 VOICE_NEEDS_HEY = True  # False: "Teto, open notepad" works too (more false alarms when you talk about her)

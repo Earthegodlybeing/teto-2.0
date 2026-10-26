@@ -320,8 +320,14 @@ def _label(text, name=None, wrap=False):
     return label
 
 
-def ask_yes_no(parent, title, text):
-    """A yes/no question in plain text (web pages name things, so no markup), No by default."""
+def _button_value(button):
+    """The number of a QMessageBox button (an enum member, or the plain int exec() and done() use)."""
+    return button.value if hasattr(button, "value") else int(button)
+
+
+def ask_yes_no(parent, title, text, *, register=None):
+    """A yes/no question in plain text (web pages name things, so no markup), No by default.
+    register(box) is called before it opens and register(None) after it closed (the window answers it by voice)."""
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowTitle(title)
@@ -330,7 +336,13 @@ def ask_yes_no(parent, title, text):
     box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
     box.setDefaultButton(QMessageBox.StandardButton.No)  # Enter means no
     box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-    return box.exec() == QMessageBox.StandardButton.Yes
+    if register is not None:
+        register(box)
+    try:
+        return _button_value(box.exec()) == _button_value(QMessageBox.StandardButton.Yes)
+    finally:
+        if register is not None:
+            register(None)
 
 
 def voice_args():
@@ -348,6 +360,8 @@ def voice_args():
         args += ["--voice-id", str(profile), "--speaker-model", str(model)]
         if config.VOICE_ID_MIN:
             args += ["--voice-min", str(config.VOICE_ID_MIN)]
+        if config.VOICE_ANSWERS:  # a lone yes / no in his voice answers her question box
+            args.append("--answers")
     args += ["--gate-log", str(gui_core.HERE / "logs" / "voice_gate.log")]  # what was heard as a call or dropped
     return args
 
@@ -431,6 +445,9 @@ class MainWindow(QMainWindow):
         self._list_microphones = microphones  # () -> [names] (gui_core.list_microphones), None: no picker list
         self.microphones = []  # what it found last
         self._hearing = False  # "hey Teto" was heard and she waits for the command
+        self._question = None  # her open "Allow Teto to ...?" box, while there is one
+        self._yes_needs_click = False  # that question could send, delete or spend: a spoken yes does not count
+        self._voice_answers = False  # the listener can take a spoken yes / no (voice ID on)
         self._voice_after_job = False  # Voice was on when "Teach Teto your voice" started: switch it on again after
         self._mood = None  # the last state shown by the orb and the Home page
         self.setWindowTitle("Teto 2.0")
@@ -991,6 +1008,7 @@ class MainWindow(QMainWindow):
         self.voice_button.setText("Voice: off")
         self.voice_state.setText("")
         self._hearing = False
+        self._voice_answers = False
         self.refresh_mood()
 
     def on_voice(self, event):
@@ -1020,6 +1038,9 @@ class MainWindow(QMainWindow):
                           "\"stop\" ends what she is doing.)", "note")  # fmt: skip
             if event.get("voice_id"):
                 self.add_line("(voice ID on: only your voice wakes her)", "note")
+            self._voice_answers = bool(event.get("answers"))
+            if self._voice_answers:
+                self.add_line('(you can answer her "Allow Teto to ...?" box by saying yes or no)', "note")
         elif kind == "thinking":
             self.voice_state.setText("understanding...")
         elif kind == "wake":
@@ -1035,6 +1056,8 @@ class MainWindow(QMainWindow):
             self.add_line('(voice: I heard "hey Teto" but no command after it)', "note")
         elif kind == "ignored":
             self.voice_state.setText(self.READY_TEXT)
+        elif kind == "answer":
+            self.voice_answer(bool(event.get("yes")))
         elif kind == "error":
             self._voice_off()
             self.add_line(f"[error] voice: {event.get('message', 'unknown problem')}")
@@ -2190,8 +2213,36 @@ class MainWindow(QMainWindow):
 
     def ask(self, description):
         # Plain text: element names come from web pages, so a page could otherwise style the question.
-        answer = ask_yes_no(self, "Teto asks", f"Allow Teto to {description}?")
+        listening = self._voice_answers and self.voice_button.isChecked()
+        risky = listening and voice_core.risky_for_voice(description)
+        hint = ""
+        if listening:
+            hint = ('\n\n(Say "no" to refuse. A yes to this one needs a click: it could send, delete or spend.)'
+                    if risky else '\n\n(or say "yes" / "no")')  # fmt: skip
+            self.voice.send("ask")
+        self._yes_needs_click = risky
+        try:
+            answer = ask_yes_no(self, "Teto asks", f"Allow Teto to {description}?{hint}", register=self._set_question)
+        finally:
+            if listening:
+                self.voice.send("unask")
+            self._yes_needs_click = False
         self.engine.bridge.answer(answer)
+
+    def _set_question(self, box):
+        self._question = box
+
+    def voice_answer(self, yes):
+        """A spoken yes / no (voice ID checked by the listener) while her question box is open."""
+        box = self._question
+        if box is None:
+            return  # nothing is being asked: a late answer
+        if yes and self._yes_needs_click:
+            self.add_line("(you said yes, but that one needs a click: it could send, delete or spend)", "note")
+            return
+        self.add_line(f"(you answered {'yes' if yes else 'no'} by voice)", "note")
+        button = QMessageBox.StandardButton.Yes if yes else QMessageBox.StandardButton.No
+        box.done(_button_value(button))
 
     def closeEvent(self, event):
         running = self.runner.running()

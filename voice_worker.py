@@ -10,7 +10,7 @@ its "@voice {json}" lines (voice_core.encode); nothing here ever touches the des
     ... voice_worker.py --enroll data/voice_id.json --speaker-model M  # learn Dawid's voice (setup_voice_id.py does it)
     ... voice_worker.py --voice-id data/voice_id.json --speaker-model M  # only his voice wakes her (the window does it)
 
-Events printed: loading, ready, thinking, wake, listening, command, timeout, ignored, error.
+Events printed: loading, ready, thinking, wake, listening, command, timeout, ignored, answer, error.
 Privacy: the sound stays on this PC (the model runs locally on the CPU, so the GPU stays free for the chat
 models), only the recognised COMMAND goes to the window, speech that was not meant for Teto is dropped.
 """
@@ -36,11 +36,13 @@ BLOCK = 1024  # samples per block: 64 ms
 
 class Control:
     """What the window tells the worker over stdin (one word per line): "mute" while Teto talks (so she does not
-    hear herself), "unmute" when she is done. The end of stdin means the window is gone: the worker ends too."""
+    hear herself), "unmute" when she is done; "ask" while her "Allow Teto to ...?" box is open (a bare yes or no is
+    listened for), "unask" when it closes. The end of stdin means the window is gone: the worker ends too."""
 
     def __init__(self):
         self.muted = False
         self.closed = False
+        self.asking = False
 
     def watch(self, stream):
         for line in stream:
@@ -49,15 +51,22 @@ class Control:
                 self.muted = True
             elif word == "unmute":
                 self.muted = False
+            elif word == "ask":
+                self.asking = True
+            elif word == "unask":
+                self.asking = False
         self.closed = True
 
 
-def run(blocks, transcribe, emit, *, flow, segmenter, clock=time.monotonic, deaf=DEAF, muted=lambda: False):
+def run(blocks, transcribe, emit, *, flow, segmenter, clock=time.monotonic, deaf=DEAF, muted=lambda: False,
+        asking=lambda: False, answer=None):
     """The listening loop. blocks yields (time, bytes) or (time, None) when nothing arrived for a moment;
     transcribe(bytes) -> text; emit(event_dict); muted() -> True while Teto talks (nothing is listened to then,
-    and half a sentence from before is thrown away). Ends when blocks ends."""
+    and half a sentence from before is thrown away). asking() -> True while her question box is open: then the next
+    sentence is only an answer, answer(bytes) -> True / False / None (voice ID checked); "hey Teto" is not listened for
+    meanwhile. Ends when blocks ends."""
     deaf_from = deaf_until = 0.0
-    was_muted = False
+    was_muted = was_asking = False
     for stamp, block in blocks:
         for event in flow.tick(stamp):
             emit(event)
@@ -72,8 +81,18 @@ def run(blocks, transcribe, emit, *, flow, segmenter, clock=time.monotonic, deaf
             deaf_from, deaf_until = stamp, stamp + ECHO_TAIL
         if block is None or deaf_from <= stamp < deaf_until:
             continue
+        if answer is not None and asking() != was_asking:
+            was_asking = not was_asking
+            segmenter.reset()  # a "yes" said before the box opened (to someone else) is not the answer
+            continue
         sentence = segmenter.feed(block)
         if sentence is None:
+            continue
+        if answer is not None and was_asking:
+            emit({"event": "thinking"})
+            said = answer(sentence)
+            if said is not None:
+                emit({"event": "answer", "yes": bool(said)})
             continue
         emit({"event": "thinking"})
         text = transcribe(sentence)
@@ -241,7 +260,25 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None,
             write_gate_log(gate_log, f"call heard: {kept!r} ({detail})")
         return kept
 
+    def answer(pcm):
+        """True / False when the clip is his voice saying a bare yes / no, else None. Needs voice ID."""
+        if speaker is None:
+            return None
+        audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+        text = " ".join(part.text.strip() for part in decode(audio, None)).strip()
+        if core.parse_answer(text) is None:
+            return None  # not a yes or a no: nothing worth a line in the log
+        embed, vector, minimum = speaker
+        said, why, detail = core.answer_gate(text, lambda: (core.cosine(embed(pcm), vector), minimum),
+                                             seconds=len(audio) / RATE)  # fmt: skip
+        if why:
+            write_gate_log(gate_log, f"answer ignored ({why}): {detail}")
+        else:
+            write_gate_log(gate_log, f"answer {'yes' if said else 'no'} ({detail})")
+        return said
+
     transcribe.waiting = lambda: False  # the loop below sets it: True while she waits for the command
+    transcribe.answer = answer
     return transcribe
 
 
@@ -296,6 +333,8 @@ def _main(argv):
     parser.add_argument("--speaker-model", default=None, help="the speaker model (.onnx) for voice ID")
     parser.add_argument("--voice-id", default=None, help="Dawid's voice print (data/voice_id.json): only his voice wakes her")
     parser.add_argument("--voice-min", type=float, default=0.0, help="the voice match a call needs (0: the voice print's own)")
+    parser.add_argument("--answers", action="store_true",
+                        help="while her question box is open, a bare yes / no in his voice answers it (needs voice ID)")
     parser.add_argument("--enroll", default=None, help="learn Dawid's voice and save the voice print to this file")
     parser.add_argument("--count", type=int, default=8, help="how many phrases --enroll asks for")
     args = parser.parse_args(argv)
@@ -373,9 +412,12 @@ def _main(argv):
         threading.Thread(target=control.watch, args=(sys.stdin,), daemon=True).start()
     try:
         name = sounddevice.query_devices(device, "input")["name"]
-        emit({"event": "ready", "model": args.model, "device": name, "voice_id": speaker is not None})
+        emit({"event": "ready", "model": args.model, "device": name, "voice_id": speaker is not None,
+              "answers": bool(args.answers and speaker is not None)})
         blocks = microphone_blocks(sounddevice, device, stop=lambda: control.closed)
-        run(blocks, transcribe, emit, flow=flow, segmenter=segmenter, muted=lambda: control.muted)
+        answers = getattr(transcribe, "answer", None) if args.answers and speaker is not None else None
+        run(blocks, transcribe, emit, flow=flow, segmenter=segmenter, muted=lambda: control.muted,
+            asking=lambda: control.asking, answer=answers)  # fmt: skip
     except Exception as exc:  # noqa: BLE001 - e.g. no microphone, or Windows blocks it for desktop apps
         emit({"event": "error", "message": f"microphone problem: {exc}"})
         return 1

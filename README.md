@@ -21,6 +21,8 @@ model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. 
 Voice: python setup_voice.py once (builds .venv_voice), then press Voice in the window and say "hey Teto" + a command.
 Voice ID: only your voice wakes her. Jobs > Voice > "Teach Teto your voice" (setup_voice_id.py) records a few phrases
 and keeps a voice print (numbers, never sound) in data/voice_id.json; delete it and she forgets.
+Answering her "Allow Teto to ...?" box: with voice ID on, say "yes" or "no" instead of clicking (only a lone word in your voice;
+a yes to anything that could send, delete, pay, install or press Enter still needs a click; config.VOICE_ANSWERS).
 Microphone: the picker next to the voice status on the Chat page (or Settings > Microphone); a change restarts the listener.
 Teto talks: the Speak button reads her answers aloud (plain Windows voice, config.SPEAK_*); `python speech.py "hello"` tests it.
 Her real voice: the Windows voice is turned into the Teto voice by RVC (voice_models/teto.pth + teto.index, built once with `python setup_rvc.py`, config.SPEAK_RVC / RVC_*); the plain voice speaks whenever it is not ready. `.venv_rvc\Scripts\python rvc_worker.py --selftest --play` plays both so you can compare.

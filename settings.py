@@ -156,6 +156,9 @@ SETTINGS = (
     Setting("VOICE_ID_MIN", "Listening (hey Teto)", "Voice match a call needs (0 = from your own samples)", "float",
             "Higher: other voices get through less, but your own calls are missed more. logs/voice_gate.log shows "
             "the match of every call.", 0.0, 0.95, when=VOICE_ON, step=0.05),
+    Setting("VOICE_ANSWERS", "Listening (hey Teto)", "Answer her \"Allow Teto to ...?\" box by saying yes or no", "bool",
+            "Only with voice ID, only a lone \"yes\" or \"no\" in your voice while the box is open. A yes to anything "
+            "that could send, delete, pay, install or press Enter still needs a click; a no always works.", when=VOICE_ON),
     Setting("VOICE_ENGLISH_ONLY", "Listening (hey Teto)", "Ignore Vietnamese speech (only the English \"hey Teto\")", "bool",
             "On: a sentence that sounds like Vietnamese can never wake her or become a command. "
             "logs/voice_gate.log says what was dropped.", when=VOICE_ON),
