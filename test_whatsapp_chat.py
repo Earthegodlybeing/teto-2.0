@@ -309,6 +309,37 @@ class PersonalityTests(unittest.TestCase):
         self.watch_with(page, teto, gap=0)
         self.assertEqual(seen, [False, True, False, True])
 
+    def test_a_real_question_is_answered_first_not_dodged(self):
+        """Live 2026-10-26 (Discord): "how to do pitagoraz" got "go google it", "how can you make simple code" got a
+        question back. The prompt now says: answer first, ask back only for chit-chat."""
+        self.assertIn("ANSWER FIRST", wa.SYSTEM)
+        self.assertIn("never tell them to google it", wa.SYSTEM)
+        self.assertIn("just answer", wa.SYSTEM)
+        self.assertIn("up to 120 words", wa.SYSTEM)
+        self.assertIn("ANSWER FIRST", wa.in_style(wa.SYSTEM, "miku"))  # Miku keeps the rules part, so she answers too
+        self.assertGreaterEqual(wa.MAX_CHARS, 800)  # a 120-word answer fits
+        hint = wa.draft_messages("Anna", [msg("1", "in", "hi")], ask_question=True)[1]["content"]
+        self.assertIn("After you have answered everything", hint)
+
+    def test_asks_something_knows_questions_and_requests(self):
+        for text in ("how to do pitagoraz", "what is IP in cyber security?", "just answer me", "can you help",
+                     "explain a mac address", "is it hard"):  # fmt: skip
+            self.assertTrue(wa.asks_something(text), text)
+        for text in ("hi", "lol", "imma go tho", "that was funny", "yo teto"):
+            self.assertFalse(wa.asks_something(text), text)
+
+    def test_no_question_is_asked_back_to_a_question(self):
+        seen = []
+
+        def teto(messages):
+            seen.append("curious question" in messages[1]["content"])
+            return "ok"
+
+        states = [chat(msg(f"false_{n}", "in", text)) for n, text in enumerate(["hi", "lol", "how does DNS work?", "what is a mixin"], 1)
+                  for _ in (0, 1)]  # a send reads twice; fmt: skip
+        self.watch_with(FakePage(*states), teto, gap=0)
+        self.assertEqual(seen, [False, True, False, False])  # every 2nd reply WOULD ask: not when the message asks
+
     def test_she_introduces_herself_once_when_she_starts(self):
         page = FakePage(chat(msg("false_1", "in", "yo")))
         sent = self.watch_with(page, lambda m: "hey", skip_existing=True, intro=wa.INTRO, minutes=0.2)
@@ -343,14 +374,14 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(wa.make_draft(lambda m: text, "A", [], signature=""), text)
 
     def test_a_too_long_reply_stops_after_its_last_full_sentence(self):
-        first = "Okay so " + "really " * 60 + "that is wild."
+        first = "Okay so " + "really " * 110 + "that is wild."
         draft = wa.fit(first + " And then " + "more " * 200, wa.MAX_CHARS)
         self.assertEqual(draft, first)
         self.assertTrue(wa.fit("x" * 2000, 100).endswith("…"))  # no sentence end: cut with an ellipsis
         self.assertLessEqual(len(wa.fit("Hi. " + "y" * 2000, 100)), 100)
 
     def test_the_prompt_asks_for_human_length(self):
-        self.assertIn("never over 80 words", wa.SYSTEM)
+        self.assertIn("up to 120 words", wa.SYSTEM)
         self.assertNotIn("under 40 words", wa.SYSTEM)
 
     def test_no_signature_and_empty_draft(self):
@@ -532,7 +563,7 @@ class StyleTests(unittest.TestCase):
 
         wa.teto_caller(chat)([])
         wa.teto_caller(chat, wa.STYLES["miku"])([])
-        self.assertEqual((calls[0]["model"], calls[0]["temperature"], calls[0]["max_tokens"]), (wa.TETO, 0.9, 360))
+        self.assertEqual((calls[0]["model"], calls[0]["temperature"], calls[0]["max_tokens"]), (wa.TETO, 0.75, 360))
         self.assertEqual(calls[1]["model"], "miku")
         self.assertGreaterEqual(calls[1]["max_tokens"], 1024)  # room to think before the short reply
 
