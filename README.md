@@ -30,6 +30,7 @@ Teto talks: the Speak button reads her answers aloud (plain Windows voice, confi
 Her real voice: the Windows voice is turned into the Teto voice by RVC (voice_models/teto.pth + teto.index, built once with `python setup_rvc.py`, config.SPEAK_RVC / RVC_*); the plain voice speaks whenever it is not ready. `.venv_rvc\Scripts\python rvc_worker.py --selftest --play` plays both so you can compare.
 Natural words: Kokoro (offline, English, built once with `python setup_kokoro.py`, config.SPEAK_KOKORO / KOKORO_*) speaks the sentence instead of the Windows voice, RVC makes it Teto; the Windows voice is the fallback. `.venv_kokoro\Scripts\python kokoro_worker.py --selftest --play` plays one sentence.
 See CLAUDE.md for the architecture and rules.
+Code: gui.py is the window's shell; each page lives in its own gui_<page>.py (chat, jobs, memory, notifications, models, stack, voice, speech), shared bits in gui_common.py.
 Look: Teto-themed (gui_home.py). The Home page shows her picture, what she is doing (the status orb, also in the rail),
 voice, jobs, notifications and the loaded model. Her pictures are your own files in data/theme/ (git-ignored):
 idle.png, thinking.png, playful.png (also happy, listening, speaking, working, alert, ready; icon.png for the window
