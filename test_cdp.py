@@ -317,6 +317,82 @@ class BrowserTests(unittest.TestCase):
             cdp.Browser(port).version()
 
 
+class WindowlessTabTests(unittest.TestCase):
+    """Opera lists pages that sit in no browser window (sidebar messengers): they must not count as the front tab
+    (Dawid 2026-10-26: "the front tab of the Teto browser is not discord.com" with Discord open and in front)."""
+
+    class Socket:
+        def __init__(self, windowless):
+            self.windowless, self.asked, self._answers = windowless, [], []
+
+        def send(self, text):
+            message = json.loads(text)
+            if message["method"] != "Browser.getWindowForTarget":
+                self._answers.append(json.dumps({"id": message["id"], "result": {}}))
+                return
+            target = message["params"]["targetId"]
+            self.asked.append(target)
+            if target in self.windowless:
+                self._answers.append(json.dumps({"id": message["id"], "error": {"message": "Browser window not found"}}))
+            else:
+                self._answers.append(json.dumps({"id": message["id"], "result": {"windowId": 7, "bounds": {}}}))
+
+        def recv(self, timeout=None):
+            return self._answers.pop(0)
+
+        def close(self):
+            pass
+
+    def browser(self, tabs, windowless, states):
+        sock = self.Socket(windowless)
+        http = FakeHttp(tabs)
+        plain = http.__call__
+
+        def calls(port, path, *args, **kwargs):
+            if path == "/json/version":
+                return {"Browser": "Opera", "webSocketDebuggerUrl": "ws://127.0.0.1:1/browser"}
+            return plain(port, path, *args, **kwargs)
+
+        class Sessions(cdp.Browser):
+            def open(self, tab):
+                class Fake:
+                    def __enter__(self_inner):
+                        return self_inner
+
+                    def __exit__(self_inner, *exc_info):
+                        return False
+
+                    def evaluate(self_inner, expression):
+                        return states[tab["id"]]
+
+                return Fake()
+
+        return Sessions(1, http=calls, connect=lambda url, timeout: sock), sock
+
+    def test_a_visible_page_without_a_window_is_not_the_front_tab(self):
+        browser, _ = self.browser([tab("side"), tab("real")], {"side"}, {"side": "visible", "real": "visible"})
+        self.assertEqual(browser.active_tab()["id"], "real")
+
+    def test_when_nothing_can_be_asked_every_tab_stays(self):
+        browser, _ = self.browser([tab("a"), tab("b")], {"a", "b"}, {"a": "hidden", "b": "visible"})
+        self.assertEqual(browser.active_tab()["id"], "b")
+
+    def test_the_report_marks_pages_without_a_window(self):
+        browser, _ = self.browser([tab("side"), tab("real", url="https://discord.com/channels/@me")], {"side"},
+                                  {"side": "visible", "real": "visible"})  # fmt: skip
+        lines = browser.tab_report()
+        self.assertIn("NO window", lines[0])
+        self.assertIn("[window, visible]", lines[1])
+        self.assertIn("discord.com", lines[1])
+
+    def test_place_window_skips_a_first_page_without_a_window(self):
+        import monitors
+
+        browser, sock = self.browser([tab("side"), tab("real")], {"side"}, {})
+        self.assertTrue(browser.place_window(monitors.Area(-1920, 357, 1920, 1080)))
+        self.assertEqual(sock.asked[:2], ["side", "real"])
+
+
 class RealHttpTests(unittest.TestCase):
     """cdp._http against a tiny local web server."""
 

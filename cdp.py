@@ -270,9 +270,32 @@ class Browser:
     def open(self, tab):
         return Session(tab["webSocketDebuggerUrl"], connect=self._connect)
 
+    def _with_window(self, tabs):
+        """The tabs that sit in a browser window. Opera also lists pages that have none (its sidebar messengers, pages
+        kept in the background): asking for their window fails ("Browser window not found"), and they are not what the
+        person sees, so they must never count as "the front tab". When nothing can be asked, every tab stays."""
+        try:
+            url = self.version().get("webSocketDebuggerUrl")
+        except CDPError:
+            return tabs
+        if not url:
+            return tabs
+        found = []
+        try:
+            with Session(url, connect=self._connect) as session:
+                for tab in tabs:
+                    try:
+                        session.call("Browser.getWindowForTarget", {"targetId": tab["id"]})
+                    except CDPError:
+                        continue
+                    found.append(tab)
+        except (CDPError, OSError):
+            return tabs
+        return found or tabs
+
     def active_tab(self, limit=12):
-        """The tab the person would see: the first one whose page is visible (else the first)."""
-        tabs = self.tabs()
+        """The tab the person would see: the first one in a window whose page is visible (else the first)."""
+        tabs = self._with_window(self.tabs())
         for tab in tabs[:limit]:
             try:
                 with self.open(tab) as session:
@@ -284,18 +307,40 @@ class Browser:
             raise CDPError("The Teto browser has no open tab.")
         return tabs[0]
 
+    def tab_report(self, limit=12):
+        """One line per tab the browser lists: its title, address, whether it sits in a window and whether it is
+        visible. For error messages ("the front tab is not discord.com": which tabs did Teto see?)."""
+        tabs = self.tabs()
+        windowed = {tab["id"] for tab in self._with_window(tabs)}
+        lines = []
+        for tab in tabs[:limit]:
+            try:
+                with self.open(tab) as session:
+                    state = session.evaluate("document.visibilityState")
+            except CDPError:
+                state = "?"
+            window = "window" if tab["id"] in windowed else "NO window"
+            lines.append(f"{tab.get('title', '')[:40]!r} {tab.get('url', '')[:70]} [{window}, {state}]")
+        return lines
+
     def place_window(self, area, tab=None):
         """Put the browser window on Teto's screen (a monitors.Area), maximised, through the browser's own
         DevTools commands (Browser.getWindowForTarget / setWindowBounds; no clicks). Returns True when it was moved,
         False when it already was there. Raises CDPError when the browser cannot do it."""
-        tab = tab or (self.tabs() or [None])[0]
-        if tab is None:
+        candidates = [tab] if tab is not None else self.tabs()
+        if not candidates:
             raise CDPError("The Teto browser has no open tab.")
         url = self.version().get("webSocketDebuggerUrl")
         if not url:
             raise CDPError("the browser did not say where its own DevTools connection is")
         with Session(url, connect=self._connect) as session:
-            got = session.call("Browser.getWindowForTarget", {"targetId": tab["id"]})
+            for candidate in candidates:  # pages without a window (Opera's sidebar messengers) are skipped
+                try:
+                    got = session.call("Browser.getWindowForTarget", {"targetId": candidate["id"]})
+                    break
+                except CDPError:
+                    if candidate is candidates[-1]:
+                        raise
             window, bounds = got.get("windowId"), got.get("bounds", {})
             if window is None:
                 raise CDPError("the browser did not say which window the tab is in")

@@ -619,6 +619,11 @@ def run(argv, *, host, page_class, app, log_name, system):
         sites = host if isinstance(host, str) else " or ".join(host)
         print(f"[error] the front tab of the Teto browser is not {sites}: open it, log in, "
               "open the chat and run this again.")  # fmt: skip
+        try:
+            for line in cdp.Browser().tab_report():
+                print(f"  tab: {line}")
+        except cdp.CDPError:
+            pass
         return 1
     LOGS.mkdir(exist_ok=True)
     gate = WhatsAppGate(front_host, host=host)
