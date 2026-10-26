@@ -187,7 +187,7 @@ _ANSWER_NAME = re.compile(r"\b(?:hey\s+)?(?:teto|tetto|tito|tedo)\b", re.IGNOREC
 _RISKY = re.compile(
     r"\b(?:delet\w*|remov\w*|eras\w*|format\w*|send\w*|repl(?:y|ies)|post\w*|publish\w*|submit\w*|pay\w*|buy\w*|"
     r"purchas\w*|order\w*|checkout|transfer\w*|(?:un)?install\w*|password\w*|log\s?out|sign\s?(?:in|out)|shut\w*|"
-    r"restart\w*|enter|return)\b",
+    r"restart\w*)\b",
     re.IGNORECASE,
 )  # fmt: skip
 
@@ -203,7 +203,8 @@ def parse_answer(text):
 
 
 def risky_for_voice(description):
-    """True when a yes to this question must be a click: it could send, delete, pay, install or press Enter."""
+    """True when a yes to this question must be a click: it could send, delete, pay or install. Enter is allowed (Dawid
+    2026-10-26: "enter allowed, rest needs my hand"): a search is typed and sent with Enter all day."""
     return _RISKY.search(str(description)) is not None
 
 

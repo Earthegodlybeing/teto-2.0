@@ -442,8 +442,8 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(vc.answer_gate("so I said yes", lambda: (0.9, 0.5), 1.0)[:2], (None, "not a yes or a no"))
 
     def test_a_yes_to_something_that_could_send_delete_or_spend_must_be_a_click(self):
-        for text in ("press Enter", "click 'Send'", "click 'Delete all'", "click 'Pay now'", "click 'Buy'",
+        for text in ("click 'Send'", "click 'Delete all'", "click 'Pay now'", "click 'Buy'",
                      "install the update", "type your password", "click 'Submit'", "click 'Sign out'"):  # fmt: skip
             self.assertTrue(vc.risky_for_voice(text), text)
-        for text in ("click 'Save'", "click 'File'", "start the app 'Notepad'", "scroll down", "click 'Close Tab'"):
+        for text in ("press Enter", "press the key Return", "click 'Save'", "click 'File'", "start the app 'Notepad'", "scroll down", "click 'Close Tab'"):
             self.assertFalse(vc.risky_for_voice(text), text)
