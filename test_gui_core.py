@@ -288,6 +288,21 @@ class JobTests(unittest.TestCase):
         self.assertIn("waits for your answer", gui_core.start_question(job, {"ask": True}))
         self.assertEqual(gui_core.start_question(gui_core.JOB_BY_ID["checks"], {}), "")
 
+    def test_the_claude_packet_job_sends_nothing_and_there_is_no_auto_paste_job(self):
+        packet = gui_core.JOB_BY_ID["claudepacket"]
+        self.assertNotIn("claude", gui_core.JOB_BY_ID)  # the review is pasted into claude.ai by hand, never automated
+        self.assertEqual(gui_core.job_argv(packet, gui_core.defaults(packet)), [
+            "--idea", "logs/idea.txt", "--diff", "logs/change.diff", "--not-tested", "voice, Discord, screen clicks",
+            "--out", "logs/review_packet.md"])  # fmt: skip
+        self.assertEqual(gui_core.job_argv(packet, {"idea": "a.txt", "diff": "b.diff", "tests": "t.txt", "not_tested": "", "out": "p.md"}),
+                         ["--idea", "a.txt", "--diff", "b.diff", "--tests", "t.txt", "--out", "p.md"])  # fmt: skip
+        self.assertEqual(gui_core.start_question(packet, {}), "")  # the packet job sends nothing
+        self.assertFalse(packet.browser)
+        verdict = gui_core.JOB_BY_ID["claudeverdict"]
+        self.assertEqual(gui_core.job_argv(verdict, gui_core.defaults(verdict)), ["--reply", "logs/claude_reply.txt"])
+        self.assertEqual(gui_core.start_question(verdict, {}), "")  # reading a file sends nothing either
+        self.assertFalse(verdict.browser)
+
     def test_only_one_browser_job_at_a_time(self):
         job = gui_core.JOB_BY_ID["code"]
         self.assertEqual(gui_core.browser_conflict(job, ["whatsapp"]), "WhatsApp chat")

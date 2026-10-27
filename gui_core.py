@@ -308,6 +308,25 @@ JOBS = (
         "Teto and DeepSeek solve one problem together, round by round.",
         "Teto will type into chat.deepseek.com in the Teto browser by herself (DeepSeek must be logged in).",
         (_problem("Any problem with a checkable answer."),), log_prefix="deepseek_dialog"),
+    Job("claudepacket", "Claude review: make the packet", "AI meetups", "run_claude_packet.py",
+        "Writes the one file Claude reviews: your original idea word for word, then the diff, the real test output and "
+        "what was not tested. It refuses a diff that touches a protected file (policy.py, tests...) or a packet that is "
+        "too long for one message. The files sit in logs/ (git-ignored: nothing private gets committed). Nothing is sent anywhere: you paste the packet "
+        "into Claude by hand.",
+        "", (
+            Option("idea", "Idea file", "value", "--idea", "logs/idea.txt", "A text file with your original idea, word for word."),
+            Option("diff", "Diff file", "value", "--diff", "logs/change.diff", "The unified diff to review (git diff > logs/change.diff)."),
+            Option("tests", "Test output file (optional)", "value", "--tests", "", "The real output of the tests and ruff."),
+            Option("not_tested", "Not tested (optional)", "value", "--not-tested", "voice, Discord, screen clicks",
+                   "What the tests do not cover."),
+            Option("out", "Write the packet to", "value", "--out", "logs/review_packet.md", "Where the packet file goes."),
+        ), browser=False),
+    Job("claudeverdict", "Claude review: read the answer", "AI meetups", "run_claude_verdict.py",
+        "After you pasted the packet into claude.ai: copy Claude's whole answer (its copy button) into logs/claude_reply.txt."
+        " This reads the verdict (approve, change or reject; anything else is \"unclear\", never a yes) and "
+        "saves it, and any proposed fix as a .diff, in logs/. Nothing is sent, applied or run.",
+        "", (Option("reply", "Answer file", "value", "--reply", "logs/claude_reply.txt", "The file with Claude's whole answer."),),
+        browser=False, log_prefix="claude_review"),
     Job("voiceid", "Teach Teto your voice", "Voice", "setup_voice_id.py",
         "Only your voice wakes her: you say a few short phrases (\"Hey Teto, open notepad\"...) and she keeps a voice "
         "print, numbers that describe your voice (data/voice_id.json; never sound; delete it and she forgets). The first "
