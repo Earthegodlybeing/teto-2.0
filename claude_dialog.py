@@ -100,13 +100,14 @@ def _section(title, body):
     return f"\n## {title}\n{body.strip()}\n"
 
 
-def build_packet(idea, *, goal="", spec="", diff="", tests="", not_tested=""):
-    """The text you paste into Claude. The idea is kept word for word; only the test output is cut (its end is kept)."""
+def build_packet(idea, *, goal="", spec="", diff="", tests="", not_tested="", new_tests=()):
+    """The text you paste into Claude. The idea is kept word for word; only the test output is cut (its end is kept).
+    `new_tests`: test files this diff CREATES (grow.py checked that they did not exist): those may be in it."""
     if not str(idea).strip():
         raise PacketError("the packet needs the original idea")
     if not str(diff).strip():
         raise PacketError("the packet needs a diff to review")
-    hits = protected_hits(diff)
+    hits = [p for p in protected_hits(diff) if p not in set(new_tests)]
     if hits:
         raise PacketError("the diff touches protected files: " + ", ".join(hits))
     tests = str(tests).strip()

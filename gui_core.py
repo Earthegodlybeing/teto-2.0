@@ -327,6 +327,22 @@ JOBS = (
         "saves it, and any proposed fix as a .diff, in logs/. Nothing is sent, applied or run.",
         "", (Option("reply", "Answer file", "value", "--reply", "logs/claude_reply.txt", "The file with Claude's whole answer."),),
         browser=False, log_prefix="claude_review"),
+    Job("grow", "Grow: check a change", "AI meetups", "run_grow_check.py",
+        "The gate of the grow loop (stage 1: diffs written by hand, no models yet). A diff may only change toolbox.py and "
+        "add new test_grow_*.py files. It goes onto a new local branch in its own folder (teto2-grow, next to the Teto "
+        "folder); the whole suite runs before and after it, then ruff; only then one commit on that branch and "
+        "logs/review_packet.md for Claude. Report: logs/grow-<time>.md.",
+        "Teto will make a local git branch in a separate folder next to the Teto folder, apply the diff there and run the "
+        "whole test suite twice and ruff (this runs the diff's code inside the tests). Main, your working copy and GitHub "
+        "are never touched. It takes about 3 minutes.",
+        (
+            Option("diff", "Diff file", "value", "--diff", "logs/change.diff", "The unified diff (git diff > logs/change.diff)."),
+            Option("idea", "Idea file", "value", "--idea", "logs/idea.txt", "Your original idea, word for word."),
+            Option("slug", "Branch name (a few words)", "value", "--slug", "", "Empty: the diff file's name."),
+            Option("not_tested", "Not tested (optional)", "value", "--not-tested", "", "Goes into the review packet."),
+            Option("no_baseline", "Skip the clean run before the diff (saves about 90 s)", "flag", "--no-baseline", False,
+                   "The clean run tells a broken worktree from a broken diff: keep it unless you are sure."),
+        ), browser=False, log_prefix="grow"),
     Job("voiceid", "Teach Teto your voice", "Voice", "setup_voice_id.py",
         "Only your voice wakes her: you say a few short phrases (\"Hey Teto, open notepad\"...) and she keeps a voice "
         "print, numbers that describe your voice (data/voice_id.json; never sound; delete it and she forgets). The first "

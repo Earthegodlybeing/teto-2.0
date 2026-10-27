@@ -54,6 +54,14 @@ class PacketTests(unittest.TestCase):
         with self.assertRaisesRegex(cd.PacketError, "split"):
             cd.build_packet("idea", diff=DIFF + "+" + "x" * cd.MAX_PACKET + "\n")
 
+    def test_a_new_test_file_may_come_with_the_diff_only_when_named(self):
+        diff = DIFF + "diff --git a/test_grow_x.py b/test_grow_x.py\n--- /dev/null\n+++ b/test_grow_x.py\n@@ -0,0 +1 @@\n+x\n"
+        with self.assertRaisesRegex(cd.PacketError, "test_grow_x.py"):
+            cd.build_packet("idea", diff=diff)
+        self.assertIn("test_grow_x.py", cd.build_packet("idea", diff=diff, new_tests=["test_grow_x.py"]))
+        with self.assertRaisesRegex(cd.PacketError, "policy.py"):
+            cd.build_packet("idea", diff=diff + PROTECTED_DIFF, new_tests=["test_grow_x.py"])
+
     def test_long_test_output_keeps_its_end(self):
         tests = "start-marker " + "." * 5000 + " FAILED test_x"
         packet = cd.build_packet("idea", diff=DIFF, tests=tests)
