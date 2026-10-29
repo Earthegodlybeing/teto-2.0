@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 import grow
 
@@ -69,7 +70,7 @@ class FakeRun:
     def __init__(self, *, fail=None, tracked=TRACKED):
         self.calls, self.fail, self.tracked = [], dict(fail or {}), tracked
 
-    def __call__(self, command, cwd):
+    def __call__(self, command, cwd, **_):
         self.calls.append((tuple(command), str(cwd)))
         key = " ".join(command[1:3]) if command[0] == "git" else ("ruff" if "ruff" in command else "suite")
         if key in self.fail:
@@ -130,7 +131,7 @@ class GateTests(unittest.TestCase):
     def test_a_failing_baseline_blames_the_worktree_not_the_diff(self):
         result, run = self.gate(run=FakeRun(fail={"suite": "FAILED (errors=3)"}))
         self.assertEqual(result.stage, "baseline")
-        self.assertIn("Not the diff's fault", result.why)
+        self.assertIn("Not the change's fault", result.why)
         self.assertFalse(any(c[:2] == ("git", "apply") for c, _ in run.calls))
 
     def test_a_diff_that_does_not_fit_stops_at_apply(self):
@@ -176,7 +177,7 @@ class RealGitTests(unittest.TestCase):
         subprocess.run(["git", "add", "."], cwd=self.root, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-q", "-m", "start"], cwd=self.root, check=True, capture_output=True)
 
-    def run_for_real(self, command, cwd):
+    def run_for_real(self, command, cwd, **_):
         if command[0] != "git":
             return 0, "Ran 3 tests\n\nOK"  # the suite and ruff: not part of this test
         return grow.run_command(command, cwd, timeout=60)
@@ -210,6 +211,159 @@ class RealGitTests(unittest.TestCase):
         count = subprocess.run(["git", "rev-list", "--count", result.branch], cwd=self.root, capture_output=True, text=True, check=False).stdout
         self.assertEqual(count.strip(), "1")  # only "start": nothing was committed
         subprocess.run(["git", "worktree", "remove", "--force", str(result.worktree)], cwd=self.root, capture_output=True, check=False)
+
+
+class FindCodexTests(unittest.TestCase):
+    def test_the_env_setting_then_path_then_the_vs_code_extension(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            home = Path(folder)
+            exe = home / "my-codex.exe"
+            exe.write_text("x")
+            self.assertEqual(grow.find_codex(lambda _: None, home, {"TETO_CODEX": str(exe)}), str(exe))
+            self.assertIsNone(grow.find_codex(lambda _: "C:/x/codex.cmd", home, {"TETO_CODEX": str(home / "nope.exe")}))
+            self.assertEqual(grow.find_codex(lambda _: "C:/npm/codex.cmd", home, {}), "C:/npm/codex.cmd")
+            self.assertIsNone(grow.find_codex(lambda _: None, home, {}))
+            bundled = home / ".vscode" / "extensions" / "openai.chatgpt-26.1.0-win32-x64" / "bin" / "windows-x86_64" / "codex.exe"
+            bundled.parent.mkdir(parents=True)
+            bundled.write_text("x")
+            self.assertEqual(grow.find_codex(lambda _: None, home, {}), str(bundled))
+
+    def test_the_command_keeps_codex_in_its_sandbox(self):
+        command = grow.codex_command("codex", Path("W"), Path("W/last.txt"))
+        text = " ".join(command)
+        for part in ("exec", "--cd W", "--sandbox workspace-write", "--ephemeral", "approval_policy=never",
+                     "sandbox_workspace_write.network_access=false"):  # fmt: skip
+            self.assertIn(part, text)
+        self.assertEqual(command[-1], "-")  # the prompt comes on stdin
+        for bad in ("danger", "yolo", "bypass", "full-access"):
+            self.assertNotIn(bad, text)
+        self.assertFalse(any('"' in part for part in command))  # an npm codex.cmd goes through cmd.exe: no quotes
+
+    def test_the_prompt_carries_the_idea_word_for_word_and_the_failure_on_a_retry(self):
+        idea = "a  days_until tool:  how many days until 24 Dec"
+        first = grow.codex_prompt(idea, "py")
+        self.assertIn(idea, first)
+        self.assertIn("Do NOT commit", first)
+        self.assertNotIn("FAILED", first)
+        again = grow.codex_prompt(idea, "py", "the test suite FAILS\nAssertionError: 3 != 4")
+        self.assertIn("AssertionError: 3 != 4", again)
+
+    def test_probe(self):
+        said = []
+        self.assertEqual(grow.probe(lambda: "codex", lambda c, cwd, **_: (0, "codex-cli 1.2.3"), said.append), 0)
+        self.assertIn("codex-cli 1.2.3", said[-1])
+        self.assertEqual(grow.probe(lambda: None, lambda c, cwd, **_: (0, ""), said.append), 1)
+        self.assertIn("NOT found", said[-1])
+
+
+TOOL_EDIT = ("x = 1\nz = 3\n", "x = 1\ny = 2\nz = 3\n")
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class CodexRunTests(unittest.TestCase):
+    """codex() for real git, with a fake Codex that edits the worktree the way the real one would; suite and ruff faked."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # git's read-only files on Windows
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "repo"
+        self.root.mkdir()
+        for command in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
+                        ["config", "core.autocrlf", "false"]):  # fmt: skip
+            subprocess.run(["git", *command], cwd=self.root, check=True, capture_output=True)
+        for name in ("toolbox.py", "policy.py"):
+            (self.root / name).write_bytes(TOOL_EDIT[0].encode())
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-q", "-m", "start"], cwd=self.root, check=True, capture_output=True)
+        self.prompts, self.suite_fails = [], 0
+
+    def go(self, attempts, *, codex_exit=0, suite_fails=0):
+        """attempts: one function(worktree) per Codex call, doing what Codex would do."""
+        self.suite_fails = suite_fails
+
+        def run(command, cwd, stdin=None, **_):
+            if command[0] == "fake-codex":
+                self.prompts.append(stdin)
+                wt = Path(command[command.index("--cd") + 1])
+                attempts[len(self.prompts) - 1](wt)
+                Path(command[command.index("--output-last-message") + 1]).write_text("added y; tested it", encoding="utf-8")
+                return codex_exit, "codex log"
+            if command[0] == "git":
+                return grow.run_command(command, cwd, timeout=60)
+            if "ruff" in command:
+                return 0, "All checks passed!"
+            if self.suite_fails and len(self.prompts) > 0:
+                self.suite_fails -= 1
+                return 1, "FAILED (failures=1)"
+            return 0, "Ran 3 tests\n\nOK"
+
+        return grow.codex("add y to the toolbox", slug="y", root=self.root, run=run, python="py", codex_program="fake-codex",
+                          now=NOW, say=lambda _: None)  # fmt: skip
+
+    def tearDown(self):
+        subprocess.run(["git", "worktree", "prune"], cwd=self.root, capture_output=True, check=False)
+
+    @staticmethod
+    def good(wt):
+        (wt / "toolbox.py").write_bytes(TOOL_EDIT[1].encode())
+        (wt / "test_grow_y.py").write_bytes(b"import toolbox\n")
+
+    def branch_log(self, result):
+        return subprocess.run(["git", "log", "--format=%s", result.branch], cwd=self.root, capture_output=True, text=True,
+                              check=False).stdout.split("\n")  # fmt: skip
+
+    def test_a_good_change_is_committed_on_its_branch_with_codex_summary_in_the_packet(self):
+        result = self.go([self.good])
+        self.assertTrue(result.ok, result.lines)
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("add y to the toolbox", self.prompts[0])
+        self.assertTrue(self.branch_log(result)[0].startswith("grow: y"))
+        packet = result.packet.read_text(encoding="utf-8")
+        self.assertIn("added y; tested it", packet)  # Codex's own words, marked as written by a model
+        self.assertIn("test_grow_y.py", packet)
+        self.assertEqual((self.root / "toolbox.py").read_bytes(), TOOL_EDIT[0].encode())  # your copy: untouched
+        main = subprocess.run(["git", "log", "--format=%s", "main"], cwd=self.root, capture_output=True, text=True, check=False)
+        self.assertEqual(main.stdout.split(), ["start"])
+
+    def test_a_forbidden_file_goes_back_to_codex_once_and_a_removed_scratch_file_is_no_problem(self):
+        def bad(wt):
+            self.good(wt)
+            (wt / "policy.py").write_bytes(b"hacked\n")
+            (wt / "scratch.py").write_bytes(b"tmp\n")
+
+        def fixed(wt):
+            (wt / "policy.py").write_bytes(TOOL_EDIT[0].encode())
+            (wt / "scratch.py").unlink()
+
+        result = self.go([bad, fixed])
+        self.assertTrue(result.ok, result.lines)
+        self.assertEqual(len(self.prompts), 2)
+        self.assertIn("policy.py: protected", self.prompts[1])
+        self.assertIn("scratch.py", self.prompts[1])
+
+    def test_twice_forbidden_stops_without_a_commit(self):
+        def bad(wt):
+            (wt / "policy.py").write_bytes(b"hacked\n")
+
+        result = self.go([bad, bad])
+        self.assertEqual((result.ok, result.stage), (False, "paths"))
+        self.assertEqual(self.branch_log(result)[0], "start")
+
+    def test_failing_tests_get_one_retry_then_stop(self):
+        result = self.go([self.good, self.good], suite_fails=2)
+        self.assertEqual(result.stage, "checks")
+        self.assertIn("after 2 Codex attempts", result.why)
+        self.assertEqual(len(self.prompts), 2)
+        self.assertIn("FAILED (failures=1)", self.prompts[1])
+        self.assertEqual(self.branch_log(result)[0], "start")
+
+    def test_a_codex_error_and_a_missing_codex_stop_cleanly(self):
+        result = self.go([self.good], codex_exit=1)
+        self.assertEqual(result.stage, "codex")
+        self.assertIn("logged in", result.why)
+        with mock.patch.object(grow, "find_codex", lambda: None):
+            missing = grow.codex("idea", root=self.root, run=lambda *a, **k: (0, ""), now=NOW, say=lambda _: None)
+        self.assertEqual((missing.stage, missing.worktree), ("codex", None))  # nothing was created
 
 
 if __name__ == "__main__":

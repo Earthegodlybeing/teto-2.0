@@ -303,6 +303,16 @@ class JobTests(unittest.TestCase):
         self.assertEqual(gui_core.start_question(verdict, {}), "")  # reading a file sends nothing either
         self.assertFalse(verdict.browser)
 
+    def test_the_codex_job_asks_first_and_its_probe_sends_nothing(self):
+        job = gui_core.JOB_BY_ID["growcodex"]
+        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--idea", "logs/idea.txt"])
+        self.assertEqual(gui_core.job_argv(job, {"probe": True})[0], "--probe")
+        question = gui_core.start_question(job, {})
+        self.assertIn("uses your Codex limits", question)
+        self.assertIn("never touched", question)
+        self.assertFalse(job.browser)
+        self.assertEqual(gui_core.browser_conflict(job, ["grow"]), "")  # neither needs the browser
+
     def test_the_grow_gate_job_asks_first_and_passes_its_files(self):
         job = gui_core.JOB_BY_ID["grow"]
         self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--diff", "logs/change.diff", "--idea", "logs/idea.txt"])

@@ -343,6 +343,23 @@ JOBS = (
             Option("no_baseline", "Skip the clean run before the diff (saves about 90 s)", "flag", "--no-baseline", False,
                    "The clean run tells a broken worktree from a broken diff: keep it unless you are sure."),
         ), browser=False, log_prefix="grow"),
+    Job("growcodex", "Grow: let Codex write it", "AI meetups", "run_grow_codex.py",
+        "Codex (OpenAI's coding agent, on your ChatGPT account) writes the change for the idea in logs/idea.txt, in its "
+        "own branch folder, and then the same gate decides: only toolbox.py, commands.py and new test_grow_*.py files, "
+        "the whole suite and ruff. A failed check goes back to Codex once. A pass ends as one local commit on that branch "
+        "and logs/review_packet.md for Claude. Tick \"Only check\" first: it finds Codex and sends nothing.",
+        "Teto will start Codex on your ChatGPT account (it uses your Codex limits) in a separate folder on a new local git "
+        "branch. Codex may edit files and run commands only inside that folder, with the network off; then the whole test "
+        "suite runs twice and ruff (this runs Codex's code inside the tests). Main, your working copy and GitHub are never "
+        "touched. It can take 10 minutes or more.",
+        (
+            Option("probe", "Only check that Codex is found (sends nothing)", "flag", "--probe", False,
+                   "Prints where Codex is and its version. Nothing is sent to any model."),
+            Option("idea", "Idea file", "value", "--idea", "logs/idea.txt", "Your idea, word for word."),
+            Option("slug", "Branch name (a few words)", "value", "--slug", "", "Empty: the first words of the idea."),
+            Option("not_tested", "Not tested (optional)", "value", "--not-tested", "", "Goes into the review packet."),
+            Option("no_baseline", "Skip the clean run before Codex (saves about 90 s)", "flag", "--no-baseline", False),
+        ), browser=False, log_prefix="grow"),
     Job("voiceid", "Teach Teto your voice", "Voice", "setup_voice_id.py",
         "Only your voice wakes her: you say a few short phrases (\"Hey Teto, open notepad\"...) and she keeps a voice "
         "print, numbers that describe your voice (data/voice_id.json; never sound; delete it and she forgets). The first "
