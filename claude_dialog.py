@@ -3,6 +3,7 @@
     python claude_dialog.py packet --idea logs/idea.txt --diff logs/change.diff [--goal F] [--spec F] [--tests F]
                                    [--not-tested "voice, Discord"] [--out logs/review_packet.md]
     python claude_dialog.py verdict [logs/claude_reply.txt]
+    python claude_dialog.py ask [logs/review_packet.md]       (automatic: through the API, needs ANTHROPIC_API_KEY)
 
 The working files live in logs/ (git-ignored), so an idea, a packet or Claude's answer is never committed by accident.
 
@@ -25,11 +26,19 @@ Rules this file keeps:
 DECISION 2026-10-27: no automated claude.ai paste. Anthropic's consumer terms (check them) allow automated access through
 the API, not by driving the website. If an automatic review is ever wanted, use the Anthropic API with a key from an
 environment variable (never in code).
+2026-11-06 (Dawid: "make the claude thing automate? maybe"): `ask` / ask_api() is that route. It is OFF until the
+environment variable ANTHROPIC_API_KEY is set (a Claude Console key; API use is paid per use, separately from any
+claude.ai plan: a review is about 2-5 US cents). The key is read from the environment only, never written or printed.
+TETO_REVIEW_MODEL picks the model (default REVIEW_MODEL). The answer is parsed exactly like a pasted one.
 """
 import argparse
+import json
+import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +57,10 @@ PROTECTED_DIRS = (".git/", "tools/", "data/", ".venv")
 
 class PacketError(ValueError):
     """The packet cannot be built as it is."""
+
+
+class ReviewError(RuntimeError):
+    """The automatic review could not be asked (no key, no credit, no network...): paste the packet by hand instead."""
 
 
 # -- protected files -----------------------------------------------------------------------------
@@ -205,6 +218,51 @@ def save(result, stamp=None):
     return path, diff_path
 
 
+# -- the automatic review (Anthropic API) --------------------------------------------------------
+
+API_URL = "https://api.anthropic.com/v1/messages"
+API_VERSION = "2026-10-21"
+REVIEW_MODEL = "claude-opus-5-5"
+REVIEW_MAX_TOKENS = 4000  # room for a fix diff
+
+
+def _post(url, body, headers, timeout):
+    """(HTTP status, JSON answer) of one POST. Network trouble is a ReviewError, never a crash."""
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # API_URL: a fixed https URL
+            return response.status, json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read().decode("utf-8", "replace"))
+        except ValueError:
+            return exc.code, {}
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise ReviewError(f"could not reach the Anthropic API ({type(exc).__name__})") from None
+
+
+def ask_api(packet, *, key=None, model=None, post=_post, timeout=180):
+    """Claude's answer to the packet through the Anthropic API. The key comes from ANTHROPIC_API_KEY unless given.
+    Returns the answer text; raises ReviewError (never with the key in it)."""
+    key = key if key is not None else os.environ.get("ANTHROPIC_API_KEY", "")
+    if not key.strip():
+        raise ReviewError("no ANTHROPIC_API_KEY is set")
+    model = model or os.environ.get("TETO_REVIEW_MODEL") or REVIEW_MODEL
+    body = json.dumps({"model": model, "max_tokens": REVIEW_MAX_TOKENS,
+                       "messages": [{"role": "user", "content": str(packet)}]}).encode("utf-8")  # fmt: skip
+    headers = {"x-api-key": key.strip(), "anthropic-version": API_VERSION, "content-type": "application/json"}
+    status, data = post(API_URL, body, headers, timeout)
+    if status != 200:
+        error = data.get("error") if isinstance(data, dict) else None
+        message = error.get("message", "") if isinstance(error, dict) else ""
+        raise ReviewError(f"the Anthropic API said {status}: {message[:200].replace(key.strip(), '***') or 'no details'}")
+    blocks = data.get("content", []) if isinstance(data, dict) else []
+    text = "".join(block.get("text", "") for block in blocks if isinstance(block, dict) and block.get("type") == "text")
+    if not text.strip():
+        raise ReviewError("the Anthropic API gave an empty answer")
+    return text
+
+
 # -- the commands --------------------------------------------------------------------------------
 
 
@@ -235,6 +293,21 @@ def _verdict_command(args):
     return 2 if result.verdict == "unclear" else 0
 
 
+def _ask_command(args):
+    try:
+        answer = ask_api(_read(args.packet))
+    except ReviewError as exc:
+        print(f"[error] automatic review not possible: {exc}. Paste the packet into a NEW Claude chat instead.")
+        return 1
+    result = parse_review(answer)
+    path, diff_path = save(result)
+    print(f"VERDICT: {result.verdict.upper()}  {result.reason}")
+    if diff_path:
+        print(f"(Claude's proposed fix: {diff_path} - read it, git apply --check, apply on a branch, run the tests)")
+    print(f"(saved: {path})")
+    return 2 if result.verdict == "unclear" else 0
+
+
 def _parser():
     parser = argparse.ArgumentParser(description="Claude as the last reviewer of one change (pasted by hand).")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -251,6 +324,9 @@ def _parser():
     read.add_argument("reply", nargs="?", default="logs/claude_reply.txt", help="the file with Claude's whole answer")
     read.add_argument("--reply", dest="reply_flag", help="the same, as a flag (the Jobs page uses this)")
     read.set_defaults(run=_verdict_command)
+    auto = commands.add_parser("ask", help="ask Claude through the API (needs ANTHROPIC_API_KEY) and save the verdict")
+    auto.add_argument("packet", nargs="?", default="logs/review_packet.md", help="the packet file")
+    auto.set_defaults(run=_ask_command)
     return parser
 
 

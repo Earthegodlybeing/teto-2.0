@@ -527,5 +527,97 @@ class AntigravityRunTests(unittest.TestCase):
         self.assertIn("agy", missing.why)
 
 
+class AutoTests(unittest.TestCase):
+    """auto(): Codex first, Antigravity when Codex is missing or fails; the writers are faked."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.calls = []
+
+    def writer(self, name, result):
+        def write(idea, **kwargs):
+            self.calls.append((name, kwargs["slug"], kwargs["baseline"]))
+            result.lines = [f"{name} said hi"]
+            return result
+        return write
+
+    def go(self, codex_result, baseline=True):
+        agy_result = grow.Result(ok=True, branch="grow/b")
+        return grow.auto("idea", slug="days", baseline=baseline, root=self.root, say=lambda _: None, writers=(
+            self.writer("codex", codex_result), self.writer("agy", agy_result)))  # fmt: skip
+
+    def test_codex_passing_means_antigravity_never_runs(self):
+        result = self.go(grow.Result(ok=True, branch="grow/a"))
+        self.assertEqual([c[0] for c in self.calls], ["codex"])
+        self.assertEqual(result.branch, "grow/a")
+
+    def test_a_missing_codex_hands_over_to_antigravity_with_its_own_branch_name(self):
+        result = self.go(grow.Result(stage="codex", why="Codex was not found"))
+        self.assertEqual(self.calls, [("codex", "days", True), ("agy", "days-agy", True)])  # no clean run happened yet
+        self.assertTrue(result.ok)
+        self.assertEqual(result.lines[:2], ["Codex first:", "codex said hi"])
+        self.assertIn("Then Antigravity:", result.lines)
+
+    def test_codex_failing_twice_hands_over_without_a_second_clean_run_and_its_folder_goes_on_the_list(self):
+        failed = grow.Result(stage="checks", why="suite", branch="grow/a", worktree=self.root / "wt")
+        self.go(failed)
+        self.assertEqual(self.calls[1], ("agy", "days-agy", False))
+        listing = (self.root / "_to_delete" / "WHAT_IS_THIS.txt").read_text(encoding="utf-8")
+        self.assertIn("grow/a", listing)
+
+    def test_a_broken_main_stops_at_once(self):
+        for stage in ("baseline", "idea", "branch"):
+            self.calls.clear()
+            result = self.go(grow.Result(stage=stage))
+            self.assertEqual(([c[0] for c in self.calls], result.stage), (["codex"], stage))
+
+
+class AutoReviewTests(unittest.TestCase):
+    """auto_review(): Claude through the API after a pass; the API is faked, nothing is ever merged."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.logs = Path(folder.name)
+        patcher = mock.patch.object(grow.claude_dialog, "LOGS", self.logs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.packet = self.logs / "review_packet.md"
+        self.packet.write_text("the packet", encoding="utf-8")
+        self.passed = grow.Result(ok=True, branch="grow/x", packet=self.packet)
+
+    def test_without_a_key_it_waits_for_you_and_asks_nothing(self):
+        review = grow.auto_review(self.passed, env={}, say=lambda _: None)
+        self.assertIsNone(review)
+        self.assertIn("by hand", self.passed.lines[-1])
+
+    def test_an_approval_is_saved_and_merging_stays_yours(self):
+        asked = []
+        review = grow.auto_review(self.passed, ask=lambda packet: asked.append(packet) or "VERDICT: approve\nREASON: fine",
+                                  say=lambda _: None)  # fmt: skip
+        self.assertEqual((review.verdict, asked), ("approve", ["the packet"]))
+        self.assertIn("APPROVE - fine", "\n".join(self.passed.lines))
+        self.assertIn("merging is yours: git merge --ff-only grow/x", self.passed.lines[-1])
+        self.assertEqual(len(list(self.logs.glob("claude_review-*.md"))), 1)
+
+    def test_a_fix_is_saved_as_a_diff_and_an_api_problem_falls_back_to_pasting(self):
+        answer = "VERDICT: change\nREASON: off by one\n```diff\n" + EDIT + "```"
+        review = grow.auto_review(self.passed, ask=lambda _: answer, say=lambda _: None)
+        self.assertEqual(review.verdict, "change")
+        self.assertEqual(len(list(self.logs.glob("claude_review-*.diff"))), 1)
+
+        def broken(_):
+            raise grow.claude_dialog.ReviewError("the Anthropic API said 401: invalid x-api-key")
+
+        failed = grow.Result(ok=True, branch="grow/y", packet=self.packet)
+        self.assertIsNone(grow.auto_review(failed, ask=broken, say=lambda _: None))
+        self.assertIn("paste the packet into a NEW Claude chat instead", failed.lines[-1])
+
+    def test_a_failed_run_is_never_reviewed(self):
+        self.assertIsNone(grow.auto_review(grow.Result(stage="checks"), ask=lambda _: 1 / 0, say=lambda _: None))
+
+
 if __name__ == "__main__":
     unittest.main()

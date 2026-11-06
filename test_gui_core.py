@@ -297,13 +297,15 @@ class JobTests(unittest.TestCase):
         for gone in ("claude", "claudepacket", "claudeverdict", "growcodex"):  # no auto-paste job; one grow job
             self.assertNotIn(gone, gui_core.JOB_BY_ID)
 
-    def test_the_grow_job_runs_codex_by_default_and_a_diff_on_request(self):
+    def test_the_grow_job_runs_auto_by_default_and_a_diff_on_request(self):
         import run_grow
 
         job = gui_core.JOB_BY_ID["grow"]
         argv = gui_core.job_argv(job, gui_core.defaults(job))
         self.assertEqual(argv, ["--idea", "logs/idea.txt", "--diff", "logs/change.diff"])
-        self.assertEqual(run_grow.grow_argv(argv), ["codex", "--idea", "logs/idea.txt"])  # Codex ignores the diff
+        self.assertEqual(run_grow.grow_argv(argv), ["auto", "--idea", "logs/idea.txt"])  # Codex first; the diff unused
+        self.assertEqual(run_grow.grow_argv(gui_core.job_argv(job, {"by": "codex", "no_review": True})),
+                         ["codex", "--idea", "logs/idea.txt", "--no-review"])  # fmt: skip
         argv = gui_core.job_argv(job, {"by": "diff", "slug": "unit convert", "no_baseline": True, "probe": True})
         self.assertEqual(run_grow.grow_argv(argv), ["check", "--idea", "logs/idea.txt", "--slug", "unit convert",
                                                     "--no-baseline", "--diff", "logs/change.diff"])  # fmt: skip

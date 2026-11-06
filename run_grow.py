@@ -1,11 +1,12 @@
 """run_grow.py - one grow run, for the Jobs page (Grow Teto > "1. Grow: make a change") and VS Code's Run button.
 
-    python run_grow.py [--by codex|antigravity|diff] [--idea logs/idea.txt] [--diff logs/change.diff] [--slug words]
+    python run_grow.py [--by auto|codex|antigravity|diff] [--idea logs/idea.txt] [--diff logs/change.diff] [--slug words]
                        [--not-tested "..."] [--no-baseline] [--probe]
 
---by codex (the default): Codex writes the change from the idea (grow.py codex). --by antigravity: Antigravity (agy)
-answers with a diff, text only (grow.py antigravity). --by diff: the diff you wrote goes through the same gate
-(grow.py check). --probe only finds Codex or agy and sends nothing. Never touches main. See grow.py.
+--by auto (the default): Codex first; if Codex is missing or fails, Antigravity (grow.py auto). --by codex / --by
+antigravity: only that one (Antigravity answers with a diff, text only). --by diff: the diff you wrote goes through the
+same gate (grow.py check). --probe only finds the programs and sends nothing. --no-review: no automatic Claude review
+(it happens only with ANTHROPIC_API_KEY set). Never touches main, never merges. See grow.py.
 """
 import argparse
 import sys
@@ -16,7 +17,8 @@ import grow
 def grow_argv(argv):
     """grow.py's arguments. The Jobs page sends every field; each grow.py command gets only the ones it knows."""
     parser = argparse.ArgumentParser(prog="run_grow.py", description="One grow run (see grow.py).")
-    parser.add_argument("--by", choices=("codex", "antigravity", "diff"), default="codex", help="who writes the change")
+    parser.add_argument("--by", choices=("auto", "codex", "antigravity", "diff"), default="auto",
+                        help="who writes the change")
     parser.add_argument("--diff", default="", help="the diff file (only with --by diff)")
     parser.add_argument("--probe", action="store_true", help="only check that the program is found (not with --by diff)")
     known, rest = parser.parse_known_args(argv)

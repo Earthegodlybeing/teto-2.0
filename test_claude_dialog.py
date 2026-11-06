@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -155,6 +156,53 @@ class CommandTests(unittest.TestCase):
         path, diff_path = cd.save(cd.parse_review("VERDICT: approve\nREASON: ok"), stamp="t")
         self.assertIn("approve", path.read_text(encoding="utf-8"))
         self.assertIsNone(diff_path)
+
+
+class ApiTests(unittest.TestCase):
+    """ask_api(): the automatic review through the Anthropic API, with the network faked."""
+
+    def fake(self, status, data):
+        def post(url, body, headers, timeout):
+            self.sent = (url, json.loads(body), headers)
+            return status, data
+        return post
+
+    def test_no_key_means_no_call(self):
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": ""}), self.assertRaisesRegex(cd.ReviewError, "no ANTHROPIC"):
+            cd.ask_api("p", post=lambda *a: 1 / 0)
+
+    def test_the_packet_goes_as_one_message_and_the_text_blocks_come_back(self):
+        answer = {"content": [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "VERDICT: approve\n"},
+                              {"type": "text", "text": "REASON: ok"}]}  # fmt: skip
+        with mock.patch.dict("os.environ", {"TETO_REVIEW_MODEL": ""}):
+            text = cd.ask_api("the packet", key="sk-test-123", post=self.fake(200, answer))
+        self.assertEqual(text, "VERDICT: approve\nREASON: ok")
+        url, body, headers = self.sent
+        self.assertEqual(url, "https://api.anthropic.com/v1/messages")
+        self.assertEqual(body["model"], cd.REVIEW_MODEL)
+        self.assertEqual(body["messages"], [{"role": "user", "content": "the packet"}])
+        self.assertEqual((headers["x-api-key"], headers["anthropic-version"]), ("sk-test-123", cd.API_VERSION))
+        self.assertNotIn("sk-test-123", json.dumps(body))  # the key only in its header
+
+    def test_an_api_error_is_a_review_error_without_the_key(self):
+        error = {"error": {"type": "authentication_error", "message": "invalid x-api-key sk-test-123"}}
+        with self.assertRaises(cd.ReviewError) as caught:
+            cd.ask_api("p", key="sk-test-123", post=self.fake(401, error))
+        self.assertIn("401", str(caught.exception))
+        self.assertNotIn("sk-test-123", str(caught.exception))
+        with self.assertRaisesRegex(cd.ReviewError, "empty answer"):
+            cd.ask_api("p", key="k", post=self.fake(200, {"content": []}))
+
+    def test_the_ask_command_saves_the_verdict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            packet = Path(folder) / "packet.md"
+            packet.write_text("p", encoding="utf-8")
+            with mock.patch.object(cd, "LOGS", Path(folder)), \
+                 mock.patch.object(cd, "ask_api", lambda text: "VERDICT: reject\nREASON: unsafe"):  # fmt: skip
+                self.assertEqual(cd._main(["ask", str(packet)]), 0)
+            self.assertEqual(len(list(Path(folder).glob("claude_review-*.md"))), 1)
+            with mock.patch.object(cd, "ask_api", mock.Mock(side_effect=cd.ReviewError("no ANTHROPIC_API_KEY is set"))):
+                self.assertEqual(cd._main(["ask", str(packet)]), 1)
 
 
 if __name__ == "__main__":
