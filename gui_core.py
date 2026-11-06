@@ -317,8 +317,9 @@ JOBS = (
         "twice and ruff there (this runs the new code inside the tests). With Codex: it runs on your ChatGPT account "
         "(it uses your Codex limits), may edit files only inside that folder, with the network off. With Antigravity: "
         "it uses your Google account's limits and only answers in text. Each gets one retry. With ANTHROPIC_API_KEY set, "
-        "the review packet (idea, diff, test output) goes to the Anthropic API. Main, your working copy and GitHub are "
-        "never touched. It takes 3 to 25 minutes.",
+        "the review packet (idea, diff, test output) goes to the Anthropic API; without it and with the Neru box ticked, "
+        "Neru loads in LM Studio for a first look. Main, your working copy and GitHub are never touched. It takes 3 to "
+        "25 minutes.",
         (
             Option("by", "Who writes it", "choice", "--by", "auto",
                    "Auto: Codex first, Antigravity if Codex is missing or fails. Codex / Antigravity: only that one. "
@@ -334,6 +335,9 @@ JOBS = (
             Option("no_review", "No automatic Claude review", "flag", "--no-review", False,
                    "Without this, Claude reviews a passed change through the Anthropic API when ANTHROPIC_API_KEY is "
                    "set (paid per use, a few cents). Without a key, you paste the packet yourself anyway."),
+            Option("neru", "Neru takes a first look (local, free)", "flag", "--neru", True,
+                   "Without an Anthropic API key, Neru (the big model in LM Studio) reviews a passed change first: free, "
+                   "nothing leaves the PC, but it loads for a minute or two. Claude by hand stays the last word."),
             Option("probe", "Only check that it is there (sends nothing)", "flag", "--probe", False,
                    "Prints where Codex or Antigravity (agy) is and its version, and nothing else runs.", harmless=True),
         ), browser=False, log_prefix="grow"),

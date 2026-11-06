@@ -201,19 +201,20 @@ def parse_review(reply):
     return Review("change", reason, diff, raw)
 
 
-def save(result, stamp=None):
-    """logs/claude_review-<stamp>.md (verdict, reason, the whole answer) and a .diff when there is a fix."""
+def save(result, stamp=None, who="Claude"):
+    """logs/<who>_review-<stamp>.md (verdict, reason, the whole answer) and a .diff when there is a fix."""
     LOGS.mkdir(exist_ok=True)
     stamp = stamp or time.strftime("%Y%m%d-%H%M%S")
-    path = LOGS / f"claude_review-{stamp}.md"
+    name = f"{who.lower()}_review-{stamp}"
+    path = LOGS / f"{name}.md"
     path.write_text(
-        f"# Claude review\n\nVerdict: {result.verdict}\n\nReason: {result.reason or '(none)'}\n\n"
-        f"## Claude's answer (as pasted)\n\n{result.raw}\n",
+        f"# {who} review\n\nVerdict: {result.verdict}\n\nReason: {result.reason or '(none)'}\n\n"
+        f"## {who}'s answer (as given)\n\n{result.raw}\n",
         encoding="utf-8",
     )
     diff_path = None
     if result.diff:
-        diff_path = LOGS / f"claude_review-{stamp}.diff"
+        diff_path = LOGS / f"{name}.diff"
         diff_path.write_text(result.diff, encoding="utf-8")
     return path, diff_path
 

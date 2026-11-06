@@ -615,6 +615,44 @@ class AutoReviewTests(unittest.TestCase):
         self.assertIsNone(grow.auto_review(failed, ask=broken, say=lambda _: None))
         self.assertIn("paste the packet into a NEW Claude chat instead", failed.lines[-1])
 
+    def test_without_a_key_neru_takes_a_first_look_and_claude_stays_the_last_word(self):
+        asked = []
+        review = grow.auto_review(self.passed, neru=True, env={}, say=lambda _: None,
+                                  ask_neru_fn=lambda packet: asked.append(packet) or "VERDICT: approve\nREASON: ok")  # fmt: skip
+        self.assertEqual((review.verdict, asked), ("approve", ["the packet"]))
+        text = "\n".join(self.passed.lines)
+        self.assertIn("Neru's first look (local, free): APPROVE - ok", text)
+        self.assertIn("Claude stays the last word", text)
+        self.assertNotIn("git merge", text)  # Neru's yes is not the final one
+        self.assertEqual(len(list(self.logs.glob("neru_review-*.md"))), 1)
+
+    def test_neru_not_reachable_means_pasting_by_hand_and_a_key_means_claude_not_neru(self):
+        def down(_):
+            raise grow.claude_dialog.ReviewError("Neru could not answer (connection refused)")
+
+        self.assertIsNone(grow.auto_review(self.passed, neru=True, env={}, ask_neru_fn=down, say=lambda _: None))
+        self.assertIn("is LM Studio running?", self.passed.lines[-1])
+        other = grow.Result(ok=True, branch="grow/z", packet=self.packet)
+        review = grow.auto_review(other, neru=True, ask=lambda _: "VERDICT: reject\nREASON: no",
+                                  ask_neru_fn=lambda _: 1 / 0, say=lambda _: None)  # fmt: skip
+        self.assertEqual(review.verdict, "reject")  # the API key's Claude, never Neru as well
+
+    def test_ask_neru_uses_the_local_model_and_wraps_its_errors(self):
+        sent = {}
+
+        def chat(messages, **kwargs):
+            sent.update(kwargs, messages=messages)
+            return "VERDICT: approve\nREASON: ok"
+
+        self.assertEqual(grow.ask_neru("the packet", chat=chat), "VERDICT: approve\nREASON: ok")
+        self.assertEqual((sent["model"], sent["messages"][1]["content"]), ("neru", "the packet"))
+
+        def broken(messages, **kwargs):
+            raise OSError("connection refused")
+
+        with self.assertRaisesRegex(grow.claude_dialog.ReviewError, "Neru could not answer"):
+            grow.ask_neru("p", chat=broken)
+
     def test_a_failed_run_is_never_reviewed(self):
         self.assertIsNone(grow.auto_review(grow.Result(stage="checks"), ask=lambda _: 1 / 0, say=lambda _: None))
 

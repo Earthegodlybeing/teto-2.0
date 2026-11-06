@@ -333,15 +333,17 @@ class JobTests(unittest.TestCase):
 
         job = gui_core.JOB_BY_ID["grow"]
         argv = gui_core.job_argv(job, gui_core.defaults(job))
-        self.assertEqual(argv, ["--idea", "logs/idea.txt", "--diff", "logs/change.diff"])
-        self.assertEqual(run_grow.grow_argv(argv), ["auto", "--idea", "logs/idea.txt"])  # Codex first; the diff unused
-        self.assertEqual(run_grow.grow_argv(gui_core.job_argv(job, {"by": "codex", "no_review": True})),
+        self.assertEqual(argv, ["--idea", "logs/idea.txt", "--diff", "logs/change.diff", "--neru"])
+        self.assertEqual(run_grow.grow_argv(argv), ["auto", "--idea", "logs/idea.txt", "--neru"])  # the diff unused
+        self.assertEqual(run_grow.grow_argv(gui_core.job_argv(job, {"by": "codex", "no_review": True, "neru": False})),
                          ["codex", "--idea", "logs/idea.txt", "--no-review"])  # fmt: skip
-        argv = gui_core.job_argv(job, {"by": "diff", "slug": "unit convert", "no_baseline": True, "probe": True})
+        self.assertIn("Neru loads", gui_core.start_question(job, {}))
+        argv = gui_core.job_argv(job, {"by": "diff", "slug": "unit convert", "no_baseline": True, "probe": True,
+                                       "neru": False})  # fmt: skip
         self.assertEqual(run_grow.grow_argv(argv), ["check", "--idea", "logs/idea.txt", "--slug", "unit convert",
                                                     "--no-baseline", "--diff", "logs/change.diff"])  # fmt: skip
         self.assertEqual(run_grow.grow_argv(gui_core.job_argv(job, {"probe": True}))[-1], "--probe")
-        argv = gui_core.job_argv(job, {"by": "antigravity", "probe": True})
+        argv = gui_core.job_argv(job, {"by": "antigravity", "probe": True, "neru": False})
         self.assertEqual(run_grow.grow_argv(argv), ["antigravity", "--idea", "logs/idea.txt", "--probe"])
         self.assertIn("Antigravity", gui_core.start_question(job, {"by": "antigravity"}))
         question = gui_core.start_question(job, {})
