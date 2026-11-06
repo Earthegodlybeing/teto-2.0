@@ -288,38 +288,36 @@ JOBS = (
         "Teto will answer new messages by herself in the {app} chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_JOB_OPTIONS, log_prefix="whatsapp|instagram|messenger|discord", answers=True),
-    Job("trio", "ChatGPT and DeepSeek", "AI meetups", "run_trio_dialog.py",
-        "Teto hosts ChatGPT and DeepSeek in two tabs and passes their answers back and forth until both agree.",
-        "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in).",
-        (_problem("A maths or logic problem with one right answer works best."),), log_prefix="trio_dialog"),
+    Job("meetup", "AI meetup", "AI meetups", "run_meetup.py",
+        "Teto hosts any mix of AIs on ONE problem: tick who joins. She says hello to each in turn, passes every answer "
+        "on round the circle with a line of her own, and asks ALL of them to confirm before she calls it solved. "
+        "ChatGPT and DeepSeek talk in their tabs in the Teto browser (logged in by you); Codex answers read-only from "
+        "an empty folder; Neru and Miku run in LM Studio on this PC. Log: logs/meetup-<time>.md.",
+        "Teto will type into the ticked chat sites in the Teto browser by herself (they must be logged in), start "
+        "Codex on your ChatGPT account if ticked (it uses your Codex limits, read-only) and ask Neru or Miku in LM "
+        "Studio if ticked (Neru is big: loading it, and swapping with Teto's model, can take minutes).",
+        (
+            Option("chatgpt", "ChatGPT (Teto browser)", "flag", "--chatgpt", True),
+            Option("deepseek", "DeepSeek (Teto browser)", "flag", "--deepseek", True),
+            Option("codex", "Codex (read-only, your Codex limits)", "flag", "--codex", False),
+            Option("neru", "Neru (LM Studio, big and slow)", "flag", "--neru", False),
+            Option("miku", "Miku (LM Studio)", "flag", "--miku", False),
+            _problem("Any problem with a checkable answer. Nothing ticked means ChatGPT and DeepSeek."),
+        ), log_prefix="meetup"),
     Job("code", "Code duel", "AI meetups", "run_code_challenge.py",
         "Teto, ChatGPT and DeepSeek each write code, hunt for bugs in the others' code, then vote for the best.",
         "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in). "
         "Stopping early loses the talk log.",
         (_problem("A small Python function to write, with examples."),), log_prefix="code_challenge"),
-    Job("chatgpt", "Teto and ChatGPT", "AI meetups", "run_chatgpt_dialog.py",
-        "Teto and ChatGPT solve one problem together, round by round.",
-        "Teto will type into chatgpt.com in the Teto browser by herself (ChatGPT must be logged in).",
-        (_problem("Any problem with a checkable answer."),), log_prefix="chatgpt_dialog"),
-    Job("deepseek", "Teto and DeepSeek", "AI meetups", "run_deepseek_dialog.py",
-        "Teto and DeepSeek solve one problem together, round by round.",
-        "Teto will type into chat.deepseek.com in the Teto browser by herself (DeepSeek must be logged in).",
-        (_problem("Any problem with a checkable answer."),), log_prefix="deepseek_dialog"),
     Job("grow", "1. Grow: make a change", "Grow Teto", "run_grow.py",
-        "Teto gets new code, safely. Auto: Codex writes it from your idea (logs/idea.txt); if Codex is missing or fails, "
-        "Antigravity tries (it only answers with a diff as text). Or you give a diff you wrote. It "
-        "goes onto a new local branch in its own folder (teto2-grow, next to the Teto folder). Only toolbox.py, "
-        "commands.py and new test_grow_*.py files may change; the whole suite and ruff must pass. A pass ends as one "
-        "commit on that branch and logs/review_packet.md. Then Claude reviews it by itself when ANTHROPIC_API_KEY is "
-        "set (the Anthropic API, a few cents); else paste the packet into a NEW Claude chat and use step 2. Merging "
-        "stays yours.",
-        "Teto will make a local git branch in a separate folder next to the Teto folder and run the whole test suite "
-        "twice and ruff there (this runs the new code inside the tests). With Codex: it runs on your ChatGPT account "
-        "(it uses your Codex limits), may edit files only inside that folder, with the network off. With Antigravity: "
-        "it uses your Google account's limits and only answers in text. Each gets one retry. With ANTHROPIC_API_KEY set, "
-        "the review packet (idea, diff, test output) goes to the Anthropic API; without it and with the Neru box ticked, "
-        "Neru loads in LM Studio for a first look. Main, your working copy and GitHub are never touched. It takes 3 to "
-        "25 minutes.",
+        "Teto gets new code, safely. Auto: Codex writes it from your idea (logs/idea.txt); if Codex fails, Antigravity "
+        "tries. Or give a diff you wrote. Only toolbox.py, commands.py and new test_grow_*.py may change; the whole "
+        "suite and ruff must pass; then one commit on its own branch (the teto2-grow folder) and the review packet. "
+        "Neru takes a first look; Claude has the last word in step 2. Merging stays yours.",
+        "Teto will make a local git branch in a folder next to the Teto folder and run the whole test suite twice and "
+        "ruff there (this runs the new code inside the tests). Codex uses your Codex limits (only that folder, network "
+        "off); Antigravity your Google limits (text only); Neru loads in LM Studio if ticked; with ANTHROPIC_API_KEY "
+        "the packet goes to the Anthropic API. Main, your working copy and GitHub are never touched. 3 to 25 minutes.",
         (
             Option("by", "Who writes it", "choice", "--by", "auto",
                    "Auto: Codex first, Antigravity if Codex is missing or fails. Codex / Antigravity: only that one. "
@@ -332,9 +330,9 @@ JOBS = (
             Option("not_tested", "Not tested (optional)", "value", "--not-tested", "", "Goes into the review packet."),
             Option("no_baseline", "Skip the clean run first (saves about 90 s)", "flag", "--no-baseline", False,
                    "The clean run tells a broken worktree from a broken change: keep it unless you are sure."),
-            Option("no_review", "No automatic Claude review", "flag", "--no-review", False,
-                   "Without this, Claude reviews a passed change through the Anthropic API when ANTHROPIC_API_KEY is "
-                   "set (paid per use, a few cents). Without a key, you paste the packet yourself anyway."),
+            Option("no_review", "No automatic review", "flag", "--no-review", False,
+                   "No Neru first look and no Claude through the Anthropic API (that one needs ANTHROPIC_API_KEY, a few "
+                   "cents). The packet still waits in step 2 for you to paste."),
             Option("neru", "Neru takes a first look (local, free)", "flag", "--neru", True,
                    "Without an Anthropic API key, Neru (the big model in LM Studio) reviews a passed change first: free, "
                    "nothing leaves the PC, but it loads for a minute or two. Claude by hand stays the last word."),

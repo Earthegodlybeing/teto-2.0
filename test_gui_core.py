@@ -319,6 +319,23 @@ class JobTests(unittest.TestCase):
             os.utime(older, (1, 1))
             self.assertEqual(gui_core.latest_log(gui_core.JOB_BY_ID["chat"], logs), newer)
 
+    def test_one_meetup_job_for_any_mix_of_ais(self):
+        import meetup
+
+        job = gui_core.JOB_BY_ID["meetup"]
+        for gone in ("trio", "chatgpt", "deepseek"):  # Dawid 2026-11-06: one meetup, tick who joins
+            self.assertNotIn(gone, gui_core.JOB_BY_ID)
+        self.assertEqual([j.id for j in gui_core.JOBS if j.group == "AI meetups"], ["meetup", "code"])
+        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--chatgpt", "--deepseek"])
+        argv = gui_core.job_argv(job, {"chatgpt": False, "deepseek": False, "codex": True, "neru": True, "miku": True,
+                                       "problem": "  what is  2+2 "})  # fmt: skip
+        self.assertEqual(argv, ["--codex", "--neru", "--miku", "what is 2+2"])
+        self.assertEqual(meetup.parse(argv), (["codex", "neru", "miku"], "what is 2+2"))
+        question = gui_core.start_question(job, {})
+        self.assertIn("Codex limits", question)
+        self.assertIn("Neru is big", question)
+        self.assertTrue(job.browser)
+
     def test_the_jobs_page_has_four_short_groups(self):
         groups = []
         for job in gui_core.JOBS:
