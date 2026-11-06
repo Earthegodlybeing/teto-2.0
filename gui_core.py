@@ -223,6 +223,7 @@ class Option:
     high: int = 600
     choices: tuple = ()
     skip_default: bool = False  # a number that is left out of the command line while it has its default (hours = 0)
+    harmless: bool = False  # a flag that, when ticked, makes the job do nothing by itself (no start question)
 
 
 @dataclass(frozen=True)
@@ -308,59 +309,37 @@ JOBS = (
         "Teto and DeepSeek solve one problem together, round by round.",
         "Teto will type into chat.deepseek.com in the Teto browser by herself (DeepSeek must be logged in).",
         (_problem("Any problem with a checkable answer."),), log_prefix="deepseek_dialog"),
-    Job("claudepacket", "Claude review: make the packet", "AI meetups", "run_claude_packet.py",
-        "Writes the one file Claude reviews: your original idea word for word, then the diff, the real test output and "
-        "what was not tested. It refuses a diff that touches a protected file (policy.py, tests...) or a packet that is "
-        "too long for one message. The files sit in logs/ (git-ignored: nothing private gets committed). Nothing is sent anywhere: you paste the packet "
-        "into Claude by hand.",
-        "", (
-            Option("idea", "Idea file", "value", "--idea", "logs/idea.txt", "A text file with your original idea, word for word."),
-            Option("diff", "Diff file", "value", "--diff", "logs/change.diff", "The unified diff to review (git diff > logs/change.diff)."),
-            Option("tests", "Test output file (optional)", "value", "--tests", "", "The real output of the tests and ruff."),
-            Option("not_tested", "Not tested (optional)", "value", "--not-tested", "voice, Discord, screen clicks",
-                   "What the tests do not cover."),
-            Option("out", "Write the packet to", "value", "--out", "logs/review_packet.md", "Where the packet file goes."),
-        ), browser=False),
-    Job("claudeverdict", "Claude review: read the answer", "AI meetups", "run_claude_verdict.py",
-        "After you pasted the packet into claude.ai: copy Claude's whole answer (its copy button) into logs/claude_reply.txt."
-        " This reads the verdict (approve, change or reject; anything else is \"unclear\", never a yes) and "
-        "saves it, and any proposed fix as a .diff, in logs/. Nothing is sent, applied or run.",
-        "", (Option("reply", "Answer file", "value", "--reply", "logs/claude_reply.txt", "The file with Claude's whole answer."),),
-        browser=False, log_prefix="claude_review"),
-    Job("grow", "Grow: check a change", "AI meetups", "run_grow_check.py",
-        "The gate of the grow loop (stage 1: diffs written by hand, no models yet). A diff may only change toolbox.py and "
-        "add new test_grow_*.py files. It goes onto a new local branch in its own folder (teto2-grow, next to the Teto "
-        "folder); the whole suite runs before and after it, then ruff; only then one commit on that branch and "
-        "logs/review_packet.md for Claude. Report: logs/grow-<time>.md.",
-        "Teto will make a local git branch in a separate folder next to the Teto folder, apply the diff there and run the "
-        "whole test suite twice and ruff (this runs the diff's code inside the tests). Main, your working copy and GitHub "
-        "are never touched. It takes about 3 minutes.",
+    Job("grow", "1. Grow: make a change", "Grow Teto", "run_grow.py",
+        "Teto gets new code, safely. Codex writes it from your idea (logs/idea.txt), or you give a diff you wrote. It "
+        "goes onto a new local branch in its own folder (teto2-grow, next to the Teto folder). Only toolbox.py, "
+        "commands.py and new test_grow_*.py files may change; the whole suite and ruff must pass. A pass ends as one "
+        "commit on that branch and logs/review_packet.md. Next: paste that packet into a NEW Claude chat, then step 2.",
+        "Teto will make a local git branch in a separate folder next to the Teto folder and run the whole test suite "
+        "twice and ruff there (this runs the new code inside the tests). With Codex: it runs on your ChatGPT account "
+        "(it uses your Codex limits), may edit files only inside that folder, with the network off, and gets one "
+        "retry. Main, your working copy and GitHub are never touched. It takes 3 to 15 minutes.",
         (
-            Option("diff", "Diff file", "value", "--diff", "logs/change.diff", "The unified diff (git diff > logs/change.diff)."),
-            Option("idea", "Idea file", "value", "--idea", "logs/idea.txt", "Your original idea, word for word."),
-            Option("slug", "Branch name (a few words)", "value", "--slug", "", "Empty: the diff file's name."),
-            Option("not_tested", "Not tested (optional)", "value", "--not-tested", "", "Goes into the review packet."),
-            Option("no_baseline", "Skip the clean run before the diff (saves about 90 s)", "flag", "--no-baseline", False,
-                   "The clean run tells a broken worktree from a broken diff: keep it unless you are sure."),
-        ), browser=False, log_prefix="grow"),
-    Job("growcodex", "Grow: let Codex write it", "AI meetups", "run_grow_codex.py",
-        "Codex (OpenAI's coding agent, on your ChatGPT account) writes the change for the idea in logs/idea.txt, in its "
-        "own branch folder, and then the same gate decides: only toolbox.py, commands.py and new test_grow_*.py files, "
-        "the whole suite and ruff. A failed check goes back to Codex once. A pass ends as one local commit on that branch "
-        "and logs/review_packet.md for Claude. Tick \"Only check\" first: it finds Codex and sends nothing.",
-        "Teto will start Codex on your ChatGPT account (it uses your Codex limits) in a separate folder on a new local git "
-        "branch. Codex may edit files and run commands only inside that folder, with the network off; then the whole test "
-        "suite runs twice and ruff (this runs Codex's code inside the tests). Main, your working copy and GitHub are never "
-        "touched. It can take 10 minutes or more.",
-        (
-            Option("probe", "Only check that Codex is found (sends nothing)", "flag", "--probe", False,
-                   "Prints where Codex is and its version. Nothing is sent to any model."),
+            Option("by", "Who writes it", "choice", "--by", "codex",
+                   "Codex: Codex writes the change from the idea. Diff: the diff file you wrote goes through the same gate.",
+                   choices=("codex", "diff")),
             Option("idea", "Idea file", "value", "--idea", "logs/idea.txt", "Your idea, word for word."),
+            Option("diff", "Diff file (only for Diff)", "value", "--diff", "logs/change.diff",
+                   "The unified diff you wrote (git diff > logs/change.diff). Codex ignores it."),
             Option("slug", "Branch name (a few words)", "value", "--slug", "", "Empty: the first words of the idea."),
             Option("not_tested", "Not tested (optional)", "value", "--not-tested", "", "Goes into the review packet."),
-            Option("no_baseline", "Skip the clean run before Codex (saves about 90 s)", "flag", "--no-baseline", False),
+            Option("no_baseline", "Skip the clean run first (saves about 90 s)", "flag", "--no-baseline", False,
+                   "The clean run tells a broken worktree from a broken change: keep it unless you are sure."),
+            Option("probe", "Only check that Codex is there (sends nothing)", "flag", "--probe", False,
+                   "Prints where Codex is and its version, and nothing else runs.", harmless=True),
         ), browser=False, log_prefix="grow"),
-    Job("voiceid", "Teach Teto your voice", "Voice", "setup_voice_id.py",
+    Job("review", "2. Grow: read Claude's answer", "Grow Teto", "run_claude_verdict.py",
+        "After step 1: open a NEW Claude chat, paste ALL of logs/review_packet.md, then copy Claude's ANSWER (its copy "
+        "button, not the packet) into logs/claude_reply.txt and start this. It reads the verdict: approve, change or "
+        "reject; anything else is \"unclear\", never a yes. A proposed fix is saved as a .diff in logs/. Nothing is "
+        "sent, applied, merged or run.",
+        "", (Option("reply", "Answer file", "value", "--reply", "logs/claude_reply.txt", "The file with Claude's whole answer."),),
+        browser=False, log_prefix="claude_review"),
+    Job("voiceid", "Teach Teto your voice", "Voice and checks", "setup_voice_id.py",
         "Only your voice wakes her: you say a few short phrases (\"Hey Teto, open notepad\"...) and she keeps a voice "
         "print, numbers that describe your voice (data/voice_id.json; never sound; delete it and she forgets). The first "
         "run installs sherpa-onnx (about 2 MB) into the voice add-on and downloads a speaker model (about 26 MB).",
@@ -369,10 +348,10 @@ JOBS = (
         (Option("count", "Phrases", "number", "--count", 8, "More phrases make a steadier voice print (3 to 15).",
                 low=3, high=15),),
         browser=False),
-    Job("checks", "Tests and lint", "Checks", "run_checks.py",
+    Job("checks", "Tests and lint", "Voice and checks", "run_checks.py",
         "Runs every unit test, then ruff. Nothing is clicked or typed.",
         "", browser=False, log_prefix="checks.txt"),
-    Job("wiki", "Wikipedia browsing test", "Checks", "run_wiki_live.py",
+    Job("wiki", "Wikipedia browsing test", "Voice and checks", "run_wiki_live.py",
         "Teto answers quiz questions by browsing Wikipedia in the Teto browser, to measure how well she browses.",
         "Teto will click and type in the Teto browser by herself (Wikipedia only).",
         (Option("only", "Questions", "value", "--only", "1,2,3", "Question numbers from evals/wiki_questions.json."),),
@@ -417,7 +396,7 @@ def job_argv(job, values):
 
 def start_question(job, values):
     """The yes/no question before a job starts, or "" for a job that does nothing by itself."""
-    if not job.acts:
+    if not job.acts or any(option.harmless and values.get(option.key) for option in job.options):
         return ""
     miku = values.get("style") == "miku" and any(option.key == "style" for option in job.options)
     who = "Miku" if miku else "Teto"

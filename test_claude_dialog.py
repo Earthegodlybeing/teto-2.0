@@ -97,6 +97,14 @@ class ReplyTests(unittest.TestCase):
             self.assertEqual(got.verdict, "unclear", reply)
             self.assertFalse(got.approved)
 
+    def test_the_packet_pasted_instead_of_the_answer_is_named(self):
+        packet = cd.build_packet("an idea", diff=DIFF, tests="Ran 3 tests OK")
+        for text in (packet, packet.replace("\n", "\r\n")):
+            got = cd.parse_review(text)
+            self.assertEqual(got.verdict, "unclear")
+            self.assertIn("this is the review packet, not Claude's answer", got.reason)
+        self.assertEqual(cd.parse_review("VERDICT: approve\nREASON: ok\n\n" + packet).verdict, "approve")  # answer first
+
     def test_a_fix_that_touches_a_protected_file_is_dropped(self):
         got = cd.parse_review("VERDICT: change\nREASON: x\n" + PROTECTED_DIFF)
         self.assertEqual((got.verdict, got.diff), ("unclear", ""))

@@ -8,7 +8,7 @@ Personas: Teto (chat, desktop and browser control), Miku (fast coder), Neru (hea
     teto.pyw                # double-click: the window without a console (or the "Teto 2.0" shortcut)
     python tools/make_teto_shortcut.py   # her app icon + "Teto 2.0" shortcuts (folder, Desktop, Start menu)
     python gui.py           # the window (dry run); python gui.py --live really acts (or the Dry run / Live button in it)
-                            # pages: Home, Chat, Jobs (WhatsApp, Instagram, Messenger, Discord, AI meetups, checks), Memory, Models, AI Stacks, Notifications, Settings
+                            # pages: Home, Chat, Jobs (Chat apps, AI meetups, Grow Teto, Voice and checks), Memory, Models, AI Stacks, Notifications, Settings
     python main.py          # console version; --live really acts
     python wiki_eval.py --baseline   # success-rate test (see the file for --live)
 
@@ -19,7 +19,7 @@ Browser tasks run in the separate "Teto browser" (tools/make_teto_browser_shortc
 Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no
 model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. Stop: Ctrl+Alt+Q.
 Voice: python setup_voice.py once (builds .venv_voice), then press Voice in the window and say "hey Teto" + a command.
-Voice ID: only your voice wakes her. Jobs > Voice > "Teach Teto your voice" (setup_voice_id.py) records a few phrases
+Voice ID: only your voice wakes her. Jobs > Voice and checks > "Teach Teto your voice" (setup_voice_id.py) records a few phrases
 and keeps a voice print (numbers, never sound) in data/voice_id.json; delete it and she forgets.
 Answering her "Allow Teto to ...?" box: with voice ID on, say "yes" or "no" instead of clicking (only a lone word in your voice;
 a yes to anything that could send, delete, pay or install still needs a click (Enter is allowed; config.VOICE_ANSWERS).

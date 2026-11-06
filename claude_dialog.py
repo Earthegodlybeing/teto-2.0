@@ -6,7 +6,8 @@
 
 The working files live in logs/ (git-ignored), so an idea, a packet or Claude's answer is never committed by accident.
 
-Both are on the Jobs page too (AI meetups: "Claude review: make the packet" and "Claude review: read the answer").
+The grow gate (grow.py; Jobs page: Grow Teto > "1. Grow: make a change") writes the packet itself. `verdict` is on
+the Jobs page as Grow Teto > "2. Grow: read Claude's answer"; `packet` is for the command line.
 
 1. `packet` writes the one file you paste into Claude: YOUR ORIGINAL IDEA word for word first, then the goal, the spec,
    the diff, the real test output and what was NOT tested. It refuses a diff that touches a protected file (PROTECTED
@@ -157,11 +158,19 @@ def _diff_from(raw, start):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _is_the_packet(raw):
+    """The packet itself pasted where Claude's answer belongs (an easy mix-up: both are long and come from logs/)."""
+    return REPLY_FORMAT[:60] in raw or ("\nPACKET\n" in raw.replace("\r\n", "\n") and "## Original idea" in raw)
+
+
 def parse_review(reply):
     """Fail closed: anything that is not the exact format is "unclear"."""
     raw = str(reply or "")
     found = {m[1].lower() for m in _VERDICT.finditer(raw)}
     if len(found) != 1:
+        if not found and _is_the_packet(raw):
+            return Review("unclear", "this is the review packet, not Claude's answer: paste the packet into a new Claude "
+                          "chat and copy Claude's reply into this file", "", raw)  # fmt: skip
         why = "no VERDICT line" if not found else "more than one different VERDICT line"
         return Review("unclear", why, "", raw)
     verdict = found.pop()

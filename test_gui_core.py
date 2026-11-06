@@ -288,40 +288,39 @@ class JobTests(unittest.TestCase):
         self.assertIn("waits for your answer", gui_core.start_question(job, {"ask": True}))
         self.assertEqual(gui_core.start_question(gui_core.JOB_BY_ID["checks"], {}), "")
 
-    def test_the_claude_packet_job_sends_nothing_and_there_is_no_auto_paste_job(self):
-        packet = gui_core.JOB_BY_ID["claudepacket"]
-        self.assertNotIn("claude", gui_core.JOB_BY_ID)  # the review is pasted into claude.ai by hand, never automated
-        self.assertEqual(gui_core.job_argv(packet, gui_core.defaults(packet)), [
-            "--idea", "logs/idea.txt", "--diff", "logs/change.diff", "--not-tested", "voice, Discord, screen clicks",
-            "--out", "logs/review_packet.md"])  # fmt: skip
-        self.assertEqual(gui_core.job_argv(packet, {"idea": "a.txt", "diff": "b.diff", "tests": "t.txt", "not_tested": "", "out": "p.md"}),
-                         ["--idea", "a.txt", "--diff", "b.diff", "--tests", "t.txt", "--out", "p.md"])  # fmt: skip
-        self.assertEqual(gui_core.start_question(packet, {}), "")  # the packet job sends nothing
-        self.assertFalse(packet.browser)
-        verdict = gui_core.JOB_BY_ID["claudeverdict"]
-        self.assertEqual(gui_core.job_argv(verdict, gui_core.defaults(verdict)), ["--reply", "logs/claude_reply.txt"])
-        self.assertEqual(gui_core.start_question(verdict, {}), "")  # reading a file sends nothing either
-        self.assertFalse(verdict.browser)
+    def test_the_jobs_page_has_four_short_groups(self):
+        groups = []
+        for job in gui_core.JOBS:
+            if not groups or groups[-1] != job.group:
+                groups.append(job.group)
+        self.assertEqual(groups, ["Chat apps", "AI meetups", "Grow Teto", "Voice and checks"])  # each group once
+        for gone in ("claude", "claudepacket", "claudeverdict", "growcodex"):  # no auto-paste job; one grow job
+            self.assertNotIn(gone, gui_core.JOB_BY_ID)
 
-    def test_the_codex_job_asks_first_and_its_probe_sends_nothing(self):
-        job = gui_core.JOB_BY_ID["growcodex"]
-        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--idea", "logs/idea.txt"])
-        self.assertEqual(gui_core.job_argv(job, {"probe": True})[0], "--probe")
+    def test_the_grow_job_runs_codex_by_default_and_a_diff_on_request(self):
+        import run_grow
+
+        job = gui_core.JOB_BY_ID["grow"]
+        argv = gui_core.job_argv(job, gui_core.defaults(job))
+        self.assertEqual(argv, ["--idea", "logs/idea.txt", "--diff", "logs/change.diff"])
+        self.assertEqual(run_grow.grow_argv(argv), ["codex", "--idea", "logs/idea.txt"])  # Codex ignores the diff
+        argv = gui_core.job_argv(job, {"by": "diff", "slug": "unit convert", "no_baseline": True, "probe": True})
+        self.assertEqual(run_grow.grow_argv(argv), ["check", "--idea", "logs/idea.txt", "--slug", "unit convert",
+                                                    "--no-baseline", "--diff", "logs/change.diff"])  # fmt: skip
+        self.assertEqual(run_grow.grow_argv(gui_core.job_argv(job, {"probe": True}))[-1], "--probe")
         question = gui_core.start_question(job, {})
         self.assertIn("uses your Codex limits", question)
         self.assertIn("never touched", question)
+        self.assertEqual(gui_core.start_question(job, {"probe": True}), "")  # only finding Codex sends nothing
         self.assertFalse(job.browser)
-        self.assertEqual(gui_core.browser_conflict(job, ["grow"]), "")  # neither needs the browser
 
-    def test_the_grow_gate_job_asks_first_and_passes_its_files(self):
-        job = gui_core.JOB_BY_ID["grow"]
-        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--diff", "logs/change.diff", "--idea", "logs/idea.txt"])
-        self.assertEqual(gui_core.job_argv(job, {"slug": "unit convert", "no_baseline": True})[-3:],
-                         ["--slug", "unit convert", "--no-baseline"])  # fmt: skip
-        question = gui_core.start_question(job, {})
-        self.assertIn("runs the diff's code inside the tests", question)
-        self.assertIn("never touched", question)
+    def test_the_review_job_only_reads_a_file(self):
+        job = gui_core.JOB_BY_ID["review"]
+        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--reply", "logs/claude_reply.txt"])
+        self.assertEqual(gui_core.start_question(job, {}), "")  # reading a file sends nothing
+        self.assertIn("NEW Claude chat", job.about)
         self.assertFalse(job.browser)
+        self.assertEqual(gui_core.browser_conflict(job, ["grow"]), "")
 
     def test_only_one_browser_job_at_a_time(self):
         job = gui_core.JOB_BY_ID["code"]

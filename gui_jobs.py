@@ -70,8 +70,11 @@ class JobsMixin:
                 header = QListWidgetItem(group)
                 header.setFlags(Qt.ItemFlag.NoItemFlags)
                 header.setForeground(QColor(THEME["faint"]))
+                font = header.font()
+                font.setBold(True)
+                header.setFont(font)
                 self.job_list.addItem(header)
-            item = QListWidgetItem(job.title)
+            item = QListWidgetItem("   " + job.title)  # indented under its group
             item.setData(Qt.ItemDataRole.UserRole, job.id)
             self.job_list.addItem(item)
             self.job_items[job.id] = item
@@ -258,7 +261,7 @@ class JobsMixin:
             widget.setEnabled(not running)
         self._answers_enabled(view, running)
         item = self.job_items[job_id]
-        item.setText(("●  " if running else "") + view.job.title)
+        item.setText(("●  " if running else "   ") + view.job.title)
         item.setForeground(QColor(THEME["ok"] if running else THEME["text"]))
         count = len(self.runner.running())
         self.nav["Jobs"].setText(f"Jobs   {count} running" if count else "Jobs")
