@@ -119,7 +119,8 @@ class SettingsTests(unittest.TestCase):
         self.assertIs(options["system"], dc.SYSTEM)
 
     def test_it_refuses_to_run_when_discord_is_not_in_front(self):
-        with mock.patch.object(wa, "front_host", return_value="web.whatsapp.com"):
+        with mock.patch.object(wa, "front_host", return_value="web.whatsapp.com"), \
+                mock.patch.object(wa.cdp, "Browser", side_effect=wa.cdp.CDPError("no browser in tests")):  # never list your real tabs
             self.assertEqual(dc._main([]), 1)
 
     def test_a_wrong_option_is_an_error(self):

@@ -59,6 +59,18 @@ class PathTests(unittest.TestCase):
         self.assertEqual(grow.diff_problems("  ", TRACKED), ["the diff is empty"])
         self.assertTrue(any("no file paths" in p for p in grow.diff_problems("just some text", TRACKED)))
 
+    def test_real_tabs_and_chat_links_never_leave_the_pc(self):
+        output = ("FAILED\n  tab: 'Messenger' https://www.messenger.com/e2ee/t/2245310369387853 [window, hidden]\n"
+                  "see https://discord.com/channels/@me/1507829436165394594 and http://127.0.0.1:9222/json/list\n")  # fmt: skip
+        hidden = grow.tail(output)
+        for secret in ("2245310369387853", "1507829436165394594", "Messenger'"):
+            self.assertNotIn(secret, hidden)
+        self.assertIn("tab: (hidden)", hidden)
+        self.assertIn("https://discord.com/(path hidden)", hidden)
+        self.assertIn("FAILED", hidden)
+        prompt = grow.codex_prompt("idea", "py", output)
+        self.assertNotIn("1507829436165394594", prompt)
+
     def test_slug(self):
         self.assertEqual(grow.slugify("Unit Convert: km -> miles!"), "unit-convert-km-miles")
         self.assertEqual(grow.slugify("???"), "change")

@@ -120,7 +120,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-DM = "Instagram • Messages https://www.instagram.com/direct/t/17842816800299932/"
+DM = "Instagram • Messages https://www.instagram.com/direct/t/100000000000001/"
 WATCH = "lo-fi - YouTube https://www.youtube.com/watch?v=abc"
 
 

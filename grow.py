@@ -61,8 +61,19 @@ class Result:
     lines: list = field(default_factory=list)  # the report
 
 
+_TAB_LINE = re.compile(r"^(\s*)tab: .*$", re.MULTILINE)
+_LINK = re.compile(r"\bhttps?://(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?/[^\s'\"<>)\]]*", re.IGNORECASE)
+
+
+def redact(text):
+    """Test output can hold your real browser tabs (titles, chat links). Never copy them into a packet, a Codex prompt or
+    a report: tab lines are hidden and a link keeps only its site."""
+    text = _TAB_LINE.sub(r"\1tab: (hidden)", str(text))
+    return _LINK.sub(lambda m: f"https://{m[1]}/(path hidden)", text)
+
+
 def tail(text, limit=TAIL):
-    text = str(text).strip()
+    text = redact(text).strip()
     return text if len(text) <= limit else "(start cut) ..." + text[-limit:]
 
 

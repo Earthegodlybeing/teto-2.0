@@ -140,7 +140,7 @@ class StoreTests(unittest.TestCase):
 
     def test_long_texts_are_cut_and_unicode_is_kept(self):
         store = Store(None)
-        entry = store.add("WhatsApp", "Wiktoria Kotlarz", "ą" * 1000, "ok", "Mình sẽ nói")
+        entry = store.add("WhatsApp", "Anna Nowak", "ą" * 1000, "ok", "Mình sẽ nói")
         self.assertLessEqual(len(entry["they"]), notifications.MAX_TEXT)
         self.assertEqual(store.all()[0]["note"], "Mình sẽ nói")
 

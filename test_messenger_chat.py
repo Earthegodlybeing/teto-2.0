@@ -61,7 +61,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_messenger_lives_under_messages_or_t_and_nowhere_else_on_facebook(self):
         path = re.compile(ms.PATH_PATTERN)
-        for ok in ("/messages", "/messages/t/1234567", "/messages/e2ee/t/1", "/t/1234", "/e2ee/t/25298310099760389"):
+        for ok in ("/messages", "/messages/t/1234567", "/messages/e2ee/t/1", "/t/1234", "/e2ee/t/100000000000001"):
             self.assertTrue(path.search(ok), ok)
         for bad in ("/", "/groups/1/", "/marketplace", "/me/messages_settings", "/watch", "/friends"):
             self.assertFalse(path.search(bad), bad)
@@ -81,7 +81,8 @@ class SettingsTests(unittest.TestCase):
         self.assertIs(options["system"], ms.SYSTEM)
 
     def test_it_refuses_to_run_when_facebook_is_not_in_front(self):
-        with mock.patch.object(wa, "front_host", return_value="web.whatsapp.com"):
+        with mock.patch.object(wa, "front_host", return_value="web.whatsapp.com"), \
+                mock.patch.object(wa.cdp, "Browser", side_effect=wa.cdp.CDPError("no browser in tests")):  # never list your real tabs
             self.assertEqual(ms._main([]), 1)
 
     def test_a_wrong_option_is_an_error(self):
@@ -240,7 +241,7 @@ E2EE = [
 class ReadingMessengerDotComTests(unittest.TestCase):
     """The page of the live probe: only div[data-message-id] are messages (never the chat list), the name is the h3."""
 
-    def read(self, items=E2EE, path="/e2ee/t/25298310099760389", **options):
+    def read(self, items=E2EE, path="/e2ee/t/100000000000001", **options):
         session = testbrowser.open_page(self, e2ee_page(items, **options))
         return json.loads(session.evaluate(shadow(ms._READ_JS, path)))
 
