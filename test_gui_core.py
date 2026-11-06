@@ -308,6 +308,9 @@ class JobTests(unittest.TestCase):
         self.assertEqual(run_grow.grow_argv(argv), ["check", "--idea", "logs/idea.txt", "--slug", "unit convert",
                                                     "--no-baseline", "--diff", "logs/change.diff"])  # fmt: skip
         self.assertEqual(run_grow.grow_argv(gui_core.job_argv(job, {"probe": True}))[-1], "--probe")
+        argv = gui_core.job_argv(job, {"by": "antigravity", "probe": True})
+        self.assertEqual(run_grow.grow_argv(argv), ["antigravity", "--idea", "logs/idea.txt", "--probe"])
+        self.assertIn("Antigravity", gui_core.start_question(job, {"by": "antigravity"}))
         question = gui_core.start_question(job, {})
         self.assertIn("uses your Codex limits", question)
         self.assertIn("never touched", question)

@@ -2,10 +2,13 @@
 
     python grow.py check logs/change.diff --idea logs/idea.txt [--slug unit-convert] [--not-tested "voice"] [--no-baseline]
     python grow.py codex --idea logs/idea.txt [--slug days-until] [--not-tested "..."] [--no-baseline] [--probe]
+    python grow.py antigravity --idea logs/idea.txt [--slug ...] [--not-tested "..."] [--no-baseline] [--probe]
 
 `check`: a diff written by hand goes through the gate. `codex`: Codex (OpenAI's coding agent, your ChatGPT account)
-writes the change itself, inside the branch folder, and then the SAME gate decides. Plain-code steps, in this order;
-the run stops at the first failure:
+writes the change itself, inside the branch folder, and then the SAME gate decides. `antigravity`: Google's Antigravity
+CLI (agy, your Google account) only ANSWERS with a diff, as text: it gets no tool approvals and runs in an empty folder,
+because agy has no "network off, this folder only" sandbox like Codex's; the diff then goes through the SAME gate.
+Plain-code steps, in this order; the run stops at the first failure:
   1. paths     only ALLOWED_FILES and NEW test_grow_*.py files; never a protected file, an existing test, a rename, a
                delete, a mode change or a binary patch (claude_dialog.is_protected is checked too)
   2. branch    a separate git worktree (TETO2-grow next to this folder) on a new local branch grow/<time>-<slug> made
@@ -16,8 +19,9 @@ the run stops at the first failure:
                codex: `codex exec` in the worktree: sandbox workspace-write (it may only write in that folder), network
                off, no approval questions, no saved session; then everything it changed is collected as one diff and
                must pass step 1 (for codex step 1 runs here, on what it really did)
-  5. checks    the whole suite + ruff, inside the worktree. With codex, a failure goes back to Codex ONCE with the error
-               (MAX_ATTEMPTS); a second failure stops the run
+               antigravity: its diff must pass step 1, then it is applied like `check` (git apply --recount)
+  5. checks    the whole suite + ruff, inside the worktree. With codex or antigravity, a failure goes back ONCE with the
+               error (MAX_ATTEMPTS); a second failure stops the run
   6. commit    one local commit on that branch only, and logs/review_packet.md for Claude (you paste it by hand)
 Never: push, merge, switch or touch main, run the change's code anywhere but inside the tests (and Codex's sandbox).
 Report: logs/grow-<time>.md. A failed run leaves its worktree for you to look at and lists it in _to_delete/WHAT_IS_THIS.txt.
@@ -25,11 +29,13 @@ HONEST: step 5 runs the change's code (that is what tests do), and Codex itself 
 that sandbox is OpenAI's own and they call it experimental. Only files that pass step 1 ever reach a commit.
 """
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -240,6 +246,25 @@ class _Gate:
         self.note(f"3. baseline OK: {_ran(out)}")
         return None
 
+    def apply(self, diff, paths, recount=False):
+        """Step 4 for a diff given as text: `git apply` to the INDEX (git's LF copy), then `git restore` lets git write the
+        files (CRLF on Windows). `recount`: a model's hunk line counts are often off; git recounts them. None when it
+        worked, else (why, output)."""
+        wt = self.result.worktree
+        patch = wt / ".grow.diff"
+        patch.write_text(diff if diff.endswith("\n") else diff + "\n", encoding="utf-8", newline="\n")
+        extra = ["--recount"] if recount else []
+        code, out = self.git("apply", "--cached", *extra, "--check", patch.name, cwd=wt)
+        if not code:
+            code, out = self.git("apply", "--cached", *extra, patch.name, cwd=wt)
+        patch.unlink()
+        if code:
+            return "git apply refused the diff (it does not fit main)", out
+        code, out = self.git("restore", "--", *paths, cwd=wt)
+        if code:
+            return "git restore could not write the changed files", out
+        return None
+
     def checks(self):
         """Step 5: (None, "") when both pass, else (what failed, its output)."""
         code, self.tests = self.run(_suite(self.python), self.result.worktree)
@@ -273,7 +298,8 @@ class _Gate:
             result.packet = self.root / "logs" / "review_packet.md"
             result.packet.parent.mkdir(exist_ok=True)
             result.packet.write_text(packet, encoding="utf-8")
-            self.note(f"   review packet: {result.packet} - paste it into Claude by hand, then \"Claude review: read the answer\"")
+            self.note(f"   review packet: {result.packet} - paste it into a NEW Claude chat, then Jobs > "
+                      "\"2. Grow: read Claude's answer\"")
         result.ok = True
         return result
 
@@ -294,18 +320,9 @@ def check(diff, idea, *, slug="change", not_tested="", baseline=True, root=HERE,
     gate.note(f"1. paths OK: {', '.join(paths)}")
     if gate.branch() or gate.baseline(baseline):  # 2. + 3.
         return gate.result
-    wt = gate.result.worktree  # 4. apply to the INDEX (git's LF copy), then let git write the files (CRLF on Windows)
-    patch = wt / ".grow.diff"
-    patch.write_text(diff if diff.endswith("\n") else diff + "\n", encoding="utf-8", newline="\n")
-    code, out = gate.git("apply", "--cached", "--check", patch.name, cwd=wt)
-    if not code:
-        code, out = gate.git("apply", "--cached", patch.name, cwd=wt)
-    patch.unlink()
-    if code:
-        return gate.stop("apply", "git apply refused the diff (it does not fit main)", out)
-    code, out = gate.git("restore", "--", *paths, cwd=wt)
-    if code:
-        return gate.stop("apply", "git restore could not write the changed files", out)
+    refused = gate.apply(diff, paths)  # 4.
+    if refused:
+        return gate.stop("apply", *refused)
     gate.note("4. git apply OK")
     failed, output = gate.checks()  # 5.
     if failed:
@@ -381,16 +398,151 @@ def codex(idea, *, slug="change", not_tested="", baseline=True, root=HERE, workt
     return gate.result  # not reached
 
 
-def probe(find=find_codex, run=run_command, say=print):
-    """Is Codex there, and which version? Sends nothing to any model."""
+CODEX_MISSING = ("Codex NOT found: install it (npm i -g @openai/codex) or the ChatGPT/Codex extension in VS Code, or "
+                 "set TETO_CODEX to the path of codex.exe")
+AGY_MISSING = ("Antigravity CLI (agy) NOT found: the Antigravity desktop app does not bring it. Install it with the "
+               "Windows installer on antigravity.google (Getting started > CLI), run `agy` once to log in, or set "
+               "TETO_AGY to the path of agy.exe")
+
+
+def probe(find=find_codex, run=run_command, say=print, name="Codex", missing=CODEX_MISSING):
+    """Is the program there, and which version? Sends nothing to any model."""
     program = find()
     if not program:
-        say("Codex NOT found: install it (npm i -g @openai/codex) or the ChatGPT/Codex extension in VS Code, or set "
-            "TETO_CODEX to the path of codex.exe")  # fmt: skip
+        say(missing)
         return 1
     code, out = run([program, "--version"], HERE, timeout=60)
-    say(f"Codex: {program}\n{out.strip() or '(no version text)'}")
+    say(f"{name}: {program}\n{out.strip() or '(no version text)'}")
     return 0 if code == 0 else 1
+
+
+# -- Antigravity (text only) ---------------------------------------------------------------------------
+
+
+def find_agy(which=shutil.which, home=None, env=os.environ):
+    """The Antigravity CLI: TETO_AGY if set, else `agy` on PATH, else its installer's folder (~/.local/bin)."""
+    if env.get("TETO_AGY"):
+        return env["TETO_AGY"] if Path(env["TETO_AGY"]).is_file() else None
+    found = which("agy")
+    if found:
+        return found
+    for name in ("agy.exe", "agy.cmd", "agy"):
+        path = Path(home or Path.home()) / ".local" / "bin" / name
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def agy_command(agy):
+    """One headless Antigravity answer, the prompt on stdin. Deliberately WITHOUT --dangerously-skip-permissions: it gets
+    no tool approvals, so it can only answer in text; --sandbox on top in case a tool runs anyway. It runs in an empty
+    folder (see antigravity()), so even a tool that does run finds nothing of yours there."""
+    return [agy, "--output-format", "json", "--sandbox"]
+
+
+def agy_prompt(idea, files, problem=""):
+    """What Antigravity is asked: the same rules as Codex, the current files inline, and ONE diff back as text."""
+    text = (
+        "You are improving Teto 2.0, a local Python desktop assistant. You have NO tools here: do not try to read, write "
+        "or run anything. Everything you need is below.\n\n"
+        f"TASK - the owner's idea, word for word:\n{str(idea).strip()}\n\n"
+        "RULES - a program checks them after you; breaking one throws your work away:\n"
+        f"- Only change {' and '.join(ALLOWED_FILES)}. You may ADD one new test file named test_grow_<name>.py "
+        "(unittest). Change nothing else: no other file, no existing test, no deleting or renaming.\n"
+        "- A new tool goes into toolbox.py like the existing ones (a Tool(...) in build_registry, permission \"none\"), "
+        "with a /command in commands.py (and its name in HELP), and unit tests in the new test_grow_<name>.py file.\n"
+        "- The code you add: no network, no new packages, no subprocess, no writing files, no eval/exec.\n"
+        "- Keep it small and in the style of the files. The whole test suite and ruff run on your change.\n\n"
+        "ANSWER: ONE unified diff (git diff format: diff --git a/X b/X, --- a/X, +++ b/X, @@ hunks with 3 lines of "
+        "context; a new file has --- /dev/null and +++ b/test_grow_<name>.py) in ONE ```diff code block, then at most "
+        "3 lines: what it does and how the tests check it.\n"
+    )
+    for name, content in files:
+        text += f"\n===== {name} (now, on main) =====\n{content}\n===== end of {name} =====\n"
+    if problem:
+        text += ("\nYOUR PREVIOUS DIFF FAILED THE CHECK BELOW. Send a new, COMPLETE diff against the files above (not a "
+                 f"diff on top of your old one). Same rules:\n```\n{tail(problem, 3000)}\n```\n")  # fmt: skip
+    return text
+
+
+def agy_answer(output):
+    """The model's text from `agy --output-format json` (its "response" field), else the whole output as it is."""
+    decoder = json.JSONDecoder()
+    for start in [i for i, char in enumerate(output) if char == "{"][:50]:
+        try:
+            data, _ = decoder.raw_decode(output[start:])
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("response"), str):
+            return data["response"]
+    return output
+
+
+def diff_in(answer):
+    """The unified diff in a model's answer (from its first diff line to the end of its code block), or ""."""
+    start = claude_dialog._DIFF_START.search(answer)
+    return claude_dialog._diff_from(answer, start.start()) if start else ""
+
+
+def antigravity(idea, *, slug="change", not_tested="", baseline=True, root=HERE, worktrees=None, run=run_command,
+                python=sys.executable, agy_program=None, now=None, say=print):  # fmt: skip
+    """Antigravity answers with a diff (text only, from an empty folder); the same gate decides. Returns a Result."""
+    gate = _Gate(slug=slug, root=root, worktrees=worktrees, run=run, python=python, now=now, say=say)
+    if not str(idea).strip():
+        return gate.stop("idea", "the original idea is missing (write it in logs/idea.txt)")
+    program = agy_program or find_agy()
+    if not program:
+        return gate.stop("antigravity", AGY_MISSING)
+    gate.note(f"1. Antigravity: {program}")
+    if gate.branch() or gate.baseline(baseline):  # 2. + 3.
+        return gate.result
+    wt = gate.result.worktree
+    code, listing = gate.git("ls-files", cwd=wt)
+    if code:
+        return gate.stop("paths", "git ls-files failed in the worktree", listing)
+    tracked = set(listing.split())
+    _, base = gate.git("rev-parse", "HEAD", cwd=wt)
+    base = base.strip()
+    files = [(name, (wt / name).read_text(encoding="utf-8", errors="replace"))
+             for name in ALLOWED_FILES if (wt / name).is_file()]  # fmt: skip
+    problem = ""
+    with tempfile.TemporaryDirectory(prefix="teto-agy-") as empty:
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            if attempt > 1:  # a fresh start for the new, complete diff (this run's own branch folder only)
+                gate.git("reset", "-q", "--hard", base, cwd=wt)
+            code, out = run(agy_command(program), empty, stdin=agy_prompt(idea, files, problem))
+            if code:
+                return gate.stop("antigravity", f"Antigravity ended with an error (attempt {attempt}): is it logged in? "
+                                 "(run `agy` once)", out)  # fmt: skip
+            answer = agy_answer(out)
+            diff = diff_in(answer)
+            words = " ".join(answer.replace(diff, " ").replace("```diff", " ").replace("```", " ").split())
+            gate.note(f"4. Antigravity attempt {attempt}: {words[:300] or '(no words besides the diff)'}")
+            paths, problems = [], []
+            if not diff.strip():
+                failed, output = "the answer held no unified diff", answer
+            else:
+                problems = diff_problems(diff, tracked)  # 1. paths, on its diff
+                if problems:
+                    failed, output = "it changes files it may not change", "\n".join(problems)
+                else:
+                    paths = claude_dialog._paths_in(diff)
+                    refused = gate.apply(diff, paths, recount=True)
+                    if refused:
+                        failed, output = refused
+                    else:
+                        gate.note(f"   paths OK, applied: {', '.join(paths)}")
+                        failed, output = gate.checks()  # 5.
+            if not failed:
+                gate.note(f"5. suite OK ({_ran(gate.tests)}), ruff OK")
+                applied, _, _ = collect_change(gate, base)  # the diff as git applied it (recounted), for the packet
+                return gate.commit(idea, applied or diff, paths, not_tested, "Antigravity (agy, text only)", spec=words)
+            gate.note(f"   attempt {attempt} failed: {failed}")
+            if attempt == MAX_ATTEMPTS:
+                stage = "paths" if problems else ("apply" if "git apply" in failed or "git restore" in failed else "checks")
+                return gate.stop(stage, f"{failed} (after {MAX_ATTEMPTS} Antigravity attempts)", output)
+            problem = f"{failed}\n{output}"
+    return gate.result  # not reached
 
 
 # -- the report and the run --------------------------------------------------------------------------
@@ -447,6 +599,13 @@ def _codex_command(args):
     return _finish(codex(_idea(args.idea), slug=slug, not_tested=args.not_tested, baseline=not args.no_baseline))
 
 
+def _agy_command(args):
+    if args.probe:
+        return probe(find_agy, name="Antigravity", missing=AGY_MISSING)
+    slug = args.slug or " ".join(_idea(args.idea).split()[:4])
+    return _finish(antigravity(_idea(args.idea), slug=slug, not_tested=args.not_tested, baseline=not args.no_baseline))
+
+
 def _common(parser):
     parser.add_argument("--idea", default="logs/idea.txt", help="your original idea, word for word")
     parser.add_argument("--slug", default="", help="a few words for the branch name")
@@ -466,6 +625,10 @@ def _main(argv):
     _common(agent)
     agent.add_argument("--probe", action="store_true", help="only check that Codex is found (sends nothing)")
     agent.set_defaults(run=_codex_command)
+    google = commands.add_parser("antigravity", help="let Antigravity (agy) answer with a diff; the same gate decides")
+    _common(google)
+    google.add_argument("--probe", action="store_true", help="only check that agy is found (sends nothing)")
+    google.set_defaults(run=_agy_command)
     args = parser.parse_args(argv)
     if getattr(args, "diff_flag", None):
         args.diff = args.diff_flag

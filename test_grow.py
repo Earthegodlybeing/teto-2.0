@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import sys
@@ -376,6 +377,154 @@ class CodexRunTests(unittest.TestCase):
         with mock.patch.object(grow, "find_codex", lambda: None):
             missing = grow.codex("idea", root=self.root, run=lambda *a, **k: (0, ""), now=NOW, say=lambda _: None)
         self.assertEqual((missing.stage, missing.worktree), ("codex", None))  # nothing was created
+
+
+class AntigravityPartsTests(unittest.TestCase):
+    def test_find_agy_the_env_setting_then_path_then_its_installer_folder(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            home = Path(folder)
+            exe = home / "my-agy.exe"
+            exe.write_text("x")
+            self.assertEqual(grow.find_agy(lambda _: None, home, {"TETO_AGY": str(exe)}), str(exe))
+            self.assertIsNone(grow.find_agy(lambda _: "C:/x/agy.exe", home, {"TETO_AGY": str(home / "nope.exe")}))
+            self.assertEqual(grow.find_agy(lambda _: "C:/bin/agy.exe", home, {}), "C:/bin/agy.exe")
+            self.assertIsNone(grow.find_agy(lambda _: None, home, {}))
+            local = home / ".local" / "bin" / "agy.exe"
+            local.parent.mkdir(parents=True)
+            local.write_text("x")
+            self.assertEqual(grow.find_agy(lambda _: None, home, {}), str(local))
+
+    def test_the_command_gives_it_no_tool_approvals(self):
+        command = grow.agy_command("agy")
+        text = " ".join(command)
+        self.assertIn("--output-format json", text)
+        self.assertIn("--sandbox", text)
+        for bad in ("dangerously", "skip-permissions", "yolo", "-p"):
+            self.assertNotIn(bad, command if bad == "-p" else text)  # the prompt comes on stdin, never as an argument
+        self.assertFalse(any('"' in part for part in command))
+
+    def test_the_prompt_has_the_idea_the_files_and_on_a_retry_the_failure(self):
+        idea = "a  days_until tool:  how many days until 24 Dec"
+        first = grow.agy_prompt(idea, [("toolbox.py", "x = 1\n")])
+        self.assertIn(idea, first)
+        self.assertIn("NO tools", first)
+        self.assertIn("===== toolbox.py (now, on main) =====\nx = 1", first)
+        self.assertNotIn("FAILED", first)
+        again = grow.agy_prompt(idea, [], "the test suite FAILS\nAssertionError: 3 != 4")
+        self.assertIn("AssertionError: 3 != 4", again)
+        self.assertIn("COMPLETE diff", again)
+
+    def test_the_answer_and_its_diff_are_found_in_the_output(self):
+        answer = "Here it is:\n```diff\n" + EDIT + "```\nAdds y; test_grow_y checks it."
+        noisy = "loading model...\n" + json.dumps({"session_id": "s", "response": answer}) + "\n"
+        self.assertEqual(grow.agy_answer(noisy), answer)
+        self.assertEqual(grow.agy_answer("plain text, no json {oops"), "plain text, no json {oops")
+        self.assertEqual(grow.diff_in(answer), EDIT)
+        self.assertEqual(grow.diff_in("no diff here"), "")
+
+    def test_probe_names_the_program(self):
+        said = []
+        self.assertEqual(grow.probe(lambda: "agy", lambda c, cwd, **_: (0, "agy 1.0"), said.append, name="Antigravity"), 0)
+        self.assertIn("Antigravity: agy", said[-1])
+        self.assertEqual(grow.probe(lambda: None, lambda c, cwd, **_: (0, ""), said.append, missing=grow.AGY_MISSING), 1)
+        self.assertIn("agy", said[-1])
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class AntigravityRunTests(unittest.TestCase):
+    """antigravity() for real git, with a fake agy that answers with text; the suite and ruff are faked."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # git's read-only files on Windows
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "repo"
+        self.root.mkdir()
+        for command in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
+                        ["config", "core.autocrlf", "false"]):  # fmt: skip
+            subprocess.run(["git", *command], cwd=self.root, check=True, capture_output=True)
+        for name in ("toolbox.py", "policy.py"):
+            (self.root / name).write_bytes(TOOL_EDIT[0].encode())
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-q", "-m", "start"], cwd=self.root, check=True, capture_output=True)
+        self.prompts, self.folders = [], []
+
+    def tearDown(self):
+        subprocess.run(["git", "worktree", "prune"], cwd=self.root, capture_output=True, check=False)
+
+    def go(self, answers, *, agy_exit=0, suite_fails=0):
+        """answers: the text agy gives on each call."""
+        fails = [suite_fails]
+
+        def run(command, cwd, stdin=None, **_):
+            if command[0] == "fake-agy":
+                self.prompts.append(stdin)
+                self.folders.append(Path(cwd))
+                self.assertEqual(list(Path(cwd).iterdir()), [])  # an empty folder: nothing of yours to touch
+                return agy_exit, json.dumps({"response": answers[len(self.prompts) - 1]})
+            if command[0] == "git":
+                return grow.run_command(command, cwd, timeout=60)
+            if "ruff" in command:
+                return 0, "All checks passed!"
+            if fails[0] and self.prompts:
+                fails[0] -= 1
+                return 1, "FAILED (failures=1)"
+            return 0, "Ran 3 tests\n\nOK"
+
+        return grow.antigravity("add y to the toolbox", slug="y", root=self.root, run=run, python="py",
+                                agy_program="fake-agy", now=NOW, say=lambda _: None)  # fmt: skip
+
+    def branch_log(self, result):
+        return subprocess.run(["git", "log", "--format=%s", result.branch], cwd=self.root, capture_output=True, text=True,
+                              check=False).stdout.split("\n")  # fmt: skip
+
+    @staticmethod
+    def said(diff, words="Adds y; test_grow_y imports it."):
+        return f"```diff\n{diff}```\n{words}"
+
+    def test_a_good_answer_is_committed_on_its_branch_and_your_copy_is_untouched(self):
+        result = self.go([self.said(EDIT + NEW_TEST)])
+        self.assertTrue(result.ok, result.lines)
+        self.assertIn("add y to the toolbox", self.prompts[0])
+        self.assertIn("x = 1", self.prompts[0])  # the current toolbox.py went along
+        self.assertTrue(self.branch_log(result)[0].startswith("grow: y"))
+        self.assertEqual((result.worktree / "toolbox.py").read_bytes(), TOOL_EDIT[1].encode())
+        self.assertEqual((self.root / "toolbox.py").read_bytes(), TOOL_EDIT[0].encode())
+        packet = result.packet.read_text(encoding="utf-8")
+        self.assertIn("test_grow_y imports it", packet)  # its words, marked as written by a model
+        self.assertFalse(self.folders[0].exists())  # the empty folder is gone afterwards
+
+    def test_wrong_hunk_counts_are_recounted(self):
+        sloppy = EDIT.replace("@@ -1,2 +1,3 @@", "@@ -1,7 +1,9 @@")
+        result = self.go([self.said(sloppy + NEW_TEST)])
+        self.assertTrue(result.ok, result.lines)
+
+    def test_a_protected_file_goes_back_once_then_a_good_answer_passes(self):
+        result = self.go([self.said(edit_of("policy.py")), self.said(EDIT + NEW_TEST)])
+        self.assertTrue(result.ok, result.lines)
+        self.assertEqual(len(self.prompts), 2)
+        self.assertIn("policy.py: protected", self.prompts[1])
+
+    def test_no_diff_twice_stops_without_a_commit(self):
+        result = self.go(["I would add y.", "Sorry, here is my idea in words."])
+        self.assertFalse(result.ok)
+        self.assertIn("no unified diff", result.why)
+        self.assertEqual(self.branch_log(result)[0], "start")
+
+    def test_failing_tests_get_one_fresh_retry_then_stop(self):
+        result = self.go([self.said(EDIT + NEW_TEST), self.said(EDIT + NEW_TEST)], suite_fails=2)
+        self.assertEqual(result.stage, "checks")
+        self.assertIn("after 2 Antigravity attempts", result.why)
+        self.assertIn("FAILED (failures=1)", self.prompts[1])
+        self.assertEqual(self.branch_log(result)[0], "start")
+
+    def test_an_error_and_a_missing_agy_stop_cleanly(self):
+        result = self.go([""], agy_exit=1)
+        self.assertEqual(result.stage, "antigravity")
+        self.assertIn("logged in", result.why)
+        with mock.patch.object(grow, "find_agy", lambda: None):
+            missing = grow.antigravity("idea", root=self.root, run=lambda *a, **k: (0, ""), now=NOW, say=lambda _: None)
+        self.assertEqual((missing.stage, missing.worktree), ("antigravity", None))
+        self.assertIn("agy", missing.why)
 
 
 if __name__ == "__main__":

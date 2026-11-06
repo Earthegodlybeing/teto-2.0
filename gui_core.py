@@ -310,18 +310,21 @@ JOBS = (
         "Teto will type into chat.deepseek.com in the Teto browser by herself (DeepSeek must be logged in).",
         (_problem("Any problem with a checkable answer."),), log_prefix="deepseek_dialog"),
     Job("grow", "1. Grow: make a change", "Grow Teto", "run_grow.py",
-        "Teto gets new code, safely. Codex writes it from your idea (logs/idea.txt), or you give a diff you wrote. It "
+        "Teto gets new code, safely. Codex or Antigravity writes it from your idea (logs/idea.txt), or you give a diff "
+        "you wrote. Antigravity only answers with a diff as text (it gets no tools and runs in an empty folder). It "
         "goes onto a new local branch in its own folder (teto2-grow, next to the Teto folder). Only toolbox.py, "
         "commands.py and new test_grow_*.py files may change; the whole suite and ruff must pass. A pass ends as one "
         "commit on that branch and logs/review_packet.md. Next: paste that packet into a NEW Claude chat, then step 2.",
         "Teto will make a local git branch in a separate folder next to the Teto folder and run the whole test suite "
         "twice and ruff there (this runs the new code inside the tests). With Codex: it runs on your ChatGPT account "
-        "(it uses your Codex limits), may edit files only inside that folder, with the network off, and gets one "
-        "retry. Main, your working copy and GitHub are never touched. It takes 3 to 15 minutes.",
+        "(it uses your Codex limits), may edit files only inside that folder, with the network off. With Antigravity: "
+        "it uses your Google account's limits and only answers in text. Either gets one retry. Main, your working copy "
+        "and GitHub are never touched. It takes 3 to 15 minutes.",
         (
             Option("by", "Who writes it", "choice", "--by", "codex",
-                   "Codex: Codex writes the change from the idea. Diff: the diff file you wrote goes through the same gate.",
-                   choices=("codex", "diff")),
+                   "Codex: Codex writes the change from the idea. Antigravity: agy answers with a diff (text only). "
+                   "Diff: the diff file you wrote goes through the same gate.",
+                   choices=("codex", "antigravity", "diff")),
             Option("idea", "Idea file", "value", "--idea", "logs/idea.txt", "Your idea, word for word."),
             Option("diff", "Diff file (only for Diff)", "value", "--diff", "logs/change.diff",
                    "The unified diff you wrote (git diff > logs/change.diff). Codex ignores it."),
@@ -329,8 +332,8 @@ JOBS = (
             Option("not_tested", "Not tested (optional)", "value", "--not-tested", "", "Goes into the review packet."),
             Option("no_baseline", "Skip the clean run first (saves about 90 s)", "flag", "--no-baseline", False,
                    "The clean run tells a broken worktree from a broken change: keep it unless you are sure."),
-            Option("probe", "Only check that Codex is there (sends nothing)", "flag", "--probe", False,
-                   "Prints where Codex is and its version, and nothing else runs.", harmless=True),
+            Option("probe", "Only check that it is there (sends nothing)", "flag", "--probe", False,
+                   "Prints where Codex or Antigravity (agy) is and its version, and nothing else runs.", harmless=True),
         ), browser=False, log_prefix="grow"),
     Job("review", "2. Grow: read Claude's answer", "Grow Teto", "run_claude_verdict.py",
         "After step 1: open a NEW Claude chat, paste ALL of logs/review_packet.md, then copy Claude's ANSWER (its copy "
