@@ -350,67 +350,94 @@ class JobsPageTests(unittest.TestCase):
     def test_start_asks_first_and_no_means_nothing_starts(self):
         window = self.make()
         asked = []
-        self.assertFalse(window.start_job("whatsapp", confirm=lambda q: asked.append(q) or False))
+        self.assertFalse(window.start_job("chat", confirm=lambda q: asked.append(q) or False))
         self.assertIn("by herself", asked[0])
         self.assertEqual(window.runner.started, [])
 
     def test_start_passes_the_options_and_marks_it_running(self):
         window = self.make()
-        view = window.job_views["whatsapp"]
+        view = window.job_views["chat"]
         view.inputs["ask"].setChecked(True)
         view.inputs["minutes"].setValue(30)
-        self.assertTrue(window.start_job("whatsapp", confirm=lambda q: True))
-        self.assertEqual(window.runner.started, [("whatsapp", ["--ask", "--minutes", "30"])])
+        self.assertTrue(window.start_job("chat", confirm=lambda q: True))
+        self.assertEqual(window.runner.started, [("chat", ["--ask", "--minutes", "30"])])
         self.assertFalse(view.start_button.isEnabled())
         self.assertTrue(view.stop_button.isEnabled())
         self.assertIn("1 running", window.nav["Jobs"].text())
-        self.assertIn("run_whatsapp.py --ask --minutes 30", view.console.toPlainText())
+        self.assertIn("run_chat.py --ask --minutes 30", view.console.toPlainText())
 
-    def test_the_reply_style_is_a_drop_down_that_starts_the_job_with_miku(self):
+    def test_the_app_and_the_reply_style_are_drop_downs(self):
         window = self.make()
-        for key in ("whatsapp", "instagram", "messenger"):
-            combo = window.job_views[key].inputs["style"]
-            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Teto", "Miku"])
-            self.assertEqual(window.job_values(key)["style"], "teto")  # the default
-        view = window.job_views["whatsapp"]
+        view = window.job_views["chat"]
+        combo = view.inputs["style"]
+        self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Teto", "Miku"])
+        apps = view.inputs["app"]
+        self.assertEqual([apps.itemText(i) for i in range(apps.count())], ["WhatsApp", "Instagram", "Messenger", "Discord"])
+        self.assertEqual(window.job_values("chat")["style"], "teto")  # the default
         view.inputs["style"].setCurrentIndex(1)
+        apps.setCurrentIndex(3)
         asked = []
-        self.assertTrue(window.start_job("whatsapp", confirm=lambda q: asked.append(q) or True))
-        self.assertIn("Miku will answer", asked[0])
-        self.assertEqual(window.runner.started, [("whatsapp", ["--minutes", "10", "--style", "miku"])])
+        self.assertTrue(window.start_job("chat", confirm=lambda q: asked.append(q) or True))
+        self.assertIn("Miku will answer new messages by herself in the Discord chat", asked[0])
+        self.assertEqual(window.runner.started, [("chat", ["--app", "discord", "--minutes", "10", "--style", "miku"])])
 
     def test_the_watch_time_has_hours_and_minutes(self):
         window = self.make()
-        for key in ("whatsapp", "instagram", "messenger"):
-            hours, minutes = window.job_views[key].inputs["hours"], window.job_views[key].inputs["minutes"]
-            self.assertEqual((hours.minimum(), hours.maximum(), hours.value()), (0, 24, 0))
-            self.assertEqual((minutes.minimum(), minutes.maximum(), minutes.value()), (0, 59, 10))
-        view = window.job_views["whatsapp"]
-        view.inputs["hours"].setValue(2)
-        view.inputs["minutes"].setValue(30)
-        self.assertTrue(window.start_job("whatsapp", confirm=lambda q: True))
-        self.assertEqual(window.runner.started, [("whatsapp", ["--hours", "2", "--minutes", "30"])])
+        hours, minutes = window.job_views["chat"].inputs["hours"], window.job_views["chat"].inputs["minutes"]
+        self.assertEqual((hours.minimum(), hours.maximum(), hours.value()), (0, 24, 0))
+        self.assertEqual((minutes.minimum(), minutes.maximum(), minutes.value()), (0, 59, 10))
+        hours.setValue(2)
+        minutes.setValue(30)
+        self.assertTrue(window.start_job("chat", confirm=lambda q: True))
+        self.assertEqual(window.runner.started, [("chat", ["--hours", "2", "--minutes", "30"])])
 
     def test_a_second_browser_job_is_refused(self):
         window = self.make()
-        window.start_job("whatsapp", confirm=lambda q: True)
+        window.start_job("chat", confirm=lambda q: True)
         self.assertFalse(window.start_job("code", confirm=lambda q: True))
-        self.assertIn("Stop \"WhatsApp chat\" first", window.job_views["code"].console.toPlainText())
+        self.assertIn("Stop \"Chat in an app\" first", window.job_views["code"].console.toPlainText())
         self.assertTrue(window.start_job("checks"))  # no browser, no question
 
     def test_output_answers_and_the_end_of_a_job(self):
         window = self.make()
-        window.start_job("whatsapp", confirm=lambda q: True)
-        window.on_event("job", {"id": "whatsapp", "text": "Send? [y]es / [n]o: "})
-        window.job_views["whatsapp"].answer_buttons["y"].click()
-        self.assertEqual(window.runner.answers, [("whatsapp", "y")])
-        window.runner.live.discard("whatsapp")
-        window.on_event("job", {"id": "whatsapp", "exit": 0})
-        view = window.job_views["whatsapp"]
+        window.start_job("chat", confirm=lambda q: True)
+        window.on_event("job", {"id": "chat", "text": "Send? [y]es / [n]o: "})
+        window.job_views["chat"].answer_buttons["y"].click()
+        self.assertEqual(window.runner.answers, [("chat", "y")])
+        window.runner.live.discard("chat")
+        window.on_event("job", {"id": "chat", "exit": 0})
+        view = window.job_views["chat"]
         self.assertIn("Send? [y]es / [n]o: y", view.console.toPlainText())
         self.assertEqual(view.state.text(), "Finished")
         self.assertTrue(view.start_button.isEnabled())
         self.assertEqual(window.nav["Jobs"].text(), "Jobs")
+
+    def test_the_claude_review_page_copies_the_packet_and_reads_the_pasted_answer(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            logs = Path(folder) / "logs"
+            logs.mkdir()
+            with mock.patch.object(gui.gui_core, "LOGS", logs):
+                window = self.make()
+                view = window.job_views["review"]
+                self.assertEqual(view.packet.toPlainText(), "")
+                view.copy_button.click()
+                self.assertIn("no packet to copy yet", view.console.toPlainText())
+                (logs / "review_packet.md").write_text("You are the final reviewer ... PACKET", encoding="utf-8")
+                window.on_event("job", {"id": "grow", "exit": 0})  # step 1 ended: the new packet shows
+                self.assertIn("PACKET", view.packet.toPlainText())
+                view.copy_button.click()
+                self.assertEqual(QApplication.clipboard().text(), "You are the final reviewer ... PACKET")
+                view.read_button.click()
+                self.assertIn("paste Claude's answer into the box first", view.console.toPlainText())
+                self.assertEqual(window.runner.started, [])
+                view.reply.setPlainText("VERDICT: approve\nREASON: fine")
+                view.read_button.click()
+                self.assertEqual((logs / "claude_reply.txt").read_text(encoding="utf-8"), "VERDICT: approve\nREASON: fine")
+                self.assertEqual(window.runner.started, [("review", [])])  # run_claude_verdict.py reads logs/claude_reply.txt
 
     def test_stop_everything_ends_the_jobs_too(self):
         window = self.make()
@@ -1365,12 +1392,12 @@ class HomePageTests(unittest.TestCase):
         window.on_event("state", {"busy": False, "persona": "teto", "status": "gemma"})
         self.assertEqual(window.orb.state, "ready")
         self.assertEqual(window.home.cards["Brain"].value.text(), "gemma")
-        runner.live.add("whatsapp")
-        window._job_running("whatsapp", True)
+        runner.live.add("chat")
+        window._job_running("chat", True)
         self.assertEqual(window.orb.state, "working")
         self.assertEqual(window.home.cards["Jobs"].value.text(), "1")
         runner.live.clear()
-        window._job_running("whatsapp", False)
+        window._job_running("chat", False)
         window.toggle_voice(False)
         self.assertEqual(window.orb.state, "idle")
 

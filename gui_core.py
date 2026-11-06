@@ -238,6 +238,7 @@ class Job:
     browser: bool = True  # needs the Teto browser's front tab (only one such job at a time)
     log_prefix: str = ""  # logs/<prefix>-<time>.md, or a fixed file name
     answers: bool = False  # it may ask questions in its output (y / n / quit buttons)
+    paste_box: bool = False  # the Claude review: the packet to copy and a box for Claude's answer
 
 
 _CHAT_OPTIONS = (
@@ -255,10 +256,21 @@ _CHAT_OPTIONS = (
 )  # fmt: skip
 
 
-_DISCORD_OPTIONS = _CHAT_OPTIONS + (
-    Option("kind", "Chat type", "choice", "--kind", "auto",
-           "Auto: a server channel or a group DM with 3 or more people is a group, anything else a 1:1 chat. "
-           "Direct: answer every new message. Group: answer only messages that ping you (a @mention or a reply to you).",
+CHAT_APPS = {"whatsapp": "WhatsApp", "instagram": "Instagram", "messenger": "Messenger", "discord": "Discord"}
+CHOICE_LABELS = {**CHAT_APPS, "diff": "My diff"}  # how a drop-down shows a choice (else: its name, capitalized)
+
+
+def choice_label(choice):
+    return CHOICE_LABELS.get(choice, str(choice).capitalize())
+
+_APP_OPTION = Option("app", "App", "choice", "--app", "whatsapp",
+                     "The app whose chat is open and in front in the Teto browser (you log in yourself).",
+                     choices=tuple(CHAT_APPS))  # fmt: skip
+_CHAT_JOB_OPTIONS = (_APP_OPTION, *_CHAT_OPTIONS,
+    Option("kind", "Discord: chat type", "choice", "--kind", "auto",
+           "Only for Discord. Auto: a server channel or a group DM with 3 or more people is a group, anything else a "
+           "1:1 chat. Direct: answer every new message. Group: answer only messages that ping you (a @mention or a "
+           "reply to you).",
            choices=("auto", "direct", "group")),
 )  # fmt: skip
 
@@ -268,30 +280,14 @@ def _problem(tip):
 
 
 JOBS = (
-    Job("whatsapp", "WhatsApp chat", "Chat apps", "run_whatsapp.py",
-        "Teto answers new messages in the WhatsApp chat that is open in the Teto browser, in her own voice.",
-        "Teto will answer new messages by herself in the WhatsApp chat that is open and in front in the Teto browser "
+    Job("chat", "Chat in an app", "Chat apps", "run_chat.py",
+        "Teto answers new messages in her own voice in the chat that is open and in front in the Teto browser: "
+        "WhatsApp, Instagram, Messenger or Discord (pick the app). Discord: a direct message gets every message "
+        "answered, a group or server channel only the messages that ping you; Discord's rules forbid automating an "
+        "account, so use it with friends who know. Instagram, Messenger and Discord are not tried live much yet.",
+        "Teto will answer new messages by herself in the {app} chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
-        _CHAT_OPTIONS, log_prefix="whatsapp", answers=True),
-    Job("instagram", "Instagram chat", "Chat apps", "run_instagram.py",
-        "The same as WhatsApp, in the Instagram DM that is open in the Teto browser. Not tried live yet.",
-        "Teto will answer new messages by herself in the Instagram chat that is open and in front in the Teto browser "
-        "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
-        _CHAT_OPTIONS, log_prefix="instagram", answers=True),
-    Job("messenger", "Messenger chat", "Chat apps", "run_messenger.py",
-        "The same as WhatsApp, in the Messenger chat that is open on messenger.com (or facebook.com) in the Teto browser. "
-        "Not tried live yet.",
-        "Teto will answer new messages by herself in the Messenger chat that is open and in front in the Teto browser "
-        "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
-        _CHAT_OPTIONS, log_prefix="messenger", answers=True),
-    Job("discord", "Discord chat", "Chat apps", "run_discord.py",
-        "The same as WhatsApp, in the Discord chat that is open on discord.com in the Teto browser: a direct message "
-        "(answers every new message), a group DM or a server channel (answers only messages that ping you). Not tried live yet. "
-        "Discord's rules forbid automating an account: use it with friends who know.",
-        "Teto will answer by herself in the Discord chat that is open and in front in the Teto browser: every new message in "
-        "a direct message, only messages that ping you in a group (20 s apart, links and numbers are never sent, she never "
-        "types a @mention).",
-        _DISCORD_OPTIONS, log_prefix="discord", answers=True),
+        _CHAT_JOB_OPTIONS, log_prefix="whatsapp|instagram|messenger|discord", answers=True),
     Job("trio", "ChatGPT and DeepSeek", "AI meetups", "run_trio_dialog.py",
         "Teto hosts ChatGPT and DeepSeek in two tabs and passes their answers back and forth until both agree.",
         "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in).",
@@ -341,13 +337,12 @@ JOBS = (
             Option("probe", "Only check that it is there (sends nothing)", "flag", "--probe", False,
                    "Prints where Codex or Antigravity (agy) is and its version, and nothing else runs.", harmless=True),
         ), browser=False, log_prefix="grow"),
-    Job("review", "2. Grow: read Claude's answer", "Grow Teto", "run_claude_verdict.py",
-        "After step 1: open a NEW Claude chat, paste ALL of logs/review_packet.md, then copy Claude's ANSWER (its copy "
-        "button, not the packet) into logs/claude_reply.txt and start this. It reads the verdict: approve, change or "
-        "reject; anything else is \"unclear\", never a yes. A proposed fix is saved as a .diff in logs/. Nothing is "
-        "sent, applied, merged or run.",
-        "", (Option("reply", "Answer file", "value", "--reply", "logs/claude_reply.txt", "The file with Claude's whole answer."),),
-        browser=False, log_prefix="claude_review"),
+    Job("review", "2. Grow: Claude review", "Grow Teto", "run_claude_verdict.py",
+        "After step 1 (when no automatic review ran): press Copy packet, paste it into a NEW Claude chat, copy Claude's "
+        "whole answer (its copy button) into the answer box here and press Read answer. It reads the verdict: approve, "
+        "change or reject; anything else is \"unclear\", never a yes. A proposed fix is saved as a .diff in logs/. "
+        "Nothing is sent, applied, merged or run.",
+        "", browser=False, log_prefix="claude_review", paste_box=True),
     Job("voiceid", "Teach Teto your voice", "Voice and checks", "setup_voice_id.py",
         "Only your voice wakes her: you say a few short phrases (\"Hey Teto, open notepad\"...) and she keeps a voice "
         "print, numbers that describe your voice (data/voice_id.json; never sound; delete it and she forgets). The first "
@@ -360,11 +355,6 @@ JOBS = (
     Job("checks", "Tests and lint", "Voice and checks", "run_checks.py",
         "Runs every unit test, then ruff. Nothing is clicked or typed.",
         "", browser=False, log_prefix="checks.txt"),
-    Job("wiki", "Wikipedia browsing test", "Voice and checks", "run_wiki_live.py",
-        "Teto answers quiz questions by browsing Wikipedia in the Teto browser, to measure how well she browses.",
-        "Teto will click and type in the Teto browser by herself (Wikipedia only).",
-        (Option("only", "Questions", "value", "--only", "1,2,3", "Question numbers from evals/wiki_questions.json."),),
-        log_prefix="wiki_eval"),
 )  # fmt: skip
 JOB_BY_ID = {job.id: job for job in JOBS}
 
@@ -409,9 +399,12 @@ def start_question(job, values):
         return ""
     miku = values.get("style") == "miku" and any(option.key == "style" for option in job.options)
     who = "Miku" if miku else "Teto"
+    app = CHAT_APPS.get(values.get("app"), CHAT_APPS["whatsapp"])
+    title = f"{job.title} ({app})" if "{app}" in job.acts else job.title
     if values.get("ask"):
-        return f"Start {job.title}? {who} drafts every reply and waits for your answer on this page before sending."
-    return f"Start {job.title}? " + (job.acts.replace("Teto will", "Miku will") if miku else job.acts)
+        return f"Start {title}? {who} drafts every reply and waits for your answer on this page before sending."
+    acts = job.acts.replace("{app}", app)
+    return f"Start {title}? " + (acts.replace("Teto will", "Miku will") if miku else acts)
 
 
 def latest_log(job, logs=LOGS):
@@ -421,7 +414,8 @@ def latest_log(job, logs=LOGS):
     if "." in job.log_prefix:
         path = logs / job.log_prefix
         return path if path.is_file() else None
-    found = sorted(logs.glob(f"{job.log_prefix}-*.md"), key=lambda p: p.stat().st_mtime)
+    found = [path for prefix in job.log_prefix.split("|") for path in logs.glob(f"{prefix}-*.md")]
+    found.sort(key=lambda p: p.stat().st_mtime)
     return found[-1] if found else None
 
 

@@ -4,7 +4,7 @@ import functools
 import time
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QTextCursor
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -48,6 +48,7 @@ class JobView:
         self.answer_buttons = {}
         self.started = None
         self.stopped_by_you = False
+        self.packet = self.reply = None  # the Claude review's two boxes (paste_box jobs only)
 
 
 class JobsMixin:
@@ -98,8 +99,8 @@ class JobsMixin:
         layout.setSpacing(8)
         layout.addWidget(_label(job.title, "title"))
         layout.addWidget(_label(job.about, "about", wrap=True))
-        if job.acts:
-            layout.addWidget(_label(f"Acts for real: {job.acts}", "acts", wrap=True))
+        if job.acts:  # "{app}" is the app picked on the page: named in the start question
+            layout.addWidget(_label(f"Acts for real: {job.acts.replace('{app} ', '')}", "acts", wrap=True))
 
         if job.options:
             grid = QGridLayout()
@@ -114,7 +115,7 @@ class JobsMixin:
                     if option.kind == "choice":
                         widget = QComboBox()
                         for choice in option.choices:
-                            widget.addItem(choice.capitalize(), choice)
+                            widget.addItem(gui_core.choice_label(choice), choice)
                         widget.setCurrentIndex(max(option.choices.index(option.default), 0))
                         widget.setFixedWidth(110)
                     elif option.kind == "number":
@@ -139,12 +140,18 @@ class JobsMixin:
             layout.addSpacing(6)
             layout.addLayout(grid)
 
+        if job.paste_box:
+            self._paste_box(view, layout)
+
         buttons = QHBoxLayout()
         view.start_button.clicked.connect(functools.partial(self.start_job, job.id))
         view.stop_button.clicked.connect(functools.partial(self.stop_job, job.id))
         view.log_button.clicked.connect(functools.partial(self.open_log, job.id))
         buttons.addWidget(view.start_button)
         buttons.addWidget(view.stop_button)
+        if job.paste_box:  # Read answer starts it; it ends at once
+            view.start_button.hide()
+            view.stop_button.hide()
         buttons.addSpacing(10)
         buttons.addWidget(view.state)
         buttons.addStretch(1)
@@ -167,6 +174,78 @@ class JobsMixin:
             self._answers_enabled(view, False)
         return view
 
+    def _paste_box(self, view, layout):
+        """The Claude review by hand without files: the packet to copy, a box for Claude's answer."""
+        view.packet = QPlainTextEdit()
+        view.packet.setReadOnly(True)
+        view.packet.setObjectName("console")
+        view.packet.setPlaceholderText("No review packet yet: run step 1 first.")
+        view.packet.setMaximumHeight(150)
+        view.reply = QPlainTextEdit()
+        view.reply.setPlaceholderText("Paste Claude's whole answer here (its copy button), then press Read answer.")
+        view.reply.setMaximumHeight(150)
+        copy, load, read = QPushButton("Copy packet"), QPushButton("Reload"), QPushButton("Read answer")
+        copy.setObjectName("primary")
+        read.setObjectName("primary")
+        copy.clicked.connect(functools.partial(self.copy_packet, view.job.id))
+        load.clicked.connect(functools.partial(self.load_packet, view.job.id))
+        read.clicked.connect(functools.partial(self.read_answer, view.job.id))
+        view.copy_button, view.read_button = copy, read
+        top = QHBoxLayout()
+        top.addWidget(_label("1. The packet for Claude", "small"))
+        top.addStretch(1)
+        top.addWidget(load)
+        top.addWidget(copy)
+        bottom = QHBoxLayout()
+        bottom.addWidget(_label("2. Claude's answer", "small"))
+        bottom.addStretch(1)
+        bottom.addWidget(read)
+        layout.addSpacing(6)
+        layout.addLayout(top)
+        layout.addWidget(view.packet)
+        layout.addLayout(bottom)
+        layout.addWidget(view.reply)
+        self._show_packet(view)
+
+    @staticmethod
+    def _show_packet(view):
+        try:
+            text = (gui_core.LOGS / "review_packet.md").read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        view.packet.setPlainText(text)
+
+    def load_packet(self, job_id):
+        """The newest packet into the box (also after step 1 ends and when the page is opened)."""
+        view = self.job_views[job_id]
+        if view.packet is not None:
+            self._show_packet(view)
+
+    def copy_packet(self, job_id):
+        view = self.job_views[job_id]
+        text = view.packet.toPlainText()
+        if not text.strip():
+            self._console(job_id, "\n(no packet to copy yet: run step 1 first)\n")
+            return
+        QGuiApplication.clipboard().setText(text)
+        self._console(job_id, f"\n(packet copied: {len(text)} characters - paste it into a NEW Claude chat)\n")
+
+    def read_answer(self, job_id):
+        """Claude's pasted answer goes into the answer file, then the job reads it (nothing is sent anywhere)."""
+        view = self.job_views[job_id]
+        text = view.reply.toPlainText()
+        if not text.strip():
+            self._console(job_id, "\n(paste Claude's answer into the box first)\n")
+            return False
+        path = gui_core.LOGS / "claude_reply.txt"  # where run_claude_verdict.py reads it
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            self._console(job_id, f"\n(could not save the answer: {exc})\n")
+            return False
+        return self.start_job(job_id)
+
     @staticmethod
     def _answers_enabled(view, enabled):
         for widget in (view.answer, *view.answer_buttons.values()):
@@ -176,6 +255,7 @@ class JobsMixin:
         job_id = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if job_id in self.job_views:
             self.job_stack.setCurrentWidget(self.job_views[job_id].page)
+            self.load_packet(job_id)
 
     def select_job(self, job_id):
         self.show_page("Jobs")
@@ -280,6 +360,9 @@ class JobsMixin:
         view, code = self.job_views[job_id], payload.get("exit")
         view.started = None
         self._job_running(job_id, False)
+        for other in self.job_views.values():  # a grow run may have written a new review packet
+            if other.packet is not None:
+                self._show_packet(other)
         if job_id == "voiceid" and self._voice_after_job:
             self._voice_after_job = False
             self.start_voice()  # on again, now with the new voice print

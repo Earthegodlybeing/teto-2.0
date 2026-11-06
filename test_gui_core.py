@@ -242,14 +242,13 @@ class JobTests(unittest.TestCase):
             self.assertTrue((gui_core.HERE / job.script).is_file(), job.script)
 
     def test_chat_job_arguments(self):
-        job = gui_core.JOB_BY_ID["whatsapp"]
+        job = gui_core.JOB_BY_ID["chat"]
         self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--minutes", "10"])
         values = {"ask": True, "minutes": "30", "no_signature": True}
         self.assertEqual(gui_core.job_argv(job, values), ["--ask", "--minutes", "30", "--no-signature"])
 
     def test_the_watch_time_is_hours_plus_minutes_up_to_24_hours(self):
-        for key in ("whatsapp", "instagram", "messenger"):
-            job = gui_core.JOB_BY_ID[key]
+        for job in (gui_core.JOB_BY_ID["chat"],):
             hours = next(option for option in job.options if option.key == "hours")
             self.assertEqual((hours.flag, hours.default, hours.low, hours.high), ("--hours", 0, 0, 24))
             self.assertEqual(gui_core.job_argv(job, {"hours": 2, "minutes": 30}), ["--hours", "2", "--minutes", "30"])
@@ -258,8 +257,7 @@ class JobTests(unittest.TestCase):
             self.assertEqual(gui_core.job_argv(job, {"hours": "lots"}), ["--minutes", "10"])
 
     def test_the_reply_style_is_a_choice_of_teto_or_miku_for_every_chat_app(self):
-        for key in ("whatsapp", "instagram", "messenger"):
-            job = gui_core.JOB_BY_ID[key]
+        for job in (gui_core.JOB_BY_ID["chat"],):
             style = next(option for option in job.options if option.key == "style")
             self.assertEqual((style.kind, style.flag, style.default, style.choices), ("choice", "--style", "teto", ("teto", "miku")))
             self.assertEqual(gui_core.job_argv(job, {"style": "miku"}), ["--minutes", "10", "--style", "miku"])
@@ -272,7 +270,7 @@ class JobTests(unittest.TestCase):
         self.assertFalse(any(option.kind == "choice" for option in gui_core.JOB_BY_ID["code"].options))
 
     def test_numbers_are_clamped_and_bad_numbers_fall_back(self):
-        job = gui_core.JOB_BY_ID["whatsapp"]
+        job = gui_core.JOB_BY_ID["chat"]
         self.assertEqual(gui_core.job_argv(job, {"minutes": 99999}), ["--minutes", "59"])
         self.assertEqual(gui_core.job_argv(job, {"minutes": "lots"})[-2:], ["--minutes", "10"])
 
@@ -280,13 +278,46 @@ class JobTests(unittest.TestCase):
         job = gui_core.JOB_BY_ID["code"]
         self.assertEqual(gui_core.job_argv(job, {"problem": "  write\n fizzbuzz  "}), ["write fizzbuzz"])
         self.assertEqual(gui_core.job_argv(job, {"problem": "   "}), [])
-        self.assertEqual(gui_core.job_argv(gui_core.JOB_BY_ID["wiki"], {}), ["--only", "1,2,3"])
+        self.assertNotIn("wiki", gui_core.JOB_BY_ID)  # Dawid 2026-11-06: the Wikipedia test is not needed any more
 
     def test_the_start_question_says_what_happens_by_itself(self):
-        job = gui_core.JOB_BY_ID["whatsapp"]
+        job = gui_core.JOB_BY_ID["chat"]
         self.assertIn("by herself", gui_core.start_question(job, {}))
         self.assertIn("waits for your answer", gui_core.start_question(job, {"ask": True}))
         self.assertEqual(gui_core.start_question(gui_core.JOB_BY_ID["checks"], {}), "")
+
+    def test_one_chat_job_for_every_app_and_the_app_is_named_in_the_question(self):
+        import run_chat
+
+        job = gui_core.JOB_BY_ID["chat"]
+        for gone in ("whatsapp", "instagram", "messenger", "discord"):
+            self.assertNotIn(gone, gui_core.JOB_BY_ID)
+        app = next(option for option in job.options if option.key == "app")
+        self.assertEqual(app.choices, ("whatsapp", "instagram", "messenger", "discord"))
+        self.assertEqual(gui_core.job_argv(job, {"app": "discord", "kind": "group"}),
+                         ["--app", "discord", "--minutes", "10", "--kind", "group"])  # fmt: skip
+        self.assertIn("in the Discord chat", gui_core.start_question(job, {"app": "discord"}))
+        self.assertIn("Start Chat in an app (Instagram)?", gui_core.start_question(job, {"app": "instagram"}))
+        self.assertIn("in the WhatsApp chat", gui_core.start_question(job, {}))
+        self.assertEqual(run_chat.split(["--app", "discord", "--kind", "group", "--once"]),
+                         ("discord", ["--kind", "group", "--once"]))  # fmt: skip
+        self.assertEqual(run_chat.split(["--kind", "group", "--minutes", "5"]), ("whatsapp", ["--minutes", "5"]))
+        with self.assertRaises(ValueError):
+            run_chat.split(["--app", "telegram"])
+        self.assertEqual(run_chat.main(["--app", "telegram"]), 2)
+
+    def test_the_chat_job_opens_the_newest_log_of_any_app(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            logs = Path(folder)
+            older, newer = logs / "whatsapp-1.md", logs / "discord-2.md"
+            older.write_text("a")
+            newer.write_text("b")
+            os.utime(older, (1, 1))
+            self.assertEqual(gui_core.latest_log(gui_core.JOB_BY_ID["chat"], logs), newer)
 
     def test_the_jobs_page_has_four_short_groups(self):
         groups = []
@@ -321,17 +352,18 @@ class JobTests(unittest.TestCase):
 
     def test_the_review_job_only_reads_a_file(self):
         job = gui_core.JOB_BY_ID["review"]
-        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--reply", "logs/claude_reply.txt"])
+        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), [])  # it reads logs/claude_reply.txt
         self.assertEqual(gui_core.start_question(job, {}), "")  # reading a file sends nothing
         self.assertIn("NEW Claude chat", job.about)
+        self.assertTrue(job.paste_box)
         self.assertFalse(job.browser)
         self.assertEqual(gui_core.browser_conflict(job, ["grow"]), "")
 
     def test_only_one_browser_job_at_a_time(self):
         job = gui_core.JOB_BY_ID["code"]
-        self.assertEqual(gui_core.browser_conflict(job, ["whatsapp"]), "WhatsApp chat")
+        self.assertEqual(gui_core.browser_conflict(job, ["chat"]), "Chat in an app")
         self.assertEqual(gui_core.browser_conflict(job, ["checks"]), "")
-        self.assertEqual(gui_core.browser_conflict(gui_core.JOB_BY_ID["checks"], ["whatsapp"]), "")
+        self.assertEqual(gui_core.browser_conflict(gui_core.JOB_BY_ID["checks"], ["chat"]), "")
 
     def test_latest_log_is_the_newest_file(self):
         import os

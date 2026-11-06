@@ -129,21 +129,20 @@ class SettingsTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
-    def test_the_jobs_page_has_it_next_to_the_other_chat_apps_with_a_chat_type(self):
-        job = gui_core.JOB_BY_ID["discord"]
-        self.assertEqual((job.title, job.group, job.script), ("Discord chat", "Chat apps", "run_discord.py"))
-        self.assertTrue((gui_core.HERE / job.script).is_file())
+    def test_the_jobs_page_has_it_in_the_one_chat_job_with_a_chat_type(self):
+        job = gui_core.JOB_BY_ID["chat"]  # Dawid 2026-11-06: one compact "Chat in an app" job, the app is a choice
+        self.assertEqual((job.title, job.group, job.script), ("Chat in an app", "Chat apps", "run_chat.py"))
+        self.assertTrue((gui_core.HERE / "run_discord.py").is_file())  # still there for VS Code's Run button
         self.assertTrue(job.answers and job.browser)
-        self.assertEqual(job.log_prefix, "discord")
+        self.assertIn("discord", job.log_prefix.split("|"))
+        self.assertIn("discord", next(o for o in job.options if o.key == "app").choices)
         kind = next(o for o in job.options if o.key == "kind")
         self.assertEqual((kind.kind, kind.flag, kind.default, kind.choices), ("choice", "--kind", "auto", ("auto", "direct", "group")))
-        self.assertEqual(job.options[:-1], gui_core.JOB_BY_ID["whatsapp"].options)
-        self.assertEqual(gui_core.browser_conflict(job, ["messenger"]), "Messenger chat")  # one browser job at a time
 
     def test_the_chat_type_reaches_the_command_line_only_when_it_is_not_auto(self):
-        job = gui_core.JOB_BY_ID["discord"]
-        self.assertNotIn("--kind", gui_core.job_argv(job, {}))
-        self.assertEqual(gui_core.job_argv(job, {"kind": "group"})[-2:], ["--kind", "group"])
+        job = gui_core.JOB_BY_ID["chat"]
+        self.assertNotIn("--kind", gui_core.job_argv(job, {"app": "discord"}))
+        self.assertEqual(gui_core.job_argv(job, {"app": "discord", "kind": "group"})[-2:], ["--kind", "group"])
 
     def test_discord_can_be_ticked_for_a_memory_note(self):
         import settings

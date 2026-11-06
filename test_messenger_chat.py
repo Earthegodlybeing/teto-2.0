@@ -90,17 +90,14 @@ class SettingsTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
-    def test_the_jobs_page_has_it_next_to_the_other_chat_apps(self):
-        job = gui_core.JOB_BY_ID["messenger"]
-        self.assertEqual((job.title, job.group, job.script), ("Messenger chat", "Chat apps", "run_messenger.py"))
-        self.assertTrue((gui_core.HERE / job.script).is_file())
-        self.assertEqual(job.options, gui_core.JOB_BY_ID["whatsapp"].options)
+    def test_the_jobs_page_has_it_in_the_one_chat_job(self):
+        job = gui_core.JOB_BY_ID["chat"]  # Dawid 2026-11-06: one compact "Chat in an app" job, the app is a choice
+        self.assertEqual((job.title, job.group, job.script), ("Chat in an app", "Chat apps", "run_chat.py"))
+        self.assertTrue((gui_core.HERE / "run_messenger.py").is_file())  # still there for VS Code's Run button
+        self.assertIn("messenger", next(o for o in job.options if o.key == "app").choices)
         self.assertTrue(job.answers and job.browser)
-        self.assertEqual(job.log_prefix, "messenger")
-        self.assertIn("by herself", gui_core.start_question(job, {}))
-        self.assertEqual(gui_core.browser_conflict(job, ["instagram"]), "Instagram chat")  # one browser job at a time
-        titles = [j.title for j in gui_core.JOBS if j.group == "Chat apps"]
-        self.assertEqual(titles, ["WhatsApp chat", "Instagram chat", "Messenger chat", "Discord chat"])
+        self.assertIn("in the Messenger chat", gui_core.start_question(job, {"app": "messenger"}))
+        self.assertEqual([j.title for j in gui_core.JOBS if j.group == "Chat apps"], ["Chat in an app"])
 
     def test_the_whatsapp_group_job_is_gone(self):
         self.assertNotIn("whatsapp_group", gui_core.JOB_BY_ID)
