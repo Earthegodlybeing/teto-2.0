@@ -307,5 +307,39 @@ class SplitStepsTests(unittest.TestCase):
             self.assertNotEqual(intents.parse(step).kind, "unknown")
 
 
+class SpokenCorrectionTests(unittest.TestCase):
+    """What Dawid said on 2026-11-07: "Can you open? I mean, click file in Visual Studio." became two steps."""
+
+    def test_only_the_part_after_the_correction_counts(self):
+        said = "Can you open? I mean, click file in Visual Studio."
+        self.assertEqual(intents.parse(said), intents.Intent("click", target="file in Visual Studio"))
+        self.assertIsNone(intents.split_steps(said))
+        self.assertEqual(intents.parse("open notepad, actually open calculator").target, "calculator")
+        self.assertEqual(intents.parse("sorry, can you open steam?").target, "steam")
+
+    def test_text_to_type_is_never_cut(self):
+        self.assertEqual(intents.parse("type sorry I'm late").text, "sorry I'm late")
+        self.assertEqual(intents.parse("type I mean it").text, "I mean it")
+        self.assertEqual(intents.parse("type hello, actually open notepad").kind, "type")
+
+    def test_a_correction_without_a_request_after_it_changes_nothing(self):
+        self.assertEqual(intents.parse("click I mean").target, "I mean")
+
+    def test_leftover_punctuation_is_not_part_of_a_name(self):
+        self.assertEqual(intents.parse("open ? steam").target, "steam")
+
+
+class TrailingWindowTests(unittest.TestCase):
+    def test_the_last_in_names_a_possible_window(self):
+        self.assertEqual(intents.trailing_window("file in Visual Studio"), ("file", "Visual Studio"))
+        self.assertEqual(intents.trailing_window("the Save button in the Notepad"), ("Save", "Notepad"))
+        self.assertEqual(intents.trailing_window("Sign in in Chrome"), ("Sign in", "Chrome"))
+
+    def test_no_window_at_the_end(self):
+        self.assertIsNone(intents.trailing_window("Sign in"))
+        self.assertIsNone(intents.trailing_window("play in my screen"))
+        self.assertIsNone(intents.trailing_window("Start"))
+
+
 if __name__ == "__main__":
     unittest.main()

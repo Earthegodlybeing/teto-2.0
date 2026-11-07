@@ -49,6 +49,7 @@ class JobView:
         self.started = None
         self.stopped_by_you = False
         self.packet = self.reply = None  # the Claude review's two boxes (paste_box jobs only)
+        self.result = self.result_name = None  # the newest log, result first (result_box jobs only)
 
 
 class JobsMixin:
@@ -158,6 +159,8 @@ class JobsMixin:
         buttons.addWidget(view.log_button)
         layout.addSpacing(6)
         layout.addLayout(buttons)
+        if job.result_box:
+            self._result_box(view, layout)
         layout.addWidget(view.console, 1)
 
         if job.answers:  # only the chat jobs ask questions (with "Ask me before every send")
@@ -173,6 +176,39 @@ class JobsMixin:
             layout.addLayout(answer)
             self._answers_enabled(view, False)
         return view
+
+    def _result_box(self, view, layout):
+        """The newest log, result at the top, so the outcome is readable here (plain text: AIs wrote it)."""
+        view.result = QPlainTextEdit()
+        view.result.setReadOnly(True)
+        view.result.setPlaceholderText("No result yet: the answer and the whole talk show here once it runs.")
+        view.result_name = _label("", "small")
+        top = QHBoxLayout()
+        top.addWidget(_label("Result", "small"))
+        top.addWidget(view.result_name)
+        top.addStretch(1)
+        layout.addLayout(top)
+        layout.addWidget(view.result, 2)
+        view.console.setMaximumHeight(160)  # the job's own output is secondary here
+        self._show_result(view)
+
+    def load_result(self, job_id):
+        """The newest log into the Result box (on page select, on every output line and at the end)."""
+        view = self.job_views[job_id]
+        if view.result is not None:
+            self._show_result(view)
+
+    def _show_result(self, view):
+        """Keeps where you scrolled to, unless you were at the end (then it follows the talk)."""
+        name, text = gui_core.result_text(view.job, self.runner.is_running(view.job.id))
+        if text == view.result.toPlainText():
+            return
+        bar = view.result.verticalScrollBar()
+        at_end = bar.value() >= bar.maximum() - 4
+        where = bar.value()
+        view.result.setPlainText(text)
+        view.result_name.setText(f"({name})" if name else "")
+        bar.setValue(bar.maximum() if at_end and where else min(where, bar.maximum()))
 
     def _paste_box(self, view, layout):
         """The Claude review by hand without files: the packet to copy, a box for Claude's answer."""
@@ -256,6 +292,7 @@ class JobsMixin:
         if job_id in self.job_views:
             self.job_stack.setCurrentWidget(self.job_views[job_id].page)
             self.load_packet(job_id)
+            self.load_result(job_id)
 
     def select_job(self, job_id):
         self.show_page("Jobs")
@@ -356,6 +393,7 @@ class JobsMixin:
             return
         if "text" in payload:
             self._console(job_id, payload["text"])
+            self.load_result(job_id)  # the meetup writes its log after every line
             return
         view, code = self.job_views[job_id], payload.get("exit")
         view.started = None
@@ -373,3 +411,4 @@ class JobsMixin:
         else:
             view.state.setText(f"Ended with a problem (exit code {code})")
         self._console(job_id, f"\n({view.state.text().lower()})\n")
+        self.load_result(job_id)

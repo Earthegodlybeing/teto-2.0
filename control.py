@@ -13,7 +13,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -419,14 +419,20 @@ class Controller:
             )
         return policy.Decision(policy.AUTO)
 
-    def _resolve_window(self, name):
-        """(handle, title) of the window the user named, or a failure Report."""
+    @staticmethod
+    def _window_pattern(name):
         key = name.strip().lower()
         if key in ("browser", "web browser", "my browser"):
-            pattern = "(?:" + "|".join(re.escape(h) for h in config.BROWSER_HINTS) + ")$"
-        else:
-            pattern = re.escape(WINDOW_ALIASES.get(key, name.strip()))
-        found = [match for match in self._find_windows(pattern) if not screen.is_own_title(match[1])]  # never herself
+            return "(?:" + "|".join(re.escape(h) for h in config.BROWSER_HINTS) + ")$"
+        return re.escape(WINDOW_ALIASES.get(key, name.strip()))
+
+    def _open_windows(self, name):
+        """(handle, title) of the open windows with that name; never Teto's own."""
+        return [match for match in self._find_windows(self._window_pattern(name)) if not screen.is_own_title(match[1])]
+
+    def _resolve_window(self, name):
+        """(handle, title) of the window the user named, or a failure Report."""
+        found = self._open_windows(name)
         if not found:
             return Report(False, f"I couldn't find a window called '{name}'.", retry=True)
         chosen = found[0]
@@ -463,6 +469,10 @@ class Controller:
             listed = "; ".join(names[:5])
             return Report(False, f"That matches several things: {listed}. Which one?", names)
         ai_pick, fuzzy = False, False
+        if found.status == "none" and intent.kind == "click" and not intent.window:
+            split = intents.trailing_window(intent.target)  # "File in Visual Studio": File, inside that window
+            if split and split[0] and self._open_windows(split[1]):
+                return self._find_and_click(replace(intent, target=split[0], window=split[1]))
         if found.status == "none":
             url = intents.to_url(intent.target, self.sites) if intent.kind == "open" else None
             if url:

@@ -40,6 +40,16 @@ _WINDOW = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _NOT_A_WINDOW = ("my pc", "my computer", "my screen", "the screen", "screen", "pc", "computer")
+# A spoken self-correction: "can you open? I mean, click File" -> only the part after the last one counts.
+_CORRECTION = re.compile(
+    r"(?:^|(?<=[\s,.!?;:]))(?:no\s+)?(?:i\s+mean(?:t)?|sorry|no\s+wait|wait\s+no|scratch\s+that|actually)\b[\s,.!?:;]*",
+    re.IGNORECASE,
+)
+_MESSAGE_START = re.compile(r"^(?:type|write|tell|send|text|message|dm)\b", re.IGNORECASE)
+# "click File in Visual Studio": the last "in <window>" may name a window (control.py checks that it exists).
+_IN_WINDOW = re.compile(
+    r"^(?P<target>.+)\s+(?:in|inside|within)\s+(?:the\s+)?(?P<window>[^,:?!]{1,40})$", re.IGNORECASE | re.DOTALL
+)
 _DOMAIN = re.compile(r"^(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?$", re.IGNORECASE)
 
 
@@ -65,9 +75,22 @@ class Intent:
     window: str = ""  # "in opera, click ...": read and click inside this window
 
 
+def _corrected(text):
+    """What comes after the last self-correction ("open? I mean, click File" -> "click File"), when that part is a
+    request of its own. Text to type or send is left alone: "type sorry I'm late" is a message."""
+    found = list(_CORRECTION.finditer(text))
+    if not found:
+        return text
+    last = found[-1]
+    before, after = text[: last.start()], text[last.end():].strip()
+    if _MESSAGE_START.match(_LEAD.sub("", before.strip(), count=1)):
+        return text
+    return after if _VERB.match(_LEAD.sub("", after, count=1)) else text
+
+
 def normalize(text):
-    """Strip politeness ("hey teto, can you please ...") and trailing filler."""
-    text = _LEAD.sub("", text.strip(), count=1)
+    """Strip politeness ("hey teto, can you please ...") and trailing filler; keep only a spoken correction."""
+    text = _LEAD.sub("", _corrected(text.strip()), count=1)
     previous = None
     while previous != text:
         previous = text
@@ -117,7 +140,7 @@ def _target(text):
     listed = _LISTED.match(text.strip())
     if listed:
         return listed["name"].strip()
-    text = _TARGET_LEAD.sub("", text.strip(), count=1)
+    text = _TARGET_LEAD.sub("", text.strip(" ?!.,;:"), count=1)
     text = _TARGET_TAIL.sub("", text).strip()
     return _payload(text) if _QUOTED.match(text) else text
 
@@ -172,6 +195,16 @@ def parse(text):
             button="right" if verb == "right click" else "left",
         )
     return Intent("click", target=_target(rest))  # click, tap, select, press/hit a thing
+
+
+def trailing_window(target):
+    """("File", "Visual Studio") for the target "File in Visual Studio"; None when there is no "in <window>" at the
+    end. Only a guess: "Sign in with Google" is a name, so the caller tries the whole name first and uses this only
+    when a window with that name is really open."""
+    found = _IN_WINDOW.match(target.strip())
+    if not found or found["window"].strip().lower() in _NOT_A_WINDOW:
+        return None
+    return _target(found["target"]), found["window"].strip()
 
 
 def leading_window(text):

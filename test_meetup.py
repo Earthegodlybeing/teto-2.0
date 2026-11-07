@@ -160,6 +160,55 @@ class RunTests(unittest.TestCase):
             self.assertEqual(len(logs), 1)
             self.assertIn("RESOLVED", logs[0].read_text(encoding="utf-8"))
 
+    def test_the_log_is_written_while_the_talk_runs_with_the_result_on_top(self):
+        seen = []
+
+        def chat(messages, model, **kwargs):
+            if model == "teto":
+                return verdict("resolved", "4") if len(seen) > 2 else verdict("continue", "Go on.")
+            seen.append(logs_now())
+            return "AGREE, it is 4" if "AGREE" in messages[-1]["content"] else "it is 4"
+
+        with tempfile.TemporaryDirectory() as folder:
+            def logs_now():
+                return [path.read_text(encoding="utf-8") for path in Path(folder).glob("meetup-*.md")]
+
+            with mock.patch("models.ModelManager", return_value=mock.Mock(chat=chat)), \
+                 mock.patch.object(meetup, "LOGS", Path(folder)):  # fmt: skip
+                self.assertEqual(meetup._main(["--miku", "what is 2+2"]), 0)
+            text = logs_now()[0]
+        self.assertIn("Result: RUNNING", seen[0][0])  # Miku was asked while the log already showed the talk so far
+        self.assertIn("## Teto -> Miku", seen[0][0])
+        first = text.splitlines()[2]
+        self.assertTrue(first.startswith("Result: RESOLVED - all 1 agree"), first)
+        self.assertIn("Final answer: 4", text)
+        self.assertLess(text.index("Final answer"), text.index("## Miku"))
+
+    def test_an_lm_studio_error_ends_cleanly_and_the_log_says_stopped(self):
+        import llm
+
+        def chat(messages, model, **kwargs):
+            raise llm.LLMError("Cannot reach http://localhost:1234/v1/models. Is the LM Studio server running?")
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch("models.ModelManager", return_value=mock.Mock(chat=chat)), \
+             mock.patch.object(meetup, "LOGS", Path(folder)):  # fmt: skip
+            self.assertEqual(meetup._main(["--miku"]), 1)
+            text = next(Path(folder).glob("meetup-*.md")).read_text(encoding="utf-8")
+        self.assertIn("Result: STOPPED - Cannot reach", text)
+
+    def test_any_other_error_still_marks_the_log_stopped(self):
+        def chat(messages, model, **kwargs):
+            raise KeyError("surprise")
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch("models.ModelManager", return_value=mock.Mock(chat=chat)), \
+             mock.patch.object(meetup, "LOGS", Path(folder)):  # fmt: skip
+            with self.assertRaises(KeyError):
+                meetup._main(["--neru"])
+            text = next(Path(folder).glob("meetup-*.md")).read_text(encoding="utf-8")
+        self.assertIn("Result: STOPPED - Teto stopped with an error", text)
+
     def test_a_missing_codex_is_said_out_loud(self):
         with mock.patch("grow.find_codex", return_value=None), mock.patch("models.ModelManager"):
             self.assertEqual(meetup._main(["--codex"]), 1)

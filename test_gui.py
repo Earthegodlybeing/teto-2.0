@@ -412,6 +412,44 @@ class JobsPageTests(unittest.TestCase):
         self.assertTrue(view.start_button.isEnabled())
         self.assertEqual(window.nav["Jobs"].text(), "Jobs")
 
+    def test_the_meetup_shows_its_result_while_it_runs_and_after(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            logs = Path(folder)
+            with mock.patch.object(gui.gui_core, "LOGS", logs):
+                window = self.make()
+                view = window.job_views["meetup"]
+                self.assertEqual(view.result.toPlainText(), "")
+                self.assertIsNone(window.job_views["chat"].result)  # only the meetup has the box
+                window.start_job("meetup", confirm=lambda q: True)
+                log = logs / "meetup-20261107-190000.md"
+                log.write_text("# AI meetup\n\nResult: RUNNING - the talk so far (2 lines)\n", encoding="utf-8")
+                window.on_event("job", {"id": "meetup", "text": "Miku: it is 4\n"})
+                self.assertIn("Result: RUNNING", view.result.toPlainText())
+                self.assertIn("meetup-20261107-190000.md", view.result_name.text())
+                log.write_text("# AI meetup\n\nResult: RESOLVED - all 2 agree\nFinal answer: 4\n", encoding="utf-8")
+                window.runner.live.discard("meetup")
+                window.on_event("job", {"id": "meetup", "exit": 0})
+                self.assertIn("Final answer: 4", view.result.toPlainText())
+
+    def test_a_meetup_log_cut_short_says_stopped_not_running(self):
+        import tempfile
+        from pathlib import Path
+
+        job = gui.gui_core.JOB_BY_ID["meetup"]
+        with tempfile.TemporaryDirectory() as folder:
+            logs = Path(folder)
+            self.assertEqual(gui.gui_core.result_text(job, False, logs), ("", ""))
+            (logs / "meetup-1.md").write_text("Result: RUNNING - the talk so far (3 lines)\n## Miku\nhi", encoding="utf-8")
+            name, text = gui.gui_core.result_text(job, False, logs)
+            self.assertEqual(name, "meetup-1.md")
+            self.assertTrue(text.startswith("Result: STOPPED - the job ended before the talk was over"), text)
+            self.assertIn("## Miku", text)
+            self.assertIn("Result: RUNNING", gui.gui_core.result_text(job, True, logs)[1])
+
     def test_the_claude_review_page_copies_the_packet_and_reads_the_pasted_answer(self):
         import tempfile
         from pathlib import Path

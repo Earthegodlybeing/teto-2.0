@@ -16,7 +16,8 @@ Who is what:
   answers in text (it uses your Codex limits). It forgets between calls, so it gets the problem and the talk so far.
 - Neru and Miku: LM Studio (llm.chat). Neru is a big model: its load, and a swap with Teto's model, can take minutes.
 Everything an AI writes is untrusted text: Teto only forwards it (cut, printable characters only) and writes her own
-line. The talk is saved to logs/meetup-<time>.md.
+line. The talk is written to logs/meetup-<time>.md WHILE it runs (the Jobs page shows it in its Result box), with the
+result at the top: RUNNING, RESOLVED, NOT RESOLVED or STOPPED (and why).
 HONEST: Teto's small chat model is a weak checker; "all agree" shows they agree, not that it is right.
 """
 import argparse
@@ -97,17 +98,21 @@ def decision_messages(problem, turns, order, target, sender, ask_question, too_e
     ]  # fmt: skip
 
 
-def converse(problem, ask, teto, order, *, max_rounds=MAX_ROUNDS, min_passes=MIN_PASSES, say=print):
-    """ask[name](text) -> that AI's reply, for every name in `order` (1 to 5 AIs); teto(messages, json=False)."""
+def converse(problem, ask, teto, order, *, max_rounds=MAX_ROUNDS, min_passes=MIN_PASSES, say=print, on_turn=None):
+    """ask[name](text) -> that AI's reply, for every name in `order` (1 to 5 AIs); teto(messages, json=False).
+    on_turn(turns) is called after every line, so the talk so far can be shown while it runs."""
     turns, sends = [], 0
+    on_turn = on_turn or (lambda _turns: None)
 
     def send(name, text):
         nonlocal sends
+        turns.append((f"Teto -> {name}", text))
+        on_turn(turns)  # the log first, then the output line (the Jobs page reloads the log on each line)
         say(f"Teto -> {name}: {text}")
-        turns.append(("Teto", text))
         reply = ask[name](text)
         sends += 1
         turns.append((name, reply))
+        on_turn(turns)
         say(f"{name}: {base.one_line(reply, 300)}")
         return reply
 
@@ -222,14 +227,39 @@ def parse(argv):
     return chosen, " ".join(args.problem).strip() or PROBLEM
 
 
-def save(problem, order, outcome, path):
-    result = "RESOLVED" if outcome.resolved else "NOT resolved"
-    lines = [(f"# AI meetup: Teto with {', '.join(order)}\n\nProblem: {problem}\n\n"
-              f"Result: {result} ({outcome.reason}), {outcome.sends} sends\n")]
-    if outcome.final:
-        lines.append(f"Final answer: {outcome.final}\n")
-    lines += [f"\n## {who}\n\n{text}\n" for who, text in outcome.turns]
-    path.write_text("\n".join(lines), encoding="utf-8")
+def write_log(path, problem, order, turns, result, final=""):
+    """The log, result first: what the Jobs page's Result box shows."""
+    lines = [f"# AI meetup: Teto with {', '.join(order)}\n\nResult: {result}\n"]
+    if final:
+        lines.append(f"Final answer: {final}\n")
+    lines.append(f"Problem: {problem}\n\n----- the talk -----\n")
+    lines += [f"\n## {who}\n\n{text}\n" for who, text in turns]
+    try:
+        path.write_text("\n".join(lines), encoding="utf-8")
+    except OSError as exc:  # the log is for reading: a locked file must not end the talk
+        print(f"(could not write {path.name}: {exc})")
+
+
+def save(problem, order, outcome, path, seconds=None):
+    verdict = "RESOLVED" if outcome.resolved else "NOT RESOLVED"
+    took = f", {seconds:.0f} s" if seconds is not None else ""
+    result = f"{verdict} - {outcome.reason} ({outcome.sends} sends{took})"
+    write_log(path, problem, order, outcome.turns, result, outcome.final)
+
+
+class LiveLog:
+    """Keeps logs/meetup-<time>.md up to date while the talk runs, and says STOPPED when it ends early."""
+
+    def __init__(self, path, problem, order):
+        self.path, self.problem, self.order, self.turns = path, problem, order, []
+        self.update(self.turns)
+
+    def update(self, turns):
+        self.turns = turns
+        write_log(self.path, self.problem, self.order, turns, f"RUNNING - the talk so far ({len(turns)} lines)")
+
+    def stopped(self, why):
+        write_log(self.path, self.problem, self.order, self.turns, f"STOPPED - {base.one_line(why, 300)}")
 
 
 def _main(argv):
@@ -238,6 +268,7 @@ def _main(argv):
     except SystemExit as exc:
         return 2 if exc.code else 0
     import grow  # for find_codex
+    import llm
     import models
 
     LOGS.mkdir(exist_ok=True)
@@ -254,28 +285,35 @@ def _main(argv):
                 return 1
             asks["Codex"] = CodexAI(program, problem).ask
     path = LOGS / f"meetup-{time.strftime('%Y%m%d-%H%M%S')}.md"
+    live = LiveLog(path, problem, order)
     started = time.perf_counter()
     browser_keys = [key for key in chosen if key in BROWSER]
+    outcome, why = None, "Teto stopped with an error (the job output on the Jobs page says which)"
     try:
         if browser_keys:
-            outcome = _with_browser(browser_keys, asks, order, problem, chat)
+            outcome = _with_browser(browser_keys, asks, order, problem, chat, on_turn=live.update)
+            why = "the Teto browser could not be used (see the job output)"
         else:
-            outcome = converse(problem, asks, base.teto_caller(chat), order)
-    except (base.DialogError, trio.DialogError) as exc:
+            outcome = converse(problem, asks, base.teto_caller(chat), order, on_turn=live.update)
+    except (base.DialogError, trio.DialogError, llm.LLMError) as exc:
+        why = str(exc)
         print(f"[stopped] {exc}")
-        return 1
+    finally:
+        if outcome is None:  # an error, also one not caught above: the log must not say RUNNING forever
+            live.stopped(why)
     if outcome is None:
         return 1
-    save(problem, order, outcome, path)
+    seconds = time.perf_counter() - started
+    save(problem, order, outcome, path, seconds)
     print(f"\n{'RESOLVED' if outcome.resolved else 'NOT RESOLVED'}: {outcome.reason}; {outcome.sends} sends, "
-          f"{time.perf_counter() - started:.0f} s")  # fmt: skip
+          f"{seconds:.0f} s")  # fmt: skip
     if outcome.final:
         print(f"Final answer: {outcome.final}")
     print(f"(the talk is in {path})")
     return 0
 
 
-def _with_browser(keys, asks, order, problem, chat):
+def _with_browser(keys, asks, order, problem, chat, on_turn=None):
     """ChatGPT and/or DeepSeek in their tabs (the same safety gate as trio_dialog.py), then the talk."""
     import cdp
     import chatgpt_test
@@ -301,7 +339,7 @@ def _with_browser(keys, asks, order, problem, chat):
                 page = trio.TabbedPage(pages[key](), hosts[key])
                 page.open()
                 asks[NAMES[key]] = page.ask
-            return converse(problem, asks, base.teto_caller(chat), order)
+            return converse(problem, asks, base.teto_caller(chat), order, on_turn=on_turn)
         except cdp.CDPError as exc:
             raise trio.DialogError(str(exc)) from None
 

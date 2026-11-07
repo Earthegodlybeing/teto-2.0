@@ -378,6 +378,24 @@ class WindowScopeTests(unittest.TestCase):
             self.assertEqual(line["window"], "opera")
         self.assertEqual(len(backend.calls), 1)
 
+    def test_a_window_named_at_the_end_is_used_when_it_is_open(self):
+        controller, backend, _ = build(windows=self.TITLES)
+        report = controller.handle("can you click start in opera?")  # like "click File in Visual Studio"
+        self.assertTrue(report.ok, report.message)
+        self.assertEqual(controller._snapshot.kwargs[:2], [{}, {"hwnds": [1]}])  # the screen, then that window
+        self.assertEqual(backend.calls, [("click", 30, 775, 1, "left")])
+
+    def test_a_name_with_in_is_tried_whole_first_and_a_missing_window_changes_nothing(self):
+        elements = [*ELEMENTS, Element(7, "Sign in with Google", "Button", (300, 300, 400, 330))]
+        controller, backend, _ = build(windows=self.TITLES, elements=elements)
+        self.assertTrue(controller.handle("click sign in with google").ok)
+        self.assertEqual(controller._snapshot.kwargs[0], {})  # read the screen, not a window called "with google"
+        controller, backend, _ = build(windows=self.TITLES)
+        report = controller.handle("click play in spotify")
+        self.assertFalse(report.ok)
+        self.assertIn("'play in spotify'", report.message)
+        self.assertEqual(backend.calls, [])
+
     def test_unscoped_requests_are_unchanged(self):
         controller, _, _ = build(windows=self.TITLES)
         controller.handle("click start")

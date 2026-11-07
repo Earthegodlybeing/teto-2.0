@@ -239,6 +239,7 @@ class Job:
     log_prefix: str = ""  # logs/<prefix>-<time>.md, or a fixed file name
     answers: bool = False  # it may ask questions in its output (y / n / quit buttons)
     paste_box: bool = False  # the Claude review: the packet to copy and a box for Claude's answer
+    result_box: bool = False  # a box with its newest log (the result at the top), updated while it runs
 
 
 _CHAT_OPTIONS = (
@@ -292,7 +293,8 @@ JOBS = (
         "Teto hosts any mix of AIs on ONE problem: tick who joins. She says hello to each in turn, passes every answer "
         "on round the circle with a line of her own, and asks ALL of them to confirm before she calls it solved. "
         "ChatGPT and DeepSeek talk in their tabs in the Teto browser (logged in by you); Codex answers read-only from "
-        "an empty folder; Neru and Miku run in LM Studio on this PC. Log: logs/meetup-<time>.md.",
+        "an empty folder; Neru and Miku run in LM Studio on this PC. The Result box shows the answer and the whole talk, "
+        "also while it runs (saved as logs/meetup-<time>.md).",
         "Teto will type into the ticked chat sites in the Teto browser by herself (they must be logged in), start "
         "Codex on your ChatGPT account if ticked (it uses your Codex limits, read-only) and ask Neru or Miku in LM "
         "Studio if ticked (Neru is big: loading it, and swapping with Teto's model, can take minutes).",
@@ -303,7 +305,7 @@ JOBS = (
             Option("neru", "Neru (LM Studio, big and slow)", "flag", "--neru", False),
             Option("miku", "Miku (LM Studio)", "flag", "--miku", False),
             _problem("Any problem with a checkable answer. Nothing ticked means ChatGPT and DeepSeek."),
-        ), log_prefix="meetup"),
+        ), log_prefix="meetup", result_box=True),
     Job("code", "Code duel", "AI meetups", "run_code_challenge.py",
         "Teto, ChatGPT and DeepSeek each write code, hunt for bugs in the others' code, then vote for the best.",
         "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in). "
@@ -419,6 +421,25 @@ def latest_log(job, logs=LOGS):
     found = [path for prefix in job.log_prefix.split("|") for path in logs.glob(f"{prefix}-*.md")]
     found.sort(key=lambda p: p.stat().st_mtime)
     return found[-1] if found else None
+
+
+STILL_RUNNING = "Result: RUNNING"
+
+
+def result_text(job, running, logs=None):
+    """(file name, text) of the job's newest log for its Result box; ("", "") when there is none yet. A log that
+    still says RUNNING while the job is not running was cut short (Stop, or a crash): the box says so."""
+    path = latest_log(job, LOGS if logs is None else logs)
+    if path is None:
+        return "", ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return path.name, f"(could not read {path.name}: {exc})"
+    if not running and STILL_RUNNING in text:
+        text = text.replace(STILL_RUNNING, "Result: STOPPED - the job ended before the talk was over (Stop pressed, "
+                            "or an error: the output below says which). The talk so far:", 1)  # fmt: skip
+    return path.name, text
 
 
 def browser_conflict(job, running):
