@@ -162,7 +162,8 @@ SETTINGS = (
             "the match of every call.", 0.0, 0.95, when=VOICE_ON, step=0.05),
     Setting("VOICE_ANSWERS", "Listening (hey Teto)", "Answer her \"Allow Teto to ...?\" box by saying yes or no", "bool",
             "Only with voice ID, only a lone \"yes\" or \"no\" in your voice while the box is open. A yes to anything "
-            "that could send, delete, pay or install still needs a click (Enter is fine); a no always works.", when=VOICE_ON),
+            "that could send, delete, pay or install still needs a click (Enter and closing a window or app are fine); a no "
+            "always works.", when=VOICE_ON),
     Setting("VOICE_ENGLISH_ONLY", "Listening (hey Teto)", "Ignore Vietnamese speech (only the English \"hey Teto\")", "bool",
             "On: a sentence that sounds like Vietnamese can never wake her or become a command. "
             "logs/voice_gate.log says what was dropped.", when=VOICE_ON),

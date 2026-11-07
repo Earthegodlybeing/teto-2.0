@@ -19,6 +19,20 @@ class ClickTests(unittest.TestCase):
         self.assertEqual(decision.level, policy.ASK)
         self.assertIn("close or delete", decision.reasons[0])
 
+    def test_a_plain_close_may_be_answered_by_voice_but_losing_work_needs_a_click(self):
+        import voice_core
+
+        def question(name):  # worded like control.py asks
+            decision = policy.click_risk(risky=True, ai_pick=False, kind="Button", name=name)
+            self.assertEqual(decision.level, policy.ASK)  # closing still ASKS: only the answer may be spoken
+            return f"click '{name}' ({'; '.join(decision.reasons)})"
+
+        for name in ("Close", "Close Tab", "Exit", "Quit"):  # Dawid 2026-11-07: "close should accept a spoken yes"
+            self.assertIn("closes a window or an app", question(name))
+            self.assertFalse(voice_core.risky_for_voice(question(name)), name)
+        for name in ("Close without saving", "Quit and delete", "Delete", "Sign out", "Discard and close", "Reset"):
+            self.assertTrue(voice_core.risky_for_voice(question(name)), name)
+
     def test_ai_pick_of_a_button_asks_but_a_text_field_does_not(self):
         self.assertEqual(policy.click_risk(risky=False, ai_pick=True, kind="Button").level, "ask")
         self.assertEqual(policy.click_risk(risky=False, ai_pick=True, kind="Edit").level, "auto")

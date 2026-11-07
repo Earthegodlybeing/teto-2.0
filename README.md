@@ -22,7 +22,8 @@ Voice: python setup_voice.py once (builds .venv_voice), then press Voice in the 
 Voice ID: only your voice wakes her. Jobs > Voice and checks > "Teach Teto your voice" (setup_voice_id.py) records a few phrases
 and keeps a voice print (numbers, never sound) in data/voice_id.json; delete it and she forgets.
 Answering her "Allow Teto to ...?" box: with voice ID on, say "yes" or "no" instead of clicking (only a lone word in your voice;
-a yes to anything that could send, delete, pay or install still needs a click (Enter is allowed; config.VOICE_ANSWERS).
+a yes to anything that could send, delete, pay or install still needs a click (Enter and closing a window or app are allowed;
+"close without saving" is not; config.VOICE_ANSWERS).
 Normal apps (Notepad, Blender, games...): guessed clicks and everyday keys (Enter, Ctrl+S/Z/C/V...) do not ask (config.NORMAL_APPS_TRUSTED);
 browsers, messaging/login windows, VS Code and other terminals/system tools, send/delete/pay buttons and typing in non-search fields still ask.
 Microphone: the picker next to the voice status on the Chat page (or Settings > Microphone); a change restarts the listener.

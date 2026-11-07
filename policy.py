@@ -45,6 +45,16 @@ OUTGOING_NAME = re.compile(
 )
 # The address at the very END of the text: the browser route appends the real URL after the page
 # title, and a page can put anything into its own title (even "https://www.instagram.com").
+# A risky click that only CLOSES something (a window, a tab, an app) is worded so a spoken "yes" may answer it (Dawid
+# 2026-11-07: "close should accept a spoken yes"); voice_core.risky_for_voice keeps a click for delete, send, pay...
+# Apps ask before unsaved work is lost; "close without saving" or "discard" is not a plain close.
+CLOSE_ONLY = re.compile(r"\b(?:close|exit|quit)\b", re.IGNORECASE)
+LOSES_WORK = re.compile(
+    r"\b(?:delete|remove|uninstall|shut ?down|restart|sign ?out|log ?out|erase|format|reset|discard)\b"
+    r"|without saving|don'?t save|do not save",
+    re.IGNORECASE,
+)
+CLOSE_REASON = "this closes a window or an app"
 _ADDRESS = re.compile(r"(?:^|\s)https?://([^/\s:?#]+)[^\s]*\s*$", re.IGNORECASE)
 # The browser's address bar counts as a search field, but an ADDRESS typed there opens a site
 # without url_risk() ever seeing it ("go to <site>" is the way that checks the site).
@@ -145,7 +155,8 @@ def click_risk(*, risky, ai_pick, kind, window_title="", name=""):
     """risky: the name sounds destructive. ai_pick: the model chose it, no exact match."""
     reasons = []
     if risky:
-        reasons.append("this can close or delete things")
+        only_closes = bool(name) and CLOSE_ONLY.search(name) and not LOSES_WORK.search(name)
+        reasons.append(CLOSE_REASON if only_closes else "this can close or delete things")
     if kind not in TEXT_KINDS and _outgoing(name):
         reasons.append("this sends, posts or calls")
     if _sensitive(window_title):
