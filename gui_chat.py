@@ -56,6 +56,13 @@ class ChatMixin:
                                      'the sound is understood on this PC and never leaves it.')  # fmt: skip
         self.voice_button.clicked.connect(self.toggle_voice)
         top.addWidget(self.voice_button)
+        self.not_me_button = QPushButton("Not my voice")
+        self.not_me_button.setToolTip("Someone else woke Teto? Press this: she stops, and the voice of the calls of "
+                                      "the last 2 minutes is marked as NOT you, so it is refused from now on. "
+                                      "(Voice ID only. Teaching her your voice again clears the list.)")  # fmt: skip
+        self.not_me_button.setEnabled(False)
+        self.not_me_button.clicked.connect(self.not_my_voice)
+        top.addWidget(self.not_me_button)
         self.speak_button = QPushButton("Speak: on" if config.SPEAK else "Speak: off")
         self.speak_button.setCheckable(True)
         self.speak_button.setChecked(config.SPEAK)

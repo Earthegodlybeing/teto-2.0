@@ -503,12 +503,16 @@ def save_profile(path, vectors, *, model="", now=None):
         "made": now or time.strftime("%Y-%m-%d %H:%M:%S"), "self_scores": [round(s, 3) for s in scores],
         "minimum": pick_minimum(scores), "vector": [round(v, 6) for v in vector],
     }  # fmt: skip
+    _write_profile(path, profile)  # a new voice print starts with no "not me" voices
+    return profile
+
+
+def _write_profile(path, profile):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(profile), encoding="utf-8")
     os.replace(temporary, path)
-    return profile
 
 
 def load_profile(path):
@@ -526,4 +530,37 @@ def load_profile(path):
         profile["minimum"] = float(profile.get("minimum", VOICE_MIN_CEILING))
     except (TypeError, ValueError):
         profile["minimum"] = VOICE_MIN_CEILING
+    others = profile.get("others")
+    profile["others"] = [other for other in (others if isinstance(others, list) else [])
+                         if isinstance(other, list) and len(other) == len(vector)
+                         and all(isinstance(v, (int, float)) for v in other)]  # fmt: skip
+    return profile
+
+
+# -- "That wasn't me" (Dawid 2026-11-07: "sometimes my family still trigger the voice cmd") ----------------------
+# One voice print and one number cannot always tell family members apart: their voices are close to his. So when a
+# call that was not him gets through, the window's "Not my voice" button stores the voice description of that call
+# (numbers only, never sound) next to his voice print. From then on a clip must match HIM better than any stored
+# "not me" voice, by NOT_ME_MARGIN, as well as reach his own minimum. Teaching his voice again starts a new list.
+NOT_ME_MARGIN = 0.05
+NOT_ME_KEEP = 24  # the newest ones; older ones fall off
+
+
+def needed_match(clip, minimum, others):
+    """(the match a clip needs, its match with the closest "not me" voice or None when there are none)."""
+    if not others:
+        return minimum, None
+    closest = max(cosine(clip, other) for other in others)
+    return round(max(minimum, closest + NOT_ME_MARGIN), 3), closest
+
+
+def add_not_me(path, clips, *, keep=NOT_ME_KEEP):
+    """Store voice descriptions that are NOT Dawid in his profile; returns the profile. ValueError without one."""
+    profile = load_profile(path)
+    if profile is None:
+        raise ValueError("there is no voice print yet (Jobs > Teach Teto your voice)")
+    size = len(profile["vector"])
+    others = profile["others"] + [[round(v, 6) for v in _unit(clip)] for clip in clips if clip and len(clip) == size]
+    profile["others"] = others[-keep:]
+    _write_profile(path, profile)
     return profile

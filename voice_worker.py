@@ -10,7 +10,7 @@ its "@voice {json}" lines (voice_core.encode); nothing here ever touches the des
     ... voice_worker.py --enroll data/voice_id.json --speaker-model M  # learn Dawid's voice (setup_voice_id.py does it)
     ... voice_worker.py --voice-id data/voice_id.json --speaker-model M  # only his voice wakes her (the window does it)
 
-Events printed: loading, ready, thinking, wake, listening, command, timeout, ignored, answer, error.
+Events printed: loading, ready, thinking, wake, listening, command, timeout, ignored, answer, not_me, error.
 Privacy: the sound stays on this PC (the model runs locally on the CPU, so the GPU stays free for the chat
 models), only the recognised COMMAND goes to the window, speech that was not meant for Teto is dropped.
 """
@@ -37,12 +37,14 @@ BLOCK = 1024  # samples per block: 64 ms
 class Control:
     """What the window tells the worker over stdin (one word per line): "mute" while Teto talks (so she does not
     hear herself), "unmute" when she is done; "ask" while her "Allow Teto to ...?" box is open (a bare yes or no is
-    listened for), "unask" when it closes. The end of stdin means the window is gone: the worker ends too."""
+    listened for), "unask" when it closes; "notme" when Dawid pressed "Not my voice" (on_not_me() is called).
+    The end of stdin means the window is gone: the worker ends too."""
 
-    def __init__(self):
+    def __init__(self, on_not_me=None):
         self.muted = False
         self.closed = False
         self.asking = False
+        self.on_not_me = on_not_me
 
     def watch(self, stream):
         for line in stream:
@@ -55,7 +57,59 @@ class Control:
                 self.asking = True
             elif word == "unask":
                 self.asking = False
+            elif word == "notme" and self.on_not_me is not None:
+                self.on_not_me()
         self.closed = True
+
+
+class Speaker:
+    """Voice ID: his voice print, the voices marked "not me" (voice_core.needed_match) and the clips that just got
+    through, so "Not my voice" can store the right ones. Thread-safe: the stdin thread calls not_me()."""
+
+    RECENT_SECONDS = 120.0  # "Not my voice" covers the calls and commands accepted in the last two minutes
+    RECENT_MAX = 4
+
+    def __init__(self, embed, vector, minimum, others=(), path=None, clock=time.monotonic):
+        self.embed, self.vector, self.minimum, self.path, self.clock = embed, vector, minimum, path, clock
+        self.others = list(others)
+        self._clip = None  # the voice description of the clip being checked now
+        self._recent = []  # (time, description) of clips that got through
+        self._lock = threading.Lock()
+
+    def begin(self):
+        """A new clip: nothing measured yet."""
+        with self._lock:
+            self._clip = None
+
+    def match(self, pcm):
+        """(how much the clip matches him, the match it needs)."""
+        clip = self.embed(pcm)
+        with self._lock:
+            self._clip = clip
+            needed, _closest = core.needed_match(clip, self.minimum, self.others)
+        return core.cosine(clip, self.vector), needed
+
+    def accepted(self):
+        """The clip just measured got through (a call, a command or an answer)."""
+        with self._lock:
+            if self._clip is not None:
+                self._recent = [*self._recent, (self.clock(), self._clip)][-self.RECENT_MAX:]
+                self._clip = None
+
+    def not_me(self):
+        """Store the clips that got through lately as "not me". (stored now, kept in all). OSError/ValueError."""
+        with self._lock:
+            now = self.clock()
+            clips = [clip for at, clip in self._recent if now - at <= self.RECENT_SECONDS]
+            self._recent = []
+        if not clips:
+            return 0, len(self.others)
+        if self.path is None:
+            raise ValueError("no voice print file to store it in")
+        profile = core.add_not_me(self.path, clips)
+        with self._lock:
+            self.others = profile["others"]
+        return len(clips), len(self.others)
 
 
 def run(blocks, transcribe, emit, *, flow, segmenter, clock=time.monotonic, deaf=DEAF, muted=lambda: False,
@@ -215,9 +269,11 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None,
     """A function bytes -> text, backed by faster-whisper on the CPU (int8).
 
     A sentence that looks like a call for Teto, or that arrives while she waits for a command (transcribe.waiting()
-    says so), must pass voice_core.gate. speaker = (embed, his voice print, the match needed): only his voice passes
-    (voice ID). Without it, english_only (and language "en"): Vietnamese talk never wakes her.
+    says so), must pass voice_core.gate. speaker = a Speaker (or the tuple (embed, his voice print, the match needed)):
+    only his voice passes (voice ID). Without it, english_only (and language "en"): Vietnamese talk never wakes her.
     """
+    if isinstance(speaker, tuple):
+        speaker = Speaker(*speaker)
     import numpy
     from faster_whisper import WhisperModel
 
@@ -233,6 +289,8 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None,
     check_language = english_only and language == "en"
 
     def transcribe(pcm):
+        if speaker is not None:
+            speaker.begin()
         audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
         parts = decode(audio, PROMPT)
         text = " ".join(part.text.strip() for part in parts).strip()
@@ -246,17 +304,18 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None,
 
         voice = None
         if speaker is not None:
-            embed, vector, minimum = speaker
 
             def voice():
-                return core.cosine(embed(pcm), vector), minimum
+                return speaker.match(pcm)
 
         kept, why, detail = core.gate(text, lambda: model.detect_language(audio)[2], logprob, waiting=transcribe.waiting(),
                                       seconds=len(audio) / RATE, confirm=plain, english_only=check_language,
                                       speaker=voice)  # fmt: skip
         if why:
             write_gate_log(gate_log, f"ignored ({why}): {detail}")
-        elif kept and core.find_wake(kept, needs_hey=False) is not None:
+        elif kept and speaker is not None:
+            speaker.accepted()
+        if not why and kept and core.find_wake(kept, needs_hey=False) is not None:
             write_gate_log(gate_log, f"call heard: {kept!r} ({detail})")
         return kept
 
@@ -268,12 +327,12 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None,
         text = " ".join(part.text.strip() for part in decode(audio, None)).strip()
         if core.parse_answer(text) is None:
             return None  # not a yes or a no: nothing worth a line in the log
-        embed, vector, minimum = speaker
-        said, why, detail = core.answer_gate(text, lambda: (core.cosine(embed(pcm), vector), minimum),
-                                             seconds=len(audio) / RATE)  # fmt: skip
+        speaker.begin()
+        said, why, detail = core.answer_gate(text, lambda: speaker.match(pcm), seconds=len(audio) / RATE)
         if why:
             write_gate_log(gate_log, f"answer ignored ({why}): {detail}")
         else:
+            speaker.accepted()
             write_gate_log(gate_log, f"answer {'yes' if said else 'no'} ({detail})")
         return said
 
@@ -339,8 +398,11 @@ def _main(argv):
     parser.add_argument("--count", type=int, default=8, help="how many phrases --enroll asks for")
     args = parser.parse_args(argv)
 
+    printing = threading.Lock()  # the stdin thread emits too ("Not my voice")
+
     def emit(event):
-        print(core.encode(event), flush=True)
+        with printing:
+            print(core.encode(event), flush=True)
 
     try:
         import sounddevice
@@ -382,8 +444,10 @@ def _main(argv):
             if profile is None:
                 raise ValueError("no voice print yet (Jobs > Teach Teto your voice)")
             minimum = args.voice_min if args.voice_min > 0 else profile["minimum"]
-            speaker = (load_speaker(args.speaker_model), profile["vector"], minimum)
-            write_gate_log(args.gate_log, f"voice ID on: a call needs a voice match of {minimum:.2f}")
+            speaker = Speaker(load_speaker(args.speaker_model), profile["vector"], minimum, profile["others"],
+                              args.voice_id)  # fmt: skip
+            others = f"; {len(profile['others'])} voices marked \"not me\"" if profile["others"] else ""
+            write_gate_log(args.gate_log, f"voice ID on: a call needs a voice match of {minimum:.2f}{others}")
         except (ImportError, ValueError, OSError, RuntimeError) as exc:
             write_gate_log(args.gate_log, f"voice ID off: {exc}")
     try:
@@ -407,7 +471,19 @@ def _main(argv):
     if hasattr(transcribe, "waiting"):
         transcribe.waiting = lambda: flow.waiting
     segmenter = core.Segmenter(RATE, min_level=args.level)
-    control = Control()
+    def not_me():
+        if speaker is None:
+            emit({"event": "not_me", "stored": 0, "kept": 0, "error": "voice ID is off"})
+            return
+        try:
+            stored, kept = speaker.not_me()
+        except (OSError, ValueError) as exc:
+            emit({"event": "not_me", "stored": 0, "kept": 0, "error": str(exc)})
+            return
+        write_gate_log(args.gate_log, f"not me: {stored} clip(s) stored, {kept} voices marked \"not me\" in all")
+        emit({"event": "not_me", "stored": stored, "kept": kept})
+
+    control = Control(on_not_me=not_me)
     if args.control:
         threading.Thread(target=control.watch, args=(sys.stdin,), daemon=True).start()
     try:

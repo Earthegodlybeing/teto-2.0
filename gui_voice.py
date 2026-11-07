@@ -72,6 +72,7 @@ class VoiceMixin:
     def _voice_off(self):
         self.voice_button.setChecked(False)
         self.voice_button.setText("Voice: off")
+        self.not_me_button.setEnabled(False)
         self.voice_state.setText("")
         self._hearing = False
         self._voice_answers = False
@@ -102,8 +103,10 @@ class VoiceMixin:
             self.voice_state.setText(self.READY_TEXT)
             self.add_line(f"(voice on - microphone: {event.get('device', '?')}. Say \"hey Teto\", then a command; "
                           "\"stop\" ends what she is doing.)", "note")  # fmt: skip
+            self.not_me_button.setEnabled(bool(event.get("voice_id")))
             if event.get("voice_id"):
-                self.add_line("(voice ID on: only your voice wakes her)", "note")
+                self.add_line('(voice ID on: only your voice wakes her; someone else got through? press "Not my '
+                              'voice")', "note")  # fmt: skip
             self._voice_answers = bool(event.get("answers"))
             if self._voice_answers:
                 self.add_line('(you can answer her "Allow Teto to ...?" box by saying yes or no)', "note")
@@ -124,9 +127,42 @@ class VoiceMixin:
             self.voice_state.setText(self.READY_TEXT)
         elif kind == "answer":
             self.voice_answer(bool(event.get("yes")))
+        elif kind == "not_me":
+            self.not_me_done(event)
         elif kind == "error":
             self._voice_off()
             self.add_line(f"[error] voice: {event.get('message', 'unknown problem')}")
+
+    # -- "Not my voice" (Dawid 2026-11-07: "sometimes my family still trigger the voice cmd") ------------------
+    NOT_ME_QUESTION = ("Did someone else just wake Teto?\n\nShe stops what she is doing, and the voice of the calls "
+                       "that got through in the last 2 minutes is marked as NOT you: that voice is refused from now "
+                       "on.\n\nOnly press Yes if it really was not you (if it was you, your own calls would be "
+                       "refused; teaching her your voice again on the Jobs page clears the list).")  # fmt: skip
+
+    def not_my_voice(self, *_, confirm=None):
+        """The button: stop her and tell the listener to store the last calls' voice as "not me"."""
+        confirm = confirm or (lambda text: ask_yes_no(self, "Not my voice", text))
+        if not (self.voice_button.isChecked() and self.not_me_button.isEnabled()):
+            self.add_line("(Not my voice works while she listens with voice ID on)", "note")
+            return False
+        if not confirm(self.NOT_ME_QUESTION):
+            return False
+        self.engine.stop()  # whatever that voice asked for
+        self._stop_speech()
+        if not self.voice.send("notme"):
+            self.add_line("(the listener is not running, so nothing was marked)", "note")
+            return False
+        return True
+
+    def not_me_done(self, event):
+        if event.get("error"):
+            self.add_line(f"(Not my voice: nothing was marked: {event['error']})", "note")
+        elif not event.get("stored"):
+            self.add_line("(Not my voice: no voice call got through in the last 2 minutes, so nothing was marked)",
+                          "note")  # fmt: skip
+        else:
+            self.add_line(f"(learned: that voice is not you - {event['stored']} call(s) stored, {event.get('kept', 0)} "
+                          "\"not me\" voices in all; Teto refuses voices like it from now on)", "note")  # fmt: skip
 
     def restart_voice(self):
         """Voice off and on again, with the settings in config now (a new microphone, a new speech model)."""

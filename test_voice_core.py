@@ -405,11 +405,52 @@ class VoiceIdTests(unittest.TestCase):
             self.assertEqual(loaded["samples"], 4)
             self.assertEqual(loaded["minimum"], made["minimum"])
             self.assertEqual(len(loaded["vector"]), 32)
-            self.assertEqual(set(loaded), {"kind", "version", "model", "samples", "made", "self_scores", "minimum",
-                                           "vector"})  # fmt: skip
+            self.assertEqual(set(made), {"kind", "version", "model", "samples", "made", "self_scores", "minimum",
+                                         "vector"})  # fmt: skip
+            self.assertEqual(set(loaded), {*made, "others"})  # loading adds the "not me" voices: none yet
+            self.assertEqual(loaded["others"], [])
             path.write_text('{"kind": "other"}', encoding="utf-8")
             self.assertIsNone(vc.load_profile(path))
         self.assertIsNone(vc.load_profile("/no/such/file.json"))
+
+
+class NotMeTests(unittest.TestCase):
+    """Dawid 2026-11-07: "sometimes my family still trigger the voice cmd"."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "voice_id.json"
+        self.him = [math.sin(i) for i in range(32)]
+        vc.save_profile(self.path, [[v + 0.01 * k for v in self.him] for k in range(4)])
+
+    def test_with_no_not_me_voices_his_minimum_is_all_a_clip_needs(self):
+        self.assertEqual(vc.needed_match(self.him, 0.55, []), (0.55, None))
+
+    def test_a_clip_close_to_a_stored_family_voice_needs_more_than_that(self):
+        family = [math.sin(i) + 0.6 * math.cos(3 * i) for i in range(32)]
+        profile = vc.add_not_me(self.path, [family])
+        self.assertEqual(len(profile["others"]), 1)
+        loaded = vc.load_profile(self.path)
+        print_ = loaded["vector"]
+        clip = [v + 0.05 * math.cos(5 * i) for i, v in enumerate(family)]  # the family member again
+        needed, closest = vc.needed_match(clip, 0.55, loaded["others"])
+        self.assertGreater(closest, 0.9)
+        self.assertLess(vc.cosine(clip, print_), needed)  # similar to him, but closer to the family voice: refused
+        needed, closest = vc.needed_match(self.him, 0.55, loaded["others"])
+        self.assertGreaterEqual(vc.cosine(self.him, print_), needed)  # he still passes
+
+    def test_only_the_newest_are_kept_bad_entries_are_skipped_and_a_new_voice_print_starts_fresh(self):
+        clips = [[math.cos(i * k) for i in range(32)] for k in range(1, 6)]
+        profile = vc.add_not_me(self.path, [*clips, [1.0, 2.0], []], keep=3)
+        self.assertEqual(len(profile["others"]), 3)
+        self.assertEqual(len(vc.load_profile(self.path)["others"]), 3)
+        vc.save_profile(self.path, [self.him, [v * 1.01 for v in self.him]])
+        self.assertEqual(vc.load_profile(self.path)["others"], [])
+
+    def test_no_voice_print_no_not_me(self):
+        with self.assertRaises(ValueError):
+            vc.add_not_me(self.path.with_name("missing.json"), [self.him])
 
 
 class AnswerTests(unittest.TestCase):

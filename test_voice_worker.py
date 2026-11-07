@@ -399,6 +399,62 @@ class AnswerTranscriberTests(unittest.TestCase):
         self.assertIsNone(transcribe.answer(self.PCM))
 
 
+@unittest.skipIf(_numpy is None, "numpy is not installed")
+class NotMeTranscriberTests(unittest.TestCase):
+    """"Not my voice": the calls that just got through are stored, and the same voice is refused afterwards."""
+
+    Part = TranscriberGateTests.Part
+    make = TranscriberGateTests.make
+    PCM = TranscriberGateTests.PCM
+
+    def speaker(self, clips, now):
+        import tempfile
+        from pathlib import Path
+
+        import voice_core
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "voice_id.json"
+        voice_core.save_profile(path, [[1.0, 0.0] + [0.0] * 14, [0.99, 0.05] + [0.0] * 14])
+        profile = voice_core.load_profile(path)
+        return worker.Speaker(lambda pcm: clips[0], profile["vector"], 0.55, profile["others"], path,
+                              clock=lambda: now[0]), path  # fmt: skip
+
+    def test_a_family_call_that_got_through_is_refused_after_not_my_voice(self):
+        import voice_core
+
+        family = [0.8, 0.6] + [0.0] * 14  # 0.8 like him: passes his 0.55
+        clips, now = [family], [100.0]
+        speaker, path = self.speaker(clips, now)
+        transcribe, _, log = self.make("Hey Teto open the door", [("en", 0.99)], speaker=speaker)
+        self.assertEqual(transcribe(self.PCM), "Hey Teto open the door")
+        self.assertEqual(speaker.not_me(), (1, 1))
+        self.assertEqual(len(voice_core.load_profile(path)["others"]), 1)
+        self.assertEqual(transcribe(self.PCM), "")  # the same voice again: refused now
+        self.assertIn("ignored (not your voice): voice 0.81 (needs 1.05)", log.read_text(encoding="utf-8"))
+        clips[0] = [1.0, 0.02] + [0.0] * 14  # Dawid
+        self.assertEqual(transcribe(self.PCM), "Hey Teto open the door")
+
+    def test_only_recent_accepted_clips_are_stored_and_a_refused_one_never(self):
+        clips, now = [[0.0, 1.0] + [0.0] * 14], [100.0]  # not him at all: refused
+        speaker, _ = self.speaker(clips, now)
+        transcribe, _, _ = self.make("Hey Teto open the door", [("en", 0.99)], speaker=speaker)
+        self.assertEqual(transcribe(self.PCM), "")
+        self.assertEqual(speaker.not_me(), (0, 0))  # nothing got through: nothing to store
+        clips[0] = [1.0, 0.0] + [0.0] * 14
+        transcribe(self.PCM)
+        now[0] += 500  # pressed much later: that call is too old to be the one he means
+        self.assertEqual(speaker.not_me(), (0, 0))
+
+    def test_the_notme_line_calls_back(self):
+        called = []
+        control = worker.Control(on_not_me=lambda: called.append(True))
+        control.watch(["notme\n", "NOTME \n"])
+        self.assertEqual(called, [True, True])
+        worker.Control().watch(["notme\n"])  # no callback: ignored
+
+
 class AskControlTests(unittest.TestCase):
     def test_ask_and_unask_lines_are_followed(self):
         control = worker.Control()

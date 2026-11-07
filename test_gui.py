@@ -606,6 +606,29 @@ class VoiceTests(unittest.TestCase):
     def text(self, window):
         return window.log_text()
 
+    def test_not_my_voice_asks_stops_her_and_tells_the_listener(self):  # Dawid 2026-11-07: family woke her
+        window, engine, voice = self.make()
+        self.assertFalse(window.not_me_button.isEnabled())  # not listening
+        window.voice_button.click()
+        window.on_event("voice", {"event": "ready", "device": "Razer Seiren"})
+        self.assertFalse(window.not_me_button.isEnabled())  # listening, but no voice ID: nothing to learn from
+        window.on_event("voice", {"event": "ready", "device": "Razer Seiren", "voice_id": True})
+        self.assertTrue(window.not_me_button.isEnabled())
+        asked = []
+        self.assertFalse(window.not_my_voice(confirm=lambda q: asked.append(q) or False))
+        self.assertIn("refused from now on", asked[0])
+        self.assertNotIn("notme", voice.sent)  # No: nothing happens
+        self.assertTrue(window.not_my_voice(confirm=lambda q: True))
+        self.assertEqual(voice.sent[-1], "notme")
+        self.assertGreaterEqual(engine.stopped, 1)
+        window.on_event("voice", {"event": "not_me", "stored": 2, "kept": 3})
+        self.assertIn("learned: that voice is not you - 2 call(s) stored, 3", self.text(window))
+        window.on_event("voice", {"event": "not_me", "stored": 0, "kept": 3})
+        self.assertIn("no voice call got through in the last 2 minutes", self.text(window))
+        window.voice_button.click()  # off
+        self.assertFalse(window.not_me_button.isEnabled())
+        self.assertFalse(window.not_my_voice(confirm=lambda q: True))
+
     def test_the_button_starts_the_listener_and_ready_turns_it_on(self):
         window, _, voice = self.make()
         window.voice_button.click()
