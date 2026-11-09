@@ -41,6 +41,7 @@ def _open(req, timeout):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+THINK_EFFORT = "medium"  # what "think" asks for; LM Studio refused "on" with 400 Bad Request (probe 2026-11-09)
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
@@ -192,6 +193,7 @@ def chat(
     json_schema=None,
     timeout=None,
     usage=None,
+    think=None,
 ):
     """Send a chat request and return the answer text.
 
@@ -201,6 +203,9 @@ def chat(
     json_schema: dict; forces structured JSON output (use temperature ~0.2)
     usage:       an empty dict to fill with what the server reports: prompt_tokens and
                  completion_tokens (when it says), and seconds = how long the request itself took
+    think:       True = the model thinks first for THIS request, False = it does not, None = the model's own setting
+                 in LM Studio. Sent as reasoning_effort ("medium" / "none"): tested on LM Studio 0.4.27 with new
+                 Teto (Gemma 4) on 2026-11-09; the thinking comes back apart from the answer and is not shown.
     Raises LLMError on any failure; never returns error text as an answer.
     """
     try:
@@ -230,6 +235,8 @@ def chat(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if think is not None:
+        payload["reasoning_effort"] = THINK_EFFORT if think else "none"
     if json_schema is not None:
         payload["response_format"] = {
             "type": "json_schema",

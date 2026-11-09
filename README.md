@@ -16,7 +16,8 @@ Teto's screen: she sees, clicks and types only on screen 2 (config.WORK_SCREEN, 
 apps she opens go there. Your main screen stays yours.
 Chat: just talk. Control: "open notepad", "in opera, search youtube for lo-fi", or /agent <goal>.
 Browser tasks run in the separate "Teto browser" (tools/make_teto_browser_shortcut.ps1).
-Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /do, /agent, /models, /reset, and the instant ones that need no
+Commands: /mode default|teto|miku|neru (who answers chat), /teto /miku /neru, /do, /agent, /models, /reset, /think on|off
+(Teto thinks before she answers: the Think button), and the instant ones that need no
 model: /calc /time /remember /recall /memories /forget /fix /find /read /tools. Stop: Ctrl+Alt+Q.
 Voice: python setup_voice.py once (builds .venv_voice), then press Voice in the window and say "hey Teto" + a command.
 Voice ID: only your voice wakes her. Jobs > Teto herself > "Teach Teto your voice" (setup_voice_id.py) records a few phrases

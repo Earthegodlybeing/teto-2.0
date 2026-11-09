@@ -196,6 +196,14 @@ class LLMTests(unittest.TestCase):
             self.assertEqual(llm.chat([{"role": "user", "content": "hi"}], model="teto", usage=usage), "hello")
             self.assertEqual(list(usage), ["seconds"])
 
+    def test_think_is_sent_as_reasoning_effort_only_when_asked(self):
+        llm.chat([{"role": "user", "content": "hi"}], model="teto")
+        self.assertNotIn("reasoning_effort", Handler.seen[-1])  # the model's own setting in LM Studio
+        llm.chat([{"role": "user", "content": "hi"}], model="teto", think=True)
+        self.assertEqual(Handler.seen[-1]["reasoning_effort"], "medium")
+        llm.chat([{"role": "user", "content": "hi"}], model="teto", think=False)
+        self.assertEqual(Handler.seen[-1]["reasoning_effort"], "none")
+
     def test_images_attach_to_last_user_message(self):
         llm.chat([{"role": "user", "content": "look"}], model="miku", images=["QUJD"])
         content = Handler.seen[0]["messages"][-1]["content"]

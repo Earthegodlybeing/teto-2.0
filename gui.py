@@ -51,6 +51,7 @@ import chain
 import chatterbox_client
 import config
 import control
+import episodes
 import gui_core
 import gui_home
 import gui_icons
@@ -421,6 +422,7 @@ class MainWindow(
             button.setChecked(True)
         if state["persona"] in VOICES:
             self._show_voice(state["persona"], self.mode_now)
+        self.show_think()  # /think typed in the box changes the button too
         if state["status"] is not None:
             self.status.setText(f"Loaded model: {state['status']}")
         self.refresh_mood()
@@ -485,6 +487,8 @@ def build_engine(emit, *, live):
         memory=store,
         tools=toolbox.build_registry(store),
         stack=stack,
+        chatlog=episodes.ChatLog() if store is not None else None,  # the chat survives a restart (episodes.py)
+        chat=model_manager.chat,
     )
     session.use_default_mode()  # Teto answers chat from the start (config.CHAT_MODE)
     engine = gui_core.Engine(

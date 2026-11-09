@@ -161,10 +161,6 @@ class AutomaticNotesTests(unittest.TestCase):
         self.assertEqual(self.store.count(), 3 + 160)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ExpiryTests(unittest.TestCase):
     def setUp(self):
         self.store = memory.MemoryStore(":memory:")
@@ -230,3 +226,39 @@ class ExpiryTests(unittest.TestCase):
         again = memory.MemoryStore(path)  # opening it a second time does not fail either
         self.addCleanup(again.close)
         self.assertEqual(again.count(), 0)
+
+
+class EpisodeKindTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = memory.MemoryStore(Path(folder.name) / "memory.sqlite3")
+        self.addCleanup(self.store.close)
+
+    def test_an_episode_is_kept_and_says_when_it_happened(self):
+        number, _ = self.store.add("Talked about Minecraft lag; Teto suggested Chunky", "episode", source="chat")
+        kept = self.store.get(number)
+        now = datetime.fromisoformat(kept.created) + timedelta(days=1)
+        self.assertEqual(kept.line(now=now),
+                         f"#{number} Earlier chat (yesterday): Talked about Minecraft lag; Teto suggested Chunky")
+        note, _ = self.store.add("Dawid likes short answers", "preference")
+        self.assertIn("(preference, saved", self.store.get(note).line())  # other kinds keep their old line
+
+    def test_episodes_are_not_trimmed_or_expired_with_the_automatic_notes(self):
+        self.store.add("Talked about school", "episode", source="chat")
+        self.store.prune(memory.AUTO_KINDS, 0)
+        later = datetime.now(UTC) + timedelta(days=400)
+        self.assertEqual(self.store.expire(memory.AUTO_KINDS, 14, now=later), [])
+        self.assertEqual([m.kind for m in self.store.all()], ["episode"])
+
+    def test_when_reads_like_speech(self):
+        now = datetime(2026, 11, 9, 18, 0, tzinfo=UTC)
+        self.assertEqual(memory.when("2026-11-09T09:00:00+00:00", now), "earlier today")
+        self.assertEqual(memory.when("2026-11-08T12:00:00+00:00", now), "yesterday")
+        self.assertIn("3 days ago", memory.when("2026-11-06T12:00:00+00:00", now))
+        self.assertTrue(memory.when("2026-10-01T12:00:00+00:00", now).startswith("on "))
+        self.assertEqual(memory.when("not a date", now), "some time ago")
+
+
+if __name__ == "__main__":
+    unittest.main()

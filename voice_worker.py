@@ -294,6 +294,10 @@ def load_transcriber(model_name, language, *, english_only=False, gate_log=None,
         audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
         parts = decode(audio, PROMPT)
         text = " ".join(part.text.strip() for part in parts).strip()
+        made_up = core.invented(text, len(audio) / RATE)
+        if made_up:  # noise turned into words: never a call or a command (Dawid 2026-11-09)
+            write_gate_log(gate_log, f"ignored (made up by the speech model): {made_up}")
+            return ""
         if not check_language and speaker is None:
             return text
         letters = sum(len(part.text) for part in parts)

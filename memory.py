@@ -32,6 +32,7 @@ DEFAULT_PATH = Path(__file__).parent / "data" / "memory.sqlite3"
 MAX_TEXT = 500  # one memory is a fact or a note, not a document
 KINDS = ("note", "fact", "preference", "decision")  # what a person can ask to keep
 AUTO_KINDS = ("chat", "job", "social")  # what Teto files by herself (automemory.py)
+EPISODE_KINDS = ("episode",)  # one-line summaries of earlier chats (episodes.py): kept apart, never trimmed with the above
 
 # Never stored, whatever the wording: it would sit in a plain file and be sent to the model.
 _SECRET = re.compile(
@@ -68,8 +69,28 @@ class Memory:
     def is_auto(self):
         return self.kind in AUTO_KINDS
 
-    def line(self):
+    def line(self, now=None):
+        if self.kind == "episode":
+            return f"#{self.id} Earlier chat ({when(self.created, now)}): {self.text}"
         return f"#{self.id} {self.text} ({self.kind}, saved {self.created[:10]})"
+
+
+def when(created, now=None):
+    """When a memory was made, the way you say it: "earlier today", "yesterday", "3 days ago", "on Mon 2 Nov".
+    created is the stored ISO time (UTC); it is told in local time. now is for tests (an aware datetime)."""
+    try:
+        then = datetime.fromisoformat(created).astimezone()
+    except (TypeError, ValueError):
+        return "some time ago"
+    now = (now or datetime.now(UTC)).astimezone()
+    days = (now.date() - then.date()).days
+    if days <= 0:
+        return "earlier today"
+    if days == 1:
+        return "yesterday"
+    if days < 7:
+        return f"{days} days ago, {then:%a} {then.day} {then:%b}"
+    return f"on {then:%a} {then.day} {then:%b %Y}"
 
 
 def is_secret(text):
@@ -133,7 +154,7 @@ class MemoryStore:
             raise MemoryProblem("there is nothing to remember")
         if len(text) > MAX_TEXT:
             raise MemoryProblem(f"that is too long for one memory ({len(text)} characters, max {MAX_TEXT})")
-        if kind not in KINDS and kind not in AUTO_KINDS:
+        if kind not in KINDS and kind not in AUTO_KINDS and kind not in EPISODE_KINDS:
             raise MemoryProblem(f"kind must be one of {', '.join(KINDS)}")
         if is_secret(text):
             raise MemoryProblem(

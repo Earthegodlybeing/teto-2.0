@@ -70,6 +70,14 @@ class ChatMixin:
                                      "until then a plain Windows voice). The microphone is muted while she talks.")  # fmt: skip
         self.speak_button.clicked.connect(self.toggle_speak)
         top.addWidget(self.speak_button)
+        self.think_button = QPushButton("Think: off")
+        self.think_button.setObjectName("think_button")
+        self.think_button.setCheckable(True)
+        self.think_button.setToolTip("Teto thinks before each chat answer: better on hard questions (maths, plans, "
+                                     "tricky code), but slower, often 10-60 s more. Only the answer is shown. "
+                                     "Typing /think on or /think off does the same.")  # fmt: skip
+        self.think_button.clicked.connect(self.toggle_think)
+        top.addWidget(self.think_button)
         self.copy_button = QPushButton("Copy log")
         self.copy_button.setToolTip("Copy the whole conversation as text (for a bug report)")
         self.copy_button.clicked.connect(self.copy_log)
@@ -185,6 +193,22 @@ class ChatMixin:
             return
         self.add_line(f"You > {text}", "you")
         self.prompt.clear()
+
+    def toggle_think(self, checked):
+        """The Think button: Teto thinks before her chat answers, or not (from her next message on)."""
+        session = getattr(self.engine, "session", None)
+        if session is None or not hasattr(session, "set_think"):
+            self.add_line("(thinking cannot be switched here)", "note")
+        else:
+            for line in session.set_think(bool(checked)):
+                self.add_line(line, "note")
+        self.show_think()
+
+    def show_think(self):
+        """The button follows the session (also after /think typed in the box)."""
+        on = bool(getattr(getattr(self.engine, "session", None), "think", False))
+        self.think_button.setChecked(on)
+        self.think_button.setText("Think: on" if on else "Think: off")
 
     def choose_mode(self, mode):
         """Pick who answers chat: one voice for everything (Teto at the start), or auto (the router decides)."""

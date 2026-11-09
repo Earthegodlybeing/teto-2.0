@@ -453,6 +453,28 @@ class NotMeTests(unittest.TestCase):
             vc.add_not_me(self.path.with_name("missing.json"), [self.him])
 
 
+class MadeUpLineTests(unittest.TestCase):
+    """Lines the speech model invents out of noise (Dawid 2026-11-09)."""
+
+    def test_real_sentences_pass(self):
+        for text, seconds in (("Hey Teto, open notepad", 2.5), ("hey teto hey teto", 2.0), ("so then he said no", 2.0),
+                              ("Chào bạn, hôm nay thế nào", 2.5), ("Teto, search YouTube for lo-fi", 3.0), ("", 1.0)):
+            self.assertEqual(vc.invented(text, seconds), "", text)
+
+    def test_more_words_than_the_clip_can_hold(self):
+        why = vc.invented("the quick brown fox jumps over the lazy dog and runs away fast today", 1.2)
+        self.assertIn("more than anyone can say", why)
+        self.assertEqual(vc.invented("the quick brown fox jumps over the lazy dog and runs away fast today", None), "")
+
+    def test_one_word_over_and_over(self):
+        self.assertIn("5 times in a row", vc.invented("you you you you you", 3.0))
+        self.assertIn("in a row", vc.invented("thank thank thank thank thank you", 3.0))
+
+    def test_a_short_loop(self):
+        self.assertIn("looping", vc.invented("hey teto hey teto hey teto hey teto", 4.0))
+        self.assertIn("looping", vc.invented("la di la di la di la di", 4.0))
+
+
 class AnswerTests(unittest.TestCase):
     """Dawid 2026-10-26: "i'm tired of clicking yes, can i say yes instead?" - a lone yes / no in his voice."""
 

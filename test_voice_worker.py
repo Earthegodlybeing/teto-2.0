@@ -216,7 +216,7 @@ class TranscriberGateTests(unittest.TestCase):
             transcribe = worker.load_transcriber("base", "en", english_only=english_only, gate_log=log, speaker=speaker)
         return transcribe, asked, log
 
-    PCM = b"\x00\x01" * 1600
+    PCM = b"\x00\x01" * 24000  # 1.5 s: a real clip (0.1 s made every sentence "too many words a second")
 
     def test_a_vietnamese_call_is_dropped_and_logged_without_its_words(self):
         transcribe, asked, log = self.make("Hey Teto open the door", [("vi", 0.92), ("en", 0.03)])
@@ -241,6 +241,14 @@ class TranscriberGateTests(unittest.TestCase):
         self.assertEqual(transcribe(self.PCM), "mở cửa ra")  # not waiting: not a call, passes (the flow ignores it)
         transcribe.waiting = lambda: True
         self.assertEqual(transcribe(self.PCM), "")
+
+    def test_a_made_up_line_is_dropped_and_logged_without_its_words(self):
+        transcribe, asked, log = self.make("you you you you you you", [("en", 0.95)], english_only=False)
+        self.assertEqual(transcribe(self.PCM), "")
+        self.assertEqual(asked, [])  # dropped before any language guess
+        line = log.read_text(encoding="utf-8")
+        self.assertIn("ignored (made up by the speech model): one word 6 times in a row", line)
+        self.assertNotIn("you you", line)
 
     def test_off_returns_the_words_as_they_were_heard(self):
         transcribe, asked, _ = self.make("Hey Teto open the door", [("vi", 0.92), ("en", 0.03)], english_only=False)

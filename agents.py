@@ -15,6 +15,8 @@ from pathlib import Path
 import llm
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
+THINK_MAX_TOKENS = 4096  # thinking and the answer share this budget (a hard question can think 2000+ tokens)
+THINK_TIMEOUT = 600  # seconds: new Teto writes ~15 tokens a second, so a long think takes minutes
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,7 @@ class Agent:
             self.system_prompt += "\n\n" + profile.read_text(encoding="utf-8-sig").strip()
         self.history = []
 
-    def say(self, user_text, images=None, context=None, memory=None):
+    def say(self, user_text, images=None, context=None, memory=None, think=False):
         """Send one user message and return the reply. Raises llm.LLMError on failure.
 
         context is a short factual note (for example what the desktop helper just did).
@@ -67,6 +69,7 @@ class Agent:
         memory is long-term memory found for this message (memory.py): added to the system prompt
         for THIS call only, never to the history, so the history stays the real conversation.
         One system message, not two: some chat templates (Gemma) accept only one.
+        think: the model thinks before it answers (the Think button; llm.chat's think). Only the answer is kept.
         """
         user_text = user_text.strip()
         if not user_text:
@@ -78,12 +81,16 @@ class Agent:
             *self.history,
             {"role": "user", "content": content},
         ]
+        extra = {}
+        if think:
+            extra = {"think": True, "timeout": THINK_TIMEOUT}
         reply = (self._chat or llm.chat)(
             messages,
             model=self.persona.model,
             images=images,
             temperature=self.persona.temperature,
-            max_tokens=self.persona.max_tokens,
+            max_tokens=max(self.persona.max_tokens, THINK_MAX_TOKENS) if think else self.persona.max_tokens,
+            **extra,
         )
         # Commit to history only after success; images are never stored.
         self.history += [

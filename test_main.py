@@ -532,5 +532,106 @@ class ChatModeTests(unittest.TestCase):
         self.assertEqual(session.chat_mode, "miku")
 
 
+class ThinkTests(unittest.TestCase):
+    class ThinkingAgent(FakeAgent):
+        def say(self, text, context=None, memory=None, think=False):
+            self.thought = think
+            return super().say(text, context=context, memory=memory)
+
+    def make(self):
+        created = {}
+
+        def make_agent(name):
+            created[name] = self.ThinkingAgent(name)
+            return created[name]
+
+        return Session(FakeController(), make_agent), created
+
+    def test_think_command_switches_it_and_teto_thinks(self):
+        session, created = self.make()
+        self.assertIn("thinking: on", session.handle("/think on")[0])
+        session.handle("hi")
+        self.assertIs(created["teto"].thought, True)
+        self.assertIn("thinking: off", session.handle("/think")[0])  # a bare /think flips it
+        session.handle("hi again")
+        self.assertIs(created["teto"].thought, False)
+        self.assertIn("usage", session.handle("/think maybe")[0])
+
+    def test_miku_never_gets_asked_to_think(self):
+        session, created = self.make()
+        session.set_think(True)
+        session.set_chat_mode("miku")
+        session.handle("hello")
+        self.assertIs(created["miku"].thought, False)
+
+
+class SavedChatTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        import agents
+        import episodes
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.store = memory.MemoryStore(self.folder / "memory.sqlite3")
+        self.addCleanup(self.store.close)
+        self.episodes = episodes
+        self.replies = []
+
+        def chat(messages, **kwargs):
+            if "Sum it up" in messages[0]["content"]:
+                return "Talked about questions and answers."
+            self.replies.append(messages)
+            return f"answer {len(self.replies)}"
+
+        self.chat = chat
+        self.make_agent = lambda name: agents.get_agent(name, chat=chat)
+        self.queued = []
+
+    def session(self):
+        log = self.episodes.ChatLog(self.folder / "chat.json")
+        return Session(FakeController(), self.make_agent, memory=self.store, chatlog=log, chat=self.chat,
+                       background=self.queued.append)
+
+    def test_the_chat_is_back_after_a_restart(self):
+        first = self.session()
+        first.handle("my dog is called Biscuit")
+        second = self.session()
+        second.handle("what is my dog called?")
+        sent = [m["content"] for m in self.replies[-1][1:]]
+        self.assertEqual(sent[:2], ["my dog is called Biscuit", "answer 1"])
+
+    def test_old_talk_becomes_an_episode_without_holding_up_the_reply(self):
+        session = self.session()
+        for number in range(12 + 6):  # 12 exchanges fill the history, 6 more scroll out
+            session.handle(f"message number {number}")
+        def episodes():
+            return [m.text for m in self.store.all() if m.kind == "episode"]
+
+        self.assertEqual(episodes(), [])  # the summary did not run inside the reply
+        self.assertTrue(self.queued)
+        self.queued[0]()
+        self.assertEqual(episodes(), ["Talked about questions and answers."])
+
+    def test_a_question_about_before_brings_the_episodes_into_the_prompt(self):
+        self.store.add("Talked about Minecraft server lag", "episode", source="chat")
+        session = self.session()
+        lines = session.handle("what did we talk about yesterday?")
+        self.assertTrue(any(line.startswith("(using memory #") for line in lines))
+        system = self.replies[-1][0]["content"]
+        self.assertIn("Earlier chat (earlier today): Talked about Minecraft server lag", system)
+
+    def test_reset_clears_the_chat_but_keeps_it_for_an_episode(self):
+        session = self.session()
+        session.handle("hello")
+        session.handle("/reset")
+        self.assertEqual(self.session()._agent("teto").history, [])
+        log = self.episodes.ChatLog(self.folder / "chat.json")
+        self.assertEqual(len(log.waiting("teto", at_least=1)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

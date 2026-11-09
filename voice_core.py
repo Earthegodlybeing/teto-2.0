@@ -10,6 +10,7 @@ separate voice venv, and the tests can run it with made-up text and synthetic so
   voice ID             cosine / make_profile / load_profile / save_profile: Dawid's voice print (data/voice_id.json)
   is_stop(text)        "stop" / "cancel" / "never mind": ends what Teto is doing, without asking a model
   is_noise(text)       what a speech model invents out of silence ("Thank you.", "..."): ignored
+  invented(text, s)    a line the speech model made up (too many words for the clip, one word looping): dropped
   WakeFlow             hear(text) -> events: wake, command, listening, timeout. "Hey Teto" alone opens a short
                        window (WAIT seconds) for the next sentence; "hey Teto open notepad" is one go
   Segmenter            cuts a stream of microphone samples into utterances (adaptive silence detection)
@@ -22,6 +23,7 @@ missed or heard as "hey Tito"; the spellings below are the ones the model tends 
 """
 import array
 import collections
+import itertools
 import json
 import math
 import os
@@ -238,6 +240,33 @@ def is_stop(text):
 def is_noise(text):
     words = _words(text)
     return not words or " ".join(words) in _NOISE
+
+
+# -- lines the speech model made up (Dawid 2026-11-09; the checks come from Capri AI, MIT, github.com/1ly4s0/capri-ai) --
+# On noise, a TV or a room full of talk, whisper sometimes writes text nobody said: more words than fit in the clip,
+# one word over and over, or the same few words looping. Such a line is dropped before it can wake Teto or run.
+MAX_WORDS_PER_SECOND = 6.5  # fast speech is 3-5 words a second; the clip also holds ~1.2 s of quiet around them
+MAX_SAME_IN_A_ROW = 5
+LOOP_MIN_WORDS = 6
+LOOP_MAX_VARIETY = 0.3  # different words / all words: a loop of two or three words over and over
+
+
+def invented(text, seconds=None):
+    """Why the line looks made up by the speech model ("" when it looks real). Any alphabet counts as words."""
+    words = re.findall(r"[\w']+", (text or "").lower())
+    if not words:
+        return ""
+    if seconds is not None and len(words) / max(seconds, 0.3) > MAX_WORDS_PER_SECOND:
+        return f"{len(words)} words in {seconds:.1f} s, more than anyone can say"
+    run = longest = 1
+    for first, second in itertools.pairwise(words):
+        run = run + 1 if first == second else 1
+        longest = max(longest, run)
+    if longest >= MAX_SAME_IN_A_ROW:
+        return f"one word {longest} times in a row"
+    if len(words) >= LOOP_MIN_WORDS and len(set(words)) / len(words) < LOOP_MAX_VARIETY:
+        return f"{len(set(words))} different words looping ({len(words)} words)"
+    return ""
 
 
 class WakeFlow:

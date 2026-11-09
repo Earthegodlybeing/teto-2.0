@@ -862,6 +862,40 @@ class SpeakTests(unittest.TestCase):
 
 
 @unittest.skipIf(gui is None, "PySide6 is not installed")
+@unittest.skipIf(gui is None, "PySide6 is not installed")
+class ThinkButtonTests(unittest.TestCase):
+    """The Think button: Teto thinks before her chat answers."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self):
+        from main import Session
+
+        session = Session(None, lambda name: None)
+        window = gui.MainWindow(FakeEngine(session=session), gui.Signals(), live=False, runner=FakeRunner(),
+                                voice=FakeVoice(), play=lambda: None, speaker=FakeSpeaker(True))  # fmt: skip
+        self.addCleanup(window.deleteLater)
+        return window, session
+
+    def test_off_at_the_start_and_the_click_switches_the_session(self):
+        window, session = self.make()
+        self.assertEqual((window.think_button.isChecked(), window.think_button.text()), (False, "Think: off"))
+        window.think_button.click()
+        self.assertTrue(session.think)
+        self.assertEqual(window.think_button.text(), "Think: on")
+        self.assertIn("thinking: on", window.log_lines[-1])
+        window.think_button.click()
+        self.assertFalse(session.think)
+
+    def test_think_typed_in_the_box_moves_the_button_too(self):
+        window, session = self.make()
+        session.handle("/think on")
+        window.apply_state({"busy": False, "mode": "auto", "persona": "teto", "status": None})
+        self.assertEqual((window.think_button.isChecked(), window.think_button.text()), (True, "Think: on"))
+
+
 class RealVoiceTests(unittest.TestCase):
     """Her real voice (RVC): loaded in the background, reported in the log, and never required."""
 

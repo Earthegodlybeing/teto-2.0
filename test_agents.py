@@ -135,6 +135,26 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.agent.history, [])
 
 
+class ThinkTests(unittest.TestCase):
+    def test_think_asks_the_model_to_think_with_room_and_time_for_it(self):
+        agent = agents.get_agent("teto")
+        with mock.patch("llm.chat", return_value="36") as chat:
+            self.assertEqual(agent.say("27 pens at 3 for 4 zloty?", think=True), "36")
+        kwargs = chat.call_args.kwargs
+        self.assertIs(kwargs["think"], True)
+        self.assertEqual(kwargs["max_tokens"], agents.THINK_MAX_TOKENS)
+        self.assertEqual(kwargs["timeout"], agents.THINK_TIMEOUT)
+        self.assertEqual(agent.history[-1], {"role": "assistant", "content": "36"})  # the answer only
+
+    def test_without_think_nothing_about_it_is_sent(self):
+        agent = agents.get_agent("teto")
+        with mock.patch("llm.chat", return_value="hi") as chat:
+            agent.say("hey")
+        self.assertNotIn("think", chat.call_args.kwargs)
+        self.assertNotIn("timeout", chat.call_args.kwargs)
+        self.assertEqual(chat.call_args.kwargs["max_tokens"], agents.PERSONAS["teto"].max_tokens)
+
+
 class CustomChatTests(unittest.TestCase):
     def test_agent_uses_the_chat_function_it_was_given(self):
         calls = []
