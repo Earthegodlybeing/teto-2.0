@@ -950,6 +950,10 @@ if __name__ == "__main__":
 class AIStacksPageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import test_aistack  # the same fixed three-model team as the AI Stacks tests
+        cls._team = mock.patch.multiple(gui.config, **test_aistack.TEST_TEAM)
+        cls._team.start()
+        cls.addClassCleanup(cls._team.stop)
         cls.app = QApplication.instance() or QApplication([])
 
     def make(self, with_stack=True):

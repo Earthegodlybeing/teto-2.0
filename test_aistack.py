@@ -7,10 +7,27 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import aistack
 import config
 import llm
+
+# The shipped team (Dawid 2026-11-09: "make teto do everything but keep miku in for chatting"), read before the
+# tests below swap in a fixed three-model team: they test how a team works (tiers, escalation, review, approvals),
+# not which models ship.
+SHIPPED = (config.STACK_CONTROLLER, dict(config.STACK_ROSTER), dict(config.STACK_ROUTES), config.STACK_ASK_FIRST)
+TEST_TEAM = {
+    "STACK_CONTROLLER": "miku",
+    "STACK_ROSTER": {"teto": "Talks with you.", "miku": "Coding and normal tasks.", "neru": "Hard reasoning."},
+    "STACK_ROUTES": {"easy": "teto", "medium": "miku", "hard": "neru"},
+}
+
+
+def setUpModule():
+    patcher = mock.patch.multiple(config, **TEST_TEAM)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 GOOD = "Here is the answer, it is fine."
 BAD_CODE = "```python\ndef f(:\n    pass\n```"
@@ -53,6 +70,15 @@ class FakeLM:
 
     def models_called(self):
         return [alias for alias, _ in self.calls]
+
+
+class ShippedTeamTests(unittest.TestCase):
+    def test_teto_does_the_easy_and_normal_work_neru_the_hard_and_miku_only_chats(self):
+        controller, roster, routes, ask_first = SHIPPED
+        self.assertEqual(routes, {"easy": "teto", "medium": "teto", "hard": "neru"})
+        self.assertEqual(controller, "teto")
+        self.assertNotIn("miku", roster)  # never a reviewer or a fallback: no swap to Miku inside a task
+        self.assertIn("neru", ask_first)
 
 
 class StackCase(unittest.TestCase):

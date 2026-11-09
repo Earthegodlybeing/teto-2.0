@@ -209,9 +209,10 @@ class AiPickTests(unittest.TestCase):
             controller.act("click the folders thing", "open the folder")
         self.assertEqual(seen, [{}])
 
-    def test_the_shipped_split_is_miku_for_the_agent_and_teto_for_chat(self):
-        self.assertEqual((config.AGENT_MODEL, config.PICKER_MODEL), ("chibi-miku", "teto"))
-        self.assertGreaterEqual(config.TIMEOUT_BY_ALIAS["miku"], 120)  # the first call after teto includes a load
+    def test_teto_is_chat_agent_and_picker_so_nothing_swaps(self):  # since 2026-11-09 (Gemma 4 26B A4B)
+        self.assertEqual((config.AGENT_MODEL, config.PICKER_MODEL), ("teto", "teto"))
+        self.assertGreaterEqual(config.TIMEOUT_BY_ALIAS["teto"], 120)  # her first call after a load includes it
+        self.assertEqual(config.MODEL_ALIASES["teto"][0], "teto@q4_k_m")  # exact id first: never an MTP drafter
 
     def test_declined_pick_clicks_nothing(self):
         controller, backend, _ = build(confirm=lambda _: False, pick=self.pick_explorer)

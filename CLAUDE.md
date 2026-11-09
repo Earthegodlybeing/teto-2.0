@@ -6,8 +6,16 @@ the old code is discarded. Do not recreate old modules or reintroduce ngrok/Twil
 ## Environment
 - LM Studio OpenAI-compatible server: http://localhost:1234/v1 (set in config.py)
 - RTX 4060 8 GB VRAM, 64 GB RAM. Models cannot all be loaded at once: LM Studio swaps them.
-- Model ids (aliases in config.py): teto = gemma-4-e4b (chat + control), miku = qwen-miku
-  (Qwen3-VL-8B, fast, vision), neru = Qwen3.5-35B-A3B (slow cold load, reasoning, hard code).
+- Model ids (aliases in config.py): teto = "teto@q4_k_m" = Gemma 4 26B A4B UD-Q4_K_M since 2026-11-09 (chat, picker,
+  autopilot agent AND AI Stacks easy+medium: one model, no swaps; old E4B "old teto@q5_k_m" is the fallback),
+  miku = qwen-miku (Qwen3-VL-8B Q8; chat persona only: /miku, chat-app style, meetup), neru = Dawid's choice (he is
+  replacing it; never touch). LM Studio load settings (set by Claude 2026-11-08): new Teto context 16384, 1 slot, ALL
+  MoE expert layers on the CPU (30), rest on GPU, Thinking OFF, speculative decoding off (MTP drafter gave no chat
+  gain). A folder move RESETS a model's LM Studio settings (old Teto came back with Thinking ON + 131k context).
+  Tests 2026-11-08/09 (logs/alltests*.log, wikitests*.log, project doc claude/status-model-upgrade-2026-11-08.md):
+  new Teto won the blind personality test 21/26, text-list picking 100/104 with 0 wrong clicks, Wikipedia live 11/12
+  (~60 s/question); ~11 words/s, ~6 s per chat reply (old E4B ~3-4 s); NO model is safe at clicking from screenshots
+  alone (best: Venus by coordinates ~50/104, 9 wrong), so vision stays out of live clicking.
 - Known issue: qwen-miku fails to JIT-load if its saved context length is huge (KV cache OOM).
 - Run from C:\dev\teto2 with .venv active. Voice (RVC) lives in a separate venv, built last.
 

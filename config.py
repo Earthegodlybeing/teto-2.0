@@ -7,15 +7,19 @@ API_KEY = "lm-studio"  # LM Studio ignores the key; the header just has to exist
 
 # Persona alias -> substrings to look for in the model ids LM Studio reports.
 # Exact ids always win, so llm.chat(model="qwen-miku") works too.
+# Exact ids first: LM Studio also lists the MTP drafters ("teto@?", "old teto@?"), so a bare "teto" could match one of
+# those or the old model ("gemma" is the last resort; no drafter id has it). Teto = Gemma 4 26B A4B since 2026-11-09 (Dawid: "switch and make teto do everything but keep
+# miku in for chatting"); the old Gemma 4 E4B stays installed as the fallback.
 MODEL_ALIASES = {
-    "teto": ["gemma-4-e4b-uncensored-hauhaucs-aggressive-q6_k_p@q5_k_m", "teto", "gemma"],
+    "teto": ["teto@q4_k_m", "old teto@q5_k_m", "gemma"],
     "miku": ["qwen-miku", "miku"],
     "neru": ["neru"],
 }
 
 # Seconds. Neru is a 38 GB model: the first call may include a cold load.
 TIMEOUT_DEFAULT = 60
-TIMEOUT_BY_ALIAS = {"neru": 300, "miku": 120, "chibi-miku": 120}  # miku: the first call after teto includes a load of ~40 s
+# teto: her first call after a load includes ~25 s of loading + reading a long prompt partly on the processor.
+TIMEOUT_BY_ALIAS = {"neru": 300, "miku": 120, "chibi-miku": 120, "teto": 120}
 
 # Short names Teto may open in your browser ("open soundcloud"). Add your own.
 SITES = {
@@ -65,12 +69,10 @@ CHAIN_RETRY_WAIT = 2.0  # seconds between those tries
 PAGE_LOAD_WAIT = 2.0  # pause after opening a site, before the next step
 
 # Autopilot (/agent <goal>): look at the screen, do one step, look again, until done.
-# Miku (Qwen3-VL 8B) browses: 11/12 Wikipedia questions in 4-5 steps; teto (a 4B model) got 1/3 in
-# 7-15 steps (CLAUDE.md, 2026-10-14). Chat stays on teto: it is 3-4x faster and follows the persona.
-# The agent is "chibi-miku": the same Qwen3-VL 8B as UD-Q4_K_XL (6.3 GB, fits the GPU), measured 10/12
-# at 43 s per question against 11/12 at 70 s for the Q8 "miku" (CLAUDE.md). An exact LM Studio id.
-# A switch between the two models costs ~15-40 s of loading.
-AGENT_MODEL = "chibi-miku"
+# Since 2026-11-09 the agent is Teto herself (Gemma 4 26B A4B), so chat, picker and agent are ONE model: no 15-40 s
+# swap any more. Measured 2026-11-09: Wikipedia live 11/12 at ~60 s per question (chibi-miku 10/12 at ~43 s); picking
+# from the element list 100/104 with no wrong click (chibi-miku 96/104, 4 wrong). chibi-miku stays installed.
+AGENT_MODEL = "teto"
 AGENT_MAX_STEPS = 15
 AGENT_MAX_SECONDS = 240
 AGENT_SETTLE = 0.8  # seconds to let the screen update after each step, before looking again
@@ -229,15 +231,14 @@ CHATTERBOX_MIN_FREE_GB = 4.5  # it only starts with this much graphics memory fr
 CHATTERBOX_IDLE_MINUTES = 10.0  # it gives its memory back after this long without a sentence (0: never)
 
 # AI Stacks (aistack.py, the AI Stacks page of the window; Dawid, 2026-10-18): a team of models, coordinated by code.
-# Teto talks to you, Miku is the controller, the others are specialists. The page can change the routes, switch models
+# Teto talks to you and does the normal work, Neru takes the hard tasks (Miku only chats since 2026-11-09). The page can change the routes, switch models
 # off and set "ask first"; those choices are kept in data/aistack.json and win over the defaults below.
-STACK_CONTROLLER = "miku"  # shown as the coordinator (the rules themselves are code, not a model)
+STACK_CONTROLLER = "teto"  # shown as the coordinator (the rules themselves are code, not a model)
 STACK_ROSTER = {  # the models of the team: a name from MODEL_ALIASES (or an exact LM Studio id) and what it is for
-    "teto": "Talks with you. Fast, small questions and quick answers.",
-    "miku": "Controller. Coding and normal tasks; gives second opinions.",
+    "teto": "Talks with you and does the work: small and normal tasks, coding, second opinions.",
     "neru": "Heavy debugging and hard reasoning. A big model: slow to load.",
 }
-STACK_ROUTES = {"easy": "teto", "medium": "miku", "hard": "neru"}  # which model takes which difficulty
+STACK_ROUTES = {"easy": "teto", "medium": "teto", "hard": "neru"}  # which model takes which difficulty
 STACK_ASK_FIRST = ("neru",)  # models that are only used after your explicit yes (a slow load, ~90 s)
 STACK_REVIEW = "hard"  # second opinion from another model: "off", "hard" (hard tasks only) or "all"
 STACK_MAX_ATTEMPTS = 3  # answers tried per task (escalating to a stronger tier each time the answer is not good)
