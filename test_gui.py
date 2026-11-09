@@ -1252,10 +1252,22 @@ class SettingsPageTests(unittest.TestCase):
             wheel(box)
         self.assertNotEqual(box.value(), before)
 
-    def test_the_status_dot_is_a_plain_circle_that_never_redraws_on_a_timer(self):  # Dawid 2026-11-09
-        self.assertFalse(hasattr(self.window.orb, "_timer"))
-        self.window.orb.set_state("thinking", "#ff0000")
-        self.assertEqual(self.window.orb.state, "thinking")
+    def test_the_status_dot_moves_like_before_but_is_a_flat_circle(self):  # Dawid 2026-11-09, twice
+        from PySide6.QtGui import QImage, QPainter
+
+        orb = self.window.orb
+        self.assertTrue(hasattr(orb, "_timer"))  # breathing, pulses, rings: animated again
+        orb.set_state("listening", "#ff0000")
+        self.assertEqual(orb.state, "listening")
+        image = QImage(orb.width(), orb.height(), QImage.Format.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        orb._paint(painter, 0.0)
+        painter.end()
+        middle = orb.width() // 2
+        for x, y in ((middle, middle), (middle - 4, middle - 4), (middle + 4, middle + 4)):
+            pixel = image.pixelColor(x, y)
+            self.assertEqual((pixel.red(), pixel.green(), pixel.blue()), (255, 0, 0), (x, y))  # no light spot, no shade
 
     def test_it_is_the_last_page_with_its_own_button(self):
         self.assertEqual(gui.PAGES[-1], "Settings")
