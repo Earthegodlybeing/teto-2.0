@@ -209,6 +209,27 @@ class RunTests(unittest.TestCase):
             text = next(Path(folder).glob("meetup-*.md")).read_text(encoding="utf-8")
         self.assertIn("Result: STOPPED - Teto stopped with an error", text)
 
+    def test_teto_can_join_as_solver_teto_on_the_hosts_own_model(self):  # Dawid 2026-11-09
+        self.assertEqual(meetup.parse(["--teto", "--chatgpt"])[0], ["chatgpt", "teto"])
+        models = []
+
+        def chat(messages, model, **kwargs):
+            models.append(model)
+            if model == "teto" and kwargs.get("json"):
+                return verdict("resolved", "4") if len(models) > 6 else verdict("continue", "Go on.")
+            return "AGREE, it is 4" if "AGREE" in messages[-1]["content"] else "it is 4"
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch("models.ModelManager", return_value=mock.Mock(chat=chat)), \
+             mock.patch.object(meetup, "LOGS", Path(folder)), \
+             mock.patch.object(meetup.base, "teto_caller", return_value=lambda messages, json=False: chat(
+                 messages, "teto", json=json)):  # fmt: skip
+            self.assertEqual(meetup._main(["--teto", "--miku", "what is 2+2"]), 0)
+            text = next(Path(folder).glob("meetup-*.md")).read_text(encoding="utf-8")
+        self.assertIn("## Solver Teto", text)
+        self.assertIn("Hi Solver Teto!", text)
+        self.assertEqual(set(models), {"teto", "miku"})  # the solver is the host's model: no extra model
+
     def test_a_missing_codex_is_said_out_loud(self):
         with mock.patch("grow.find_codex", return_value=None), mock.patch("models.ModelManager"):
             self.assertEqual(meetup._main(["--codex"]), 1)

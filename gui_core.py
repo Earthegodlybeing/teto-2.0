@@ -293,7 +293,7 @@ JOBS = (
         "Talk: Teto hosts any mix of AIs on ONE problem: tick who joins. She says hello to each in turn, passes every answer "
         "on round the circle with a line of her own, and asks ALL of them to confirm before she calls it solved. "
         "ChatGPT and DeepSeek talk in their tabs in the Teto browser (logged in by you); Codex answers read-only from "
-        "an empty folder; Neru and Miku run in LM Studio on this PC. The Result box shows the answer and the whole talk, "
+        "an empty folder; Solver Teto (Teto herself, no swap), Neru and Miku run in LM Studio on this PC. The Result box shows the answer and the whole talk, "
         "also while it runs (saved as logs/meetup-<time>.md). Code duel: Teto, ChatGPT and DeepSeek each write code for "
         "the problem, hunt for bugs in the others' code, then vote for the best (the ticks are ignored).",
         "Teto will type into the ticked chat sites in the Teto browser by herself (they must be logged in), start "
@@ -307,6 +307,7 @@ JOBS = (
             Option("chatgpt", "ChatGPT (Teto browser)", "flag", "--chatgpt", True),
             Option("deepseek", "DeepSeek (Teto browser)", "flag", "--deepseek", True),
             Option("codex", "Codex (read-only, your Codex limits)", "flag", "--codex", False),
+            Option("teto", "Teto herself (LM Studio, the host's model: no swap)", "flag", "--teto", False),
             Option("neru", "Neru (LM Studio, big and slow)", "flag", "--neru", False),
             Option("miku", "Miku (LM Studio)", "flag", "--miku", False),
             _problem("Any problem with a checkable answer (Talk; nothing ticked means ChatGPT and DeepSeek), or a "

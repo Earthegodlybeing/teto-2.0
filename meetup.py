@@ -30,8 +30,11 @@ from pathlib import Path
 import chatgpt_dialog as base
 import trio_dialog as trio
 
-AIS = ("chatgpt", "deepseek", "codex", "neru", "miku")
-NAMES = {"chatgpt": "ChatGPT", "deepseek": "DeepSeek", "codex": "Codex", "neru": "Neru", "miku": "Miku"}
+# "teto" = Teto herself as a participant (Dawid 2026-11-09), the same LM Studio model as the host, so no swap. She is
+# "Solver Teto" in the talk, so "Hi Teto! I'm Teto" never confuses anyone.
+AIS = ("chatgpt", "deepseek", "codex", "teto", "neru", "miku")
+NAMES = {"chatgpt": "ChatGPT", "deepseek": "DeepSeek", "codex": "Codex", "teto": "Solver Teto", "neru": "Neru",
+         "miku": "Miku"}
 BROWSER = ("chatgpt", "deepseek")
 PROBLEM = trio.PROBLEM
 MAX_ROUNDS = 8  # Teto's decisions after the hellos (a confirmation round is one more send per AI)
@@ -39,7 +42,8 @@ MIN_PASSES = 2
 MAX_MSG, QUOTE, LINE = trio.MAX_MSG, trio.QUOTE, trio.LINE
 LOGS = Path(__file__).parent / "logs"
 CODEX_TIMEOUT = 300
-LOCAL = {"neru": {"temperature": 0.3, "max_tokens": 4096}, "miku": {"temperature": 0.3, "max_tokens": 1024}}
+LOCAL = {"teto": {"temperature": 0.3, "max_tokens": 1024}, "neru": {"temperature": 0.3, "max_tokens": 4096},
+         "miku": {"temperature": 0.3, "max_tokens": 1024}}
 
 SYSTEM = (
     "You are Teto, a sassy, smug, playful and energetic little AI (she/her) running on Dawid's PC. You are the HOST "
@@ -155,7 +159,7 @@ def converse(problem, ask, teto, order, *, max_rounds=MAX_ROUNDS, min_passes=MIN
 
 
 class LocalAI:
-    """Neru or Miku in LM Studio. Keeps its own talk (like a chat tab does)."""
+    """Solver Teto, Neru or Miku in LM Studio. Keeps its own talk (like a chat tab does), apart from the host's."""
 
     def __init__(self, key, chat):
         self.key, self.name, self.chat = key, NAMES[key], chat
