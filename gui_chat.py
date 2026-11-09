@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QPushButton,
+    QSizePolicy,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -47,8 +48,14 @@ class ChatMixin:
             group.addButton(button)
             self.mode_buttons[name] = button
             top.addWidget(button)
-        self.voice_about = _label("", "small", wrap=True)  # two short lines rather than cut off next to the buttons
-        top.addSpacing(10)
+        top.addStretch(1)
+        layout.addLayout(top)
+        # A second row for the switches (2026-11-09: in one row with the voices they lost their first letters and
+        # the line about the voice was squeezed into five short lines). The line gives way first when it is narrow.
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.voice_about = _label("", "small")
+        self.voice_about.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         top.addWidget(self.voice_about, 1)
         self.voice_button = QPushButton("Voice: off")
         self.voice_button.setCheckable(True)

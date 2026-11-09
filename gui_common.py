@@ -35,10 +35,13 @@ VOICES = {
 THEME = {
     "bg": "#1a1419", "rail": "#141015", "panel": "#231b22", "raised": "#2e242c", "line": "#3f313b",
     "text": "#f7ecf1", "dim": "#bca6b3", "faint": "#7f6a76",
-    "teto": "#ee3a5f", "pink": "#ff5fa2", "blush": "#f7a8c0", "bread": "#e8b07a",
+    "teto": "#ee3a5f", "pink": "#ff5fa2", "blush": "#f7a8c0", "bread": "#e8b07a", "white": "#fff4f8",
     "miku": "#3cc4b8", "neru": "#e6ba45", "you": "#a9b8ff", "auto": "#a9b8ff",
     "ok": "#64c98b", "fail": "#f08a5b", "stop": "#d63a3a",
 }  # fmt: skip
+# Dawid's frame goes from Teto red at the top to white at the bottom (assets/ui/frame.png): the same fade marks the
+# page titles. (Not the greeting box: Qt draws a fading border badly around rounded corners.)
+FRAME_FADE = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {THEME['teto']}, stop:1 {THEME['white']})"
 COLORS = {**THEME, "note": THEME["dim"], "plain": THEME["text"]}  # the transcript's colours (gui_core.classify kinds)
 TINT = {
     "auto": "rgba(169, 184, 255, 0.14)", "teto": "rgba(238, 58, 95, 0.20)",
@@ -104,7 +107,7 @@ QFrame#orbRow QLabel, QFrame#orbRow QWidget {{ background: transparent; }}
 QPushButton#nav {{ text-align: left; padding: 9px 12px; margin: 1px 10px; border: none; border-radius: 10px;
     background: transparent; color: {t['dim']}; font-family: "{fonts['display']}"; font-size: 15px; }}
 QPushButton#nav:hover {{ color: {t['text']}; background: {t['panel']}; }}
-QPushButton#nav:checked {{ color: #ffffff; font-weight: 600;
+QPushButton#nav:checked {{ color: #ffffff; font-weight: 600; border-left: 3px solid {t['white']};
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(238, 58, 95, 0.42), stop:1 rgba(255, 95, 162, 0.10)); }}
 QPushButton#nav[alert="1"] {{ color: {UNREAD}; background: rgba(214, 58, 58, 0.22); }}
 QPushButton#nav[alert="2"] {{ color: #ffffff; background: rgba(240, 70, 70, 0.50); }}
@@ -114,7 +117,8 @@ QLabel#railNote {{ color: {t['faint']}; font-size: 12px; padding: 2px 16px 0 16p
 QPushButton#stop {{ background: {t['stop']}; border: 1px solid #f0605a; color: white; font-weight: 600;
     font-size: 15px; padding: 11px; margin: 14px; border-radius: 12px; }}
 QPushButton#stop:hover {{ background: #e84a46; }}
-QLabel#title {{ font-family: "{fonts['display']}"; font-size: 26px; font-weight: 600; }}
+QLabel#title {{ font-family: "{fonts['display']}"; font-size: 26px; font-weight: 600; padding-left: 12px;
+    border-left: 4px solid {FRAME_FADE}; }}
 QLabel#about {{ color: {t['dim']}; }}
 QLabel#acts {{ color: {t['fail']}; }}
 QLabel#small, QLabel#busy {{ color: {t['dim']}; font-size: 12px; }}
@@ -188,7 +192,7 @@ QPushButton#modeButton:hover {{ background: rgba(100, 201, 139, 0.20); }}
 QPushButton#modeButton[live="1"] {{ color: #ffffff; background: rgba(240, 90, 60, 0.32); border-color: #f0605a; }}
 QPushButton#modeButton[live="1"]:hover {{ background: rgba(240, 90, 60, 0.45); }}
 QComboBox#micBox {{ padding: 3px 8px; font-size: 12px; border-radius: 8px; }}
-QFrame#hero {{ border-radius: 22px; border: 1px solid rgba(255, 95, 162, 0.35);
+QFrame#hero {{ border-radius: 22px; border: 1px solid rgba(255, 244, 248, 0.38);
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4a1530, stop:0.55 #331427, stop:1 #1f1420); }}
 QFrame#hero QLabel, QFrame#hero QWidget {{ background: transparent; }}
 QLabel#heroHello {{ font-family: "{fonts['display']}"; font-size: 30px; font-weight: 700; color: #ffffff; }}

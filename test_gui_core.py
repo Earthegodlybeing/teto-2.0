@@ -645,6 +645,45 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(got, [("models", ["teto LOADED"]), ("models", ["[error] offline"])])
 
 
+class FaceTests(unittest.TestCase):
+    """Which of Dawid's faces the Home card shows (2026-11-09)."""
+
+    def test_each_state_has_its_face(self):
+        self.assertEqual(gui_core.face_name("idle", 3.0), "closed")  # asleep
+        self.assertEqual(gui_core.face_name("alert", 3.0), "angry")
+        self.assertEqual(gui_core.face_name("thinking", 3.0), "think")
+        for state in ("ready", "listening", "working"):
+            self.assertEqual(gui_core.face_name(state, 1.0), "open", state)
+
+    def test_she_blinks_when_awake_but_not_while_listening(self):
+        blink = gui_core.BLINK_EVERY - gui_core.BLINK_FOR / 2
+        self.assertEqual(gui_core.face_name("ready", blink), "closed")
+        self.assertEqual(gui_core.face_name("working", blink + gui_core.BLINK_EVERY), "closed")
+        self.assertEqual(gui_core.face_name("listening", blink), "open")
+        self.assertEqual(gui_core.face_name("ready", blink + gui_core.BLINK_FOR), "open")
+
+    def test_her_mouth_moves_while_she_talks(self):
+        shown = [gui_core.face_name("speaking", frame / gui_core.FACE_FPS + 0.01) for frame in range(20)]
+        self.assertEqual(tuple(shown[:10]), gui_core.FACE_TALK)
+        self.assertEqual(shown[:10], shown[10:])  # it repeats
+        self.assertEqual(set(shown), {"open", "talk1", "talk2"})
+        self.assertEqual(gui_core.face_name("speaking", -1.0), gui_core.FACE_TALK[0])
+
+    def test_the_frame_glitches_in_dawids_order_then_calms_down(self):
+        step = 1 / gui_core.GLITCH_FPS
+        shown = [gui_core.frame_name(index * step + 0.001) for index in range(len(gui_core.FRAME_GLITCH) + 2)]
+        self.assertEqual(shown, [*(f"frame_{name}" for name in gui_core.FRAME_GLITCH), "frame", "frame"])
+        self.assertEqual(gui_core.frame_name(-0.5), "frame")
+        for name in set(gui_core.FRAME_GLITCH):
+            self.assertTrue((gui_core.UI_DIR / f"frame_{name}.png").is_file(), name)
+
+    def test_every_face_has_its_drawing_in_the_repo(self):
+        names = {"closed", "angry", "think", "open", *gui_core.FACE_TALK}
+        for name in names:
+            self.assertTrue((gui_core.UI_DIR / f"face_{name}.png").is_file(), name)
+        self.assertTrue((gui_core.UI_DIR / "frame.png").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
 

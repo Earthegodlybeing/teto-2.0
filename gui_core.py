@@ -739,6 +739,39 @@ def state_text(state, *, jobs=0, unread=0):
     }.get(state, ("Idle", ""))
 
 
+UI_DIR = HERE / "assets" / "ui"  # Dawid's own drawings in Teto's colours (tools/make_ui_art.py): the frame and the faces
+FACE_FPS = 8  # mouth pictures a second while she talks
+FACE_TALK = ("talk1", "talk2", "open", "talk2", "talk1", "open", "talk1", "talk1", "talk2", "open")
+BLINK_EVERY, BLINK_FOR = 4.6, 0.14  # seconds: she blinks while she is awake
+FRAME_GLITCH = ("glitch1", "glitch2", "glitch1", "glitch3", "glitch4", "glitch3")  # Dawid's animation, in his order
+GLITCH_FPS = 12  # pictures a second during a glitch: the whole burst takes half a second
+GLITCH_PAUSES = (9.0, 6.0, 13.0, 7.5)  # seconds of calm between two bursts, in turn (it must not tick like a clock)
+
+
+def frame_name(since):
+    """Which frame picture the Home card shows `since` seconds after a glitch burst began (a file
+    assets/ui/<name>.png): his glitch pictures one after the other, then the calm frame again."""
+    step = int(since * GLITCH_FPS) if since >= 0 else -1
+    return f"frame_{FRAME_GLITCH[step]}" if 0 <= step < len(FRAME_GLITCH) else "frame"
+
+
+def face_name(state, seconds):
+    """Which face the Home card shows (a file assets/ui/face_<name>.png) for her state, `seconds` after the card
+    appeared: asleep when idle, angry when something waits for Dawid, a blank stare while she thinks,
+    a moving mouth while she talks, otherwise open eyes that blink now and then (never while she listens)."""
+    if state == "idle":
+        return "closed"
+    if state == "alert":
+        return "angry"
+    if state == "thinking":
+        return "think"
+    if state == "speaking":
+        return FACE_TALK[int(max(seconds, 0.0) * FACE_FPS) % len(FACE_TALK)]
+    if state != "listening" and max(seconds, 0.0) % BLINK_EVERY > BLINK_EVERY - BLINK_FOR:
+        return "closed"
+    return "open"
+
+
 def theme_images(folder=THEME_DIR):
     """{name without extension, lower case: path} for the pictures in data/theme ({} when there is none)."""
     try:

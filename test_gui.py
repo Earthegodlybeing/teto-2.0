@@ -889,6 +889,18 @@ class ThinkButtonTests(unittest.TestCase):
         window.think_button.click()
         self.assertFalse(session.think)
 
+    def test_the_switches_are_not_cut_off_beside_the_voice_buttons(self):  # Dawid 2026-11-09: "peak: o", "hink: o"
+        window, _ = self.make()
+        window.resize(1180, 760)
+        window.show_page("Chat")
+        window.show()
+        self.app.processEvents()
+        for button in (window.voice_button, window.not_me_button, window.speak_button, window.think_button,
+                       window.copy_button, *window.mode_buttons.values()):  # fmt: skip
+            self.assertGreaterEqual(button.width(), button.sizeHint().width(), button.text())
+        self.assertGreater(window.voice_button.y(), window.mode_buttons["teto"].y())  # a row of their own
+        window.hide()
+
     def test_think_typed_in_the_box_moves_the_button_too(self):
         window, session = self.make()
         session.handle("/think on")
@@ -1606,6 +1618,74 @@ class HomePageTests(unittest.TestCase):
         empty, _ = self.make()
         self.assertFalse(empty.home.mascot.has_picture())
         self.assertFalse(empty.home.mascot.grab().isNull())  # the heart
+
+    def test_the_card_is_dawids_frame_with_a_live_face(self):  # Dawid 2026-11-09
+        home = gui.gui_home
+        window, _ = self.make()
+        card = window.home.mascot
+        self.assertEqual((card.art("frame").width(), card.art("frame").height()), home.FRAME_SIZE)
+        for name in ("open", "closed", "angry", "think", "talk1", "talk2"):
+            face = card.art(f"face_{name}")
+            self.assertEqual((face.width(), face.height()), home.FACE_SIZE, name)
+        self.assertEqual((card.state, card.label), ("idle", "Idle"))
+        self.assertEqual(card.face()[0], "closed")  # asleep while idle
+        card.set_state("alert", "#ff4d5e", "Something new", "2 notifications for you")
+        self.assertEqual(card.face()[0], "angry")
+        card.phase = lambda: 0.0
+        card.set_state("speaking", "#ff5fa2", "Talking", "reading her answer aloud")
+        self.assertEqual(card.face()[0], "talk1")
+        card.resize(300, 412)
+        self.assertFalse(card.grab().isNull())
+
+    def test_the_frame_glitches_when_her_state_changes_and_now_and_then(self):  # his animation, 2026-11-09
+        core = gui.gui_core
+        card = gui.gui_home.TetoCard()
+        self.addCleanup(card.deleteLater)
+        now = [100.0]
+        card.phase = lambda: now[0]
+        card._next_glitch = 150.0
+        self.assertEqual(card.frame()[0], "frame")  # calm
+        card.set_state("listening", "#ff3d6a", "Listening", "say your command")
+        self.assertEqual(card.frame()[0], f"frame_{core.FRAME_GLITCH[0]}")
+        self.assertIsNotNone(card.frame()[1])
+        now[0] += 1.5 / core.GLITCH_FPS
+        self.assertEqual(card.frame()[0], f"frame_{core.FRAME_GLITCH[1]}")
+        card.resize(300, 414)
+        self.assertFalse(card.grab().isNull())  # with her picture and face jumping sideways
+        now[0] += 1.0
+        self.assertEqual(card.frame()[0], "frame")
+        card.set_state("listening", "#ff3d6a", "Listening", "say your command")  # the same state: no new burst
+        self.assertEqual(card.frame()[0], "frame")
+        now[0] = card._next_glitch + 0.01  # ... but one comes by itself after a pause
+        self.assertEqual(card.frame()[0], f"frame_{core.FRAME_GLITCH[0]}")
+        self.assertGreater(card._next_glitch, now[0] + 5)
+
+    def test_the_card_keeps_the_frames_shape_and_leaves_room_for_the_words(self):
+        home = gui.gui_home
+        window, _ = self.make()
+        card = window.home.mascot
+        size = card.card_size(1000, 400)
+        self.assertEqual(size.height(), 400)
+        self.assertAlmostEqual(size.width() / size.height(), home.FRAME_SIZE[0] / home.FRAME_SIZE[1], places=2)
+        window.resize(1180, 760)
+        window.show_page("Home")
+        window.show()
+        self.app.processEvents()
+        self.assertLessEqual(card.width(), window.home.width() * window.home.CARD_SHARE + 1)
+        self.assertGreater(card.height(), 400)
+        window.hide()
+
+    def test_without_the_drawings_the_card_still_draws(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            card = gui.gui_home.TetoCard(folder)
+            self.addCleanup(card.deleteLater)
+            card.resize(226, 310)
+            card.set_state("speaking", "#ff5fa2", "Talking", "reading her answer aloud")
+            self.assertIsNone(card.art("frame"))
+            self.assertIsNone(card.face()[1])
+            self.assertFalse(card.grab().isNull())  # a plain border, no face
 
     def test_every_orb_state_draws(self):
         orb = gui.gui_home.Orb(40)

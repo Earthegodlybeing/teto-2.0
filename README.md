@@ -33,7 +33,9 @@ Her real voice: the Windows voice is turned into the Teto voice by RVC (voice_mo
 Natural words: Kokoro (offline, English, built once with `python setup_kokoro.py`, config.SPEAK_KOKORO / KOKORO_*) speaks the sentence instead of the Windows voice, RVC makes it Teto; the Windows voice is the fallback. `.venv_kokoro\Scripts\python kokoro_worker.py --selftest --play` plays one sentence.
 See CLAUDE.md for the architecture and rules.
 Code: gui.py is the window's shell; each page lives in its own gui_<page>.py (chat, jobs, memory, notifications, models, stack, voice, speech), shared bits in gui_common.py.
-Look: Teto-themed (gui_home.py). The Home page shows her picture, what she is doing (the status orb, also in the rail),
+Look: Teto-themed (gui_home.py), with Dawid's own drawings (assets/ui/, made by tools/make_ui_art.py): on the Home page
+his card frame holds her picture and a live face that blinks, talks and glitches; tools/cut_out.py removes a picture's
+flat background. The Home page shows her picture, what she is doing (the status orb, also in the rail),
 voice, jobs, notifications and the loaded model. Her pictures are your own files in data/theme/ (git-ignored):
 idle.png, thinking.png, playful.png (also happy, listening, speaking, working, alert, ready; icon.png for the window
 icon); a picture with a see-through background is drawn as a sticker. No pictures: a plain heart.
