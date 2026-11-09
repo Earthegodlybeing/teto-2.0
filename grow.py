@@ -306,7 +306,7 @@ class _Gate:
             result.packet.parent.mkdir(exist_ok=True)
             result.packet.write_text(packet, encoding="utf-8")
             self.note(f"   review packet: {result.packet} - paste it into a NEW Claude chat, then Jobs > "
-                      "\"2. Grow: read Claude's answer\"")
+                      "\"Grow Teto\" > the review box")
         result.ok = True
         return result
 
@@ -601,13 +601,13 @@ def _neru_review(result, ask_neru_fn, note):
     try:
         answer = ask_neru_fn(result.packet.read_text(encoding="utf-8"))
     except claude_dialog.ReviewError as exc:
-        note(f"7. {exc}: is LM Studio running? Paste the packet into Claude instead (Jobs > \"2. Grow: Claude review\")")
+        note(f"7. {exc}: is LM Studio running? Paste the packet into Claude instead (Jobs > \"Grow Teto\" > the review box)")
         return None
     review = claude_dialog.parse_review(answer)
     path, diff_path = claude_dialog.save(review, who="Neru")
     note(f"7. Neru's first look (local, free): {review.verdict.upper()} - {review.reason or '(no reason)'}")
     note(f"   saved: {path}" + (f"; Neru's proposed fix: {diff_path}" if diff_path else ""))
-    note("   Claude stays the last word: Jobs > \"2. Grow: Claude review\" (Copy packet, paste, Read answer)")
+    note("   Claude stays the last word: Jobs > \"Grow Teto\" > the review box (Copy packet, paste, Read answer)")
     return review
 
 
@@ -624,7 +624,7 @@ def auto_review(result, *, ask=None, neru=False, ask_neru_fn=None, env=os.enviro
     if ask is None and not env.get("ANTHROPIC_API_KEY", "").strip():
         if neru:
             return _neru_review(result, ask_neru_fn or ask_neru, note)
-        note("7. Claude review: by hand (no ANTHROPIC_API_KEY): Jobs > \"2. Grow: Claude review\" (Copy packet, paste the "
+        note("7. Claude review: by hand (no ANTHROPIC_API_KEY): Jobs > \"Grow Teto\" > the review box (Copy packet, paste the "
              "answer, Read answer)")  # fmt: skip
         return None
     try:

@@ -1,6 +1,8 @@
 """gui_jobs.py - Jobs page: the scripts that run on their own.
 The window's methods for it, moved out of gui.py (2026-10-26); MainWindow inherits them as JobsMixin."""
+import contextlib
 import functools
+import io
 import time
 
 from PySide6.QtCore import Qt, QUrl
@@ -141,18 +143,12 @@ class JobsMixin:
             layout.addSpacing(6)
             layout.addLayout(grid)
 
-        if job.paste_box:
-            self._paste_box(view, layout)
-
         buttons = QHBoxLayout()
         view.start_button.clicked.connect(functools.partial(self.start_job, job.id))
         view.stop_button.clicked.connect(functools.partial(self.stop_job, job.id))
         view.log_button.clicked.connect(functools.partial(self.open_log, job.id))
         buttons.addWidget(view.start_button)
         buttons.addWidget(view.stop_button)
-        if job.paste_box:  # Read answer starts it; it ends at once
-            view.start_button.hide()
-            view.stop_button.hide()
         buttons.addSpacing(10)
         buttons.addWidget(view.state)
         buttons.addStretch(1)
@@ -162,6 +158,9 @@ class JobsMixin:
         if job.result_box:
             self._result_box(view, layout)
         layout.addWidget(view.console, 1)
+        if job.paste_box:  # after Start and its output: the review comes after the run
+            view.console.setMaximumHeight(180)
+            self._paste_box(view, layout)
 
         if job.answers:  # only the chat jobs ask questions (with "Ask me before every send")
             answer = QHBoxLayout()
@@ -215,7 +214,7 @@ class JobsMixin:
         view.packet = QPlainTextEdit()
         view.packet.setReadOnly(True)
         view.packet.setObjectName("console")
-        view.packet.setPlaceholderText("No review packet yet: run step 1 first.")
+        view.packet.setPlaceholderText("No review packet yet: press Start above first.")
         view.packet.setMaximumHeight(150)
         view.reply = QPlainTextEdit()
         view.reply.setPlaceholderText("Paste Claude's whole answer here (its copy button), then press Read answer.")
@@ -228,12 +227,12 @@ class JobsMixin:
         read.clicked.connect(functools.partial(self.read_answer, view.job.id))
         view.copy_button, view.read_button = copy, read
         top = QHBoxLayout()
-        top.addWidget(_label("1. The packet for Claude", "small"))
+        top.addWidget(_label("Claude review - 1. the packet for a NEW Claude chat", "small"))
         top.addStretch(1)
         top.addWidget(load)
         top.addWidget(copy)
         bottom = QHBoxLayout()
-        bottom.addWidget(_label("2. Claude's answer", "small"))
+        bottom.addWidget(_label("2. Claude's whole answer", "small"))
         bottom.addStretch(1)
         bottom.addWidget(read)
         layout.addSpacing(6)
@@ -261,26 +260,34 @@ class JobsMixin:
         view = self.job_views[job_id]
         text = view.packet.toPlainText()
         if not text.strip():
-            self._console(job_id, "\n(no packet to copy yet: run step 1 first)\n")
+            self._console(job_id, "\n(no packet to copy yet: press Start above first)\n")
             return
         QGuiApplication.clipboard().setText(text)
         self._console(job_id, f"\n(packet copied: {len(text)} characters - paste it into a NEW Claude chat)\n")
 
     def read_answer(self, job_id):
-        """Claude's pasted answer goes into the answer file, then the job reads it (nothing is sent anywhere)."""
+        """Claude's pasted answer is saved (logs/claude_reply.txt) and read here at once: approve, change or reject;
+        anything else is "unclear", never a yes. A proposed fix is saved as a .diff. Nothing is sent, applied, merged
+        or run (claude_dialog.py verdict, the same as run_claude_verdict.py)."""
         view = self.job_views[job_id]
         text = view.reply.toPlainText()
         if not text.strip():
             self._console(job_id, "\n(paste Claude's answer into the box first)\n")
             return False
-        path = gui_core.LOGS / "claude_reply.txt"  # where run_claude_verdict.py reads it
+        path = gui_core.LOGS / "claude_reply.txt"
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         except OSError as exc:
             self._console(job_id, f"\n(could not save the answer: {exc})\n")
             return False
-        return self.start_job(job_id)
+        import claude_dialog
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = claude_dialog._main(["verdict", "--reply", str(path)])
+        self._console(job_id, f"\n$ Read answer\n{out.getvalue()}")
+        return code == 0
 
     @staticmethod
     def _answers_enabled(view, enabled):

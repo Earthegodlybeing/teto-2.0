@@ -92,12 +92,12 @@ class SettingsTests(unittest.TestCase):
 class WindowTests(unittest.TestCase):
     def test_the_jobs_page_has_it_in_the_one_chat_job(self):
         job = gui_core.JOB_BY_ID["chat"]  # Dawid 2026-11-06: one compact "Chat in an app" job, the app is a choice
-        self.assertEqual((job.title, job.group, job.script), ("Chat in an app", "Chat apps", "run_chat.py"))
+        self.assertEqual((job.title, job.group, job.script), ("Chat in an app", "Chats and AIs", "run_chat.py"))
         self.assertTrue((gui_core.HERE / "run_messenger.py").is_file())  # still there for VS Code's Run button
         self.assertIn("messenger", next(o for o in job.options if o.key == "app").choices)
         self.assertTrue(job.answers and job.browser)
         self.assertIn("in the Messenger chat", gui_core.start_question(job, {"app": "messenger"}))
-        self.assertEqual([j.title for j in gui_core.JOBS if j.group == "Chat apps"], ["Chat in an app"])
+        self.assertEqual([j.title for j in gui_core.JOBS if j.group == "Chats and AIs"], ["Chat in an app", "AI meetup"])
 
     def test_the_whatsapp_group_job_is_gone(self):
         self.assertNotIn("whatsapp_group", gui_core.JOB_BY_ID)

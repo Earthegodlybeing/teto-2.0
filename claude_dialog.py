@@ -7,8 +7,8 @@
 
 The working files live in logs/ (git-ignored), so an idea, a packet or Claude's answer is never committed by accident.
 
-The grow gate (grow.py; Jobs page: Grow Teto > "1. Grow: make a change") writes the packet itself. `verdict` is on
-the Jobs page as Grow Teto > "2. Grow: read Claude's answer"; `packet` is for the command line.
+The grow gate (grow.py; Jobs page: "Grow Teto") writes the packet itself. `verdict` is on
+the Jobs page as "Grow Teto" > the review box (Read answer); `packet` is for the command line.
 
 1. `packet` writes the one file you paste into Claude: YOUR ORIGINAL IDEA word for word first, then the goal, the spec,
    the diff, the real test output and what was NOT tested. It refuses a diff that touches a protected file (PROTECTED

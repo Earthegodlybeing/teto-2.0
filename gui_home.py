@@ -72,9 +72,9 @@ class _Animated(QWidget):
         super().hideEvent(event)
 
 
-class Orb(_Animated):
-    """The status orb: soft breathing when idle, a quick bright pulse while listening, a turning ring while
-    thinking or working, rings going out while she talks."""
+class Orb(QWidget):
+    """The status dot: a plain circle in the colour of what Teto is doing (Dawid 2026-11-09: "make it into a simple
+    circle"). No glow, rings or animation, so it never redraws on a timer."""
 
     def __init__(self, size=28, parent=None):
         super().__init__(parent)
@@ -91,52 +91,12 @@ class Orb(_Animated):
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            self._paint(painter, self.phase())
+            radius = min(self.width(), self.height()) * 0.32
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self.color)
+            painter.drawEllipse(QPointF(self.width() / 2, self.height() / 2), radius, radius)
         finally:
             painter.end()
-
-    def _paint(self, painter, t):
-        side = min(self.width(), self.height())
-        center = QPointF(self.width() / 2, self.height() / 2)
-        speed = {"listening": 5.0, "speaking": 3.2, "alert": 3.0, "thinking": 2.0, "working": 1.6}.get(self.state, 1.1)
-        pulse = 0.5 + 0.5 * math.sin(t * speed)  # 0..1
-        core = side * (0.27 + 0.03 * pulse)
-        # the glow around it
-        glow = QRadialGradient(center, side / 2)
-        outer = QColor(self.color)
-        outer.setAlpha(int(70 + 90 * pulse) if self.state != "idle" else int(40 + 40 * pulse))
-        glow.setColorAt(0.0, outer)
-        fade = QColor(self.color)
-        fade.setAlpha(0)
-        glow.setColorAt(1.0, fade)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(glow)
-        painter.drawEllipse(center, side / 2, side / 2)
-        if self.state == "speaking":  # rings going out
-            for k in range(2):
-                grow = (t * 0.9 + k * 0.5) % 1.0
-                ring = QColor(self.color)
-                ring.setAlpha(int(200 * (1 - grow)))
-                painter.setPen(QPen(ring, max(1.0, side / 22)))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                radius = core + (side / 2 - core) * grow
-                painter.drawEllipse(center, radius, radius)
-        # the ball: a light spot top-left, the colour, a darker edge
-        ball = QRadialGradient(QPointF(center.x() - core * 0.35, center.y() - core * 0.4), core * 1.4)
-        ball.setColorAt(0.0, QColor(255, 255, 255, 235))
-        ball.setColorAt(0.35, self.color.lighter(115))
-        ball.setColorAt(1.0, self.color.darker(160))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(ball)
-        painter.drawEllipse(center, core, core)
-        if self.state in ("thinking", "working"):  # a ring that turns
-            pen = QPen(self.color.lighter(130), max(1.5, side / 14))
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            box = QRectF(center.x() - side * 0.42, center.y() - side * 0.42, side * 0.84, side * 0.84)
-            painter.drawArc(box, int(-t * 360 * 16) % (360 * 16), 100 * 16)
-
 
 def heart_path(rect):
     """A plain heart filling rect (the fallback picture, and the bullet of the Home page)."""

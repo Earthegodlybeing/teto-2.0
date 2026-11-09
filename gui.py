@@ -73,6 +73,7 @@ from gui_common import (
     THEME,
     VOICES,
     Signals,
+    WheelGuard,
     _label,
     ask_yes_no,
     choose_fonts,
@@ -100,6 +101,7 @@ class MainWindow(
         self.engine = engine
         self.signals = signals
         self.live = live
+        self.wheel_guard = WheelGuard(self)  # the mouse wheel scrolls pages, not unclicked fields (watch() below)
         self.runner = runner or gui_core.JobRunner(signals.event.emit)
         self.voice = voice or gui_core.VoiceListener(signals.event.emit, args=voice_args())
         self.play = play or play_wake_sound  # called with no arguments when "hey Teto" is heard
@@ -177,6 +179,7 @@ class MainWindow(
         self.mode_buttons.get(self.mode_now, self.mode_buttons["auto"]).setChecked(True)
         self._show_voice(getattr(session, "current", "teto"), self.mode_now)
         self.show_page("Home")
+        self.wheel_guard.watch(self)  # every page's fields, once; show_page() adds ones made later
         self.inbox_clock.start()
         signals.event.connect(self.on_event)
         self.add_line("(Enter sends, Shift+Enter makes a new line. The chips below put a command in the box.)")
@@ -269,6 +272,7 @@ class MainWindow(
         before = PAGES[self.pages.currentIndex()]
         self.pages.setCurrentIndex(PAGES.index(name))
         self.nav[name].setChecked(True)
+        self.wheel_guard.watch(self.pages.currentWidget())  # fields made since the page was built, too
         if before == "Notifications" and name != "Notifications":
             self.leave_notifications()
         if name == "Notifications":

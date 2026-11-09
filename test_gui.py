@@ -344,8 +344,9 @@ class JobsPageTests(unittest.TestCase):
     def test_every_job_has_a_view_and_a_list_entry(self):
         window = self.make()
         self.assertEqual(set(window.job_views), {job.id for job in gui.gui_core.JOBS})
-        window.select_job("code")
-        self.assertIs(window.job_stack.currentWidget(), window.job_views["code"].page)
+        window.select_job("meetup")
+        self.assertIs(window.job_stack.currentWidget(), window.job_views["meetup"].page)
+        self.assertEqual(len(window.job_views), 5)  # Dawid 2026-11-09: related jobs are one job now
 
     def test_start_asks_first_and_no_means_nothing_starts(self):
         window = self.make()
@@ -394,8 +395,8 @@ class JobsPageTests(unittest.TestCase):
     def test_a_second_browser_job_is_refused(self):
         window = self.make()
         window.start_job("chat", confirm=lambda q: True)
-        self.assertFalse(window.start_job("code", confirm=lambda q: True))
-        self.assertIn("Stop \"Chat in an app\" first", window.job_views["code"].console.toPlainText())
+        self.assertFalse(window.start_job("meetup", confirm=lambda q: True))
+        self.assertIn("Stop \"Chat in an app\" first", window.job_views["meetup"].console.toPlainText())
         self.assertTrue(window.start_job("checks"))  # no browser, no question
 
     def test_output_answers_and_the_end_of_a_job(self):
@@ -460,7 +461,8 @@ class JobsPageTests(unittest.TestCase):
             logs.mkdir()
             with mock.patch.object(gui.gui_core, "LOGS", logs):
                 window = self.make()
-                view = window.job_views["review"]
+                view = window.job_views["grow"]  # the review box sits on the grow job's page
+                self.assertFalse(view.start_button.isHidden())  # Start stays: it runs the grow job
                 self.assertEqual(view.packet.toPlainText(), "")
                 view.copy_button.click()
                 self.assertIn("no packet to copy yet", view.console.toPlainText())
@@ -475,7 +477,8 @@ class JobsPageTests(unittest.TestCase):
                 view.reply.setPlainText("VERDICT: approve\nREASON: fine")
                 view.read_button.click()
                 self.assertEqual((logs / "claude_reply.txt").read_text(encoding="utf-8"), "VERDICT: approve\nREASON: fine")
-                self.assertEqual(window.runner.started, [("review", [])])  # run_claude_verdict.py reads logs/claude_reply.txt
+                self.assertEqual(window.runner.started, [])  # read here at once, nothing started or sent
+                self.assertIn("VERDICT: APPROVE", view.console.toPlainText().upper())
 
     def test_stop_everything_ends_the_jobs_too(self):
         window = self.make()
@@ -1187,6 +1190,38 @@ class SettingsPageTests(unittest.TestCase):
                                      make_rvc=make_rvc)  # fmt: skip
         self.addCleanup(self.window.deleteLater)
         self.page = self.window.settings_page
+
+    def test_scrolling_over_a_field_scrolls_the_page_and_never_changes_the_value(self):  # Dawid 2026-11-09
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QScrollArea, QSpinBox
+
+        self.window.resize(1000, 500)
+        self.window.nav["Settings"].click()
+        self.window.show()
+        self.app.processEvents()
+        box = self.page.findChildren(QSpinBox)[0]
+        bar = self.page.findChild(QScrollArea, "settingsScroll").verticalScrollBar()
+        before, top = box.value(), bar.value()
+
+        def wheel(target):
+            event = QWheelEvent(QPointF(5, 5), QPointF(box.mapToGlobal(QPoint(5, 5))), QPoint(0, 0), QPoint(0, -120),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase,
+                                False)  # fmt: skip
+            self.app.sendEvent(target, event)
+            self.app.processEvents()
+
+        wheel(box)
+        self.assertEqual(box.value(), before)  # not clicked: the value stays
+        self.assertGreater(bar.value(), top)  # the page scrolled instead
+        with mock.patch.object(box, "hasFocus", return_value=True):  # clicked: the wheel belongs to the field
+            wheel(box)
+        self.assertNotEqual(box.value(), before)
+
+    def test_the_status_dot_is_a_plain_circle_that_never_redraws_on_a_timer(self):  # Dawid 2026-11-09
+        self.assertFalse(hasattr(self.window.orb, "_timer"))
+        self.window.orb.set_state("thinking", "#ff0000")
+        self.assertEqual(self.window.orb.state, "thinking")
 
     def test_it_is_the_last_page_with_its_own_button(self):
         self.assertEqual(gui.PAGES[-1], "Settings")

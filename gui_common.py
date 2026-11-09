@@ -1,8 +1,19 @@
 """gui_common.py - what every part of the Teto window shares: the colours, fonts and style sheet, the page names,
 the settings key lists, Signals, the message box helper. (Split out of gui.py, 2026-10-26.)"""
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import QLabel, QMessageBox, QPlainTextEdit
+from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QAbstractSlider,
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
+    QLabel,
+    QMessageBox,
+    QPlainTextEdit,
+    QScrollBar,
+    QWidget,
+)
 
 import gui_core
 
@@ -256,3 +267,30 @@ def ask_yes_no(parent, title, text, *, register=None):
     finally:
         if register is not None:
             register(None)
+
+
+class WheelGuard(QObject):
+    """Dawid 2026-11-09: "I kept changing [settings] by mistake when I scrolled". A spin box, drop-down or slider
+    takes the mouse wheel only after it was clicked (has the focus); otherwise the wheel scrolls the page around it.
+    watch(window) puts it on those fields only (an app-wide filter would send every Qt event through Python); the
+    window calls it again when a page is shown, for fields made later."""
+
+    GUARDED = (QAbstractSpinBox, QComboBox, QAbstractSlider)
+
+    def watch(self, root):
+        for widget in root.findChildren(QWidget):
+            if isinstance(widget, self.GUARDED) and not isinstance(widget, QScrollBar):
+                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # a wheel never gives it the focus
+                widget.installEventFilter(self)  # (installing twice keeps one)
+
+    def eventFilter(self, obj, event):
+        if event.type() != QEvent.Type.Wheel or not isinstance(obj, self.GUARDED) or obj.hasFocus():
+            return False
+        if isinstance(obj, QScrollBar):  # a page's own scroll bar always scrolls (it is a slider too)
+            return False
+        parent = obj.parentWidget()
+        while parent is not None and not isinstance(parent, QAbstractScrollArea):
+            parent = parent.parentWidget()
+        if parent is not None:  # the page scrolls instead
+            QApplication.sendEvent(parent.viewport(), event.clone())
+        return True

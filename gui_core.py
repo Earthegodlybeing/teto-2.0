@@ -258,7 +258,7 @@ _CHAT_OPTIONS = (
 
 
 CHAT_APPS = {"whatsapp": "WhatsApp", "instagram": "Instagram", "messenger": "Messenger", "discord": "Discord"}
-CHOICE_LABELS = {**CHAT_APPS, "diff": "My diff"}  # how a drop-down shows a choice (else: its name, capitalized)
+CHOICE_LABELS = {**CHAT_APPS, "diff": "My diff", "duel": "Code duel"}  # how a drop-down shows a choice (else: its name, capitalized)
 
 
 def choice_label(choice):
@@ -281,7 +281,7 @@ def _problem(tip):
 
 
 JOBS = (
-    Job("chat", "Chat in an app", "Chat apps", "run_chat.py",
+    Job("chat", "Chat in an app", "Chats and AIs", "run_chat.py",
         "Teto answers new messages in her own voice in the chat that is open and in front in the Teto browser: "
         "WhatsApp, Instagram, Messenger or Discord (pick the app). Discord: a direct message gets every message "
         "answered, a group or server channel only the messages that ping you; Discord's rules forbid automating an "
@@ -289,33 +289,36 @@ JOBS = (
         "Teto will answer new messages by herself in the {app} chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_JOB_OPTIONS, log_prefix="whatsapp|instagram|messenger|discord", answers=True),
-    Job("meetup", "AI meetup", "AI meetups", "run_meetup.py",
-        "Teto hosts any mix of AIs on ONE problem: tick who joins. She says hello to each in turn, passes every answer "
+    Job("meetup", "AI meetup", "Chats and AIs", "run_meetup.py",
+        "Talk: Teto hosts any mix of AIs on ONE problem: tick who joins. She says hello to each in turn, passes every answer "
         "on round the circle with a line of her own, and asks ALL of them to confirm before she calls it solved. "
         "ChatGPT and DeepSeek talk in their tabs in the Teto browser (logged in by you); Codex answers read-only from "
         "an empty folder; Neru and Miku run in LM Studio on this PC. The Result box shows the answer and the whole talk, "
-        "also while it runs (saved as logs/meetup-<time>.md).",
+        "also while it runs (saved as logs/meetup-<time>.md). Code duel: Teto, ChatGPT and DeepSeek each write code for "
+        "the problem, hunt for bugs in the others' code, then vote for the best (the ticks are ignored).",
         "Teto will type into the ticked chat sites in the Teto browser by herself (they must be logged in), start "
         "Codex on your ChatGPT account if ticked (it uses your Codex limits, read-only) and ask Neru or Miku in LM "
-        "Studio if ticked (Neru is big: loading it, and swapping with Teto's model, can take minutes).",
+        "Studio if ticked (Neru is big: loading it, and swapping with Teto's model, can take minutes). A code duel "
+        "types into chatgpt.com and chat.deepseek.com (both logged in); stopping it early loses its log.",
         (
+            Option("kind", "Kind", "choice", "--kind", "talk",
+                   "Talk: the ticked AIs solve one problem together. Code duel: Teto, ChatGPT and DeepSeek write code "
+                   "and vote (the ticks are ignored).", choices=("talk", "duel")),
             Option("chatgpt", "ChatGPT (Teto browser)", "flag", "--chatgpt", True),
             Option("deepseek", "DeepSeek (Teto browser)", "flag", "--deepseek", True),
             Option("codex", "Codex (read-only, your Codex limits)", "flag", "--codex", False),
             Option("neru", "Neru (LM Studio, big and slow)", "flag", "--neru", False),
             Option("miku", "Miku (LM Studio)", "flag", "--miku", False),
-            _problem("Any problem with a checkable answer. Nothing ticked means ChatGPT and DeepSeek."),
-        ), log_prefix="meetup", result_box=True),
-    Job("code", "Code duel", "AI meetups", "run_code_challenge.py",
-        "Teto, ChatGPT and DeepSeek each write code, hunt for bugs in the others' code, then vote for the best.",
-        "Teto will type into chatgpt.com and chat.deepseek.com in the Teto browser by herself (both must be logged in). "
-        "Stopping early loses the talk log.",
-        (_problem("A small Python function to write, with examples."),), log_prefix="code_challenge"),
-    Job("grow", "1. Grow: make a change", "Grow Teto", "run_grow.py",
+            _problem("Any problem with a checkable answer (Talk; nothing ticked means ChatGPT and DeepSeek), or a "
+                     "small Python function with examples (Code duel)."),
+        ), log_prefix="meetup|code_challenge", result_box=True),
+    Job("grow", "Grow Teto", "Teto herself", "run_grow.py",
         "Teto gets new code, safely. Auto: Codex writes it from your idea (logs/idea.txt); if Codex fails, Antigravity "
         "tries. Or give a diff you wrote. Only toolbox.py, commands.py and new test_grow_*.py may change; the whole "
         "suite and ruff must pass; then one commit on its own branch (the teto2-grow folder) and the review packet. "
-        "Neru takes a first look; Claude has the last word in step 2. Merging stays yours.",
+        "Neru takes a first look; Claude has the last word in the review box below (Copy packet, paste into a NEW "
+        "Claude chat, paste its whole answer back, Read answer: approve, change or reject; anything else is "
+        "\"unclear\", never a yes). Merging stays yours.",
         "Teto will make a local git branch in a folder next to the Teto folder and run the whole test suite twice and "
         "ruff there (this runs the new code inside the tests). Codex uses your Codex limits (only that folder, network "
         "off); Antigravity your Google limits (text only); Neru loads in LM Studio if ticked; with ANTHROPIC_API_KEY "
@@ -334,20 +337,14 @@ JOBS = (
                    "The clean run tells a broken worktree from a broken change: keep it unless you are sure."),
             Option("no_review", "No automatic review", "flag", "--no-review", False,
                    "No Neru first look and no Claude through the Anthropic API (that one needs ANTHROPIC_API_KEY, a few "
-                   "cents). The packet still waits in step 2 for you to paste."),
+                   "cents). The packet still waits in the review box for you to paste."),
             Option("neru", "Neru takes a first look (local, free)", "flag", "--neru", True,
                    "Without an Anthropic API key, Neru (the big model in LM Studio) reviews a passed change first: free, "
                    "nothing leaves the PC, but it loads for a minute or two. Claude by hand stays the last word."),
             Option("probe", "Only check that it is there (sends nothing)", "flag", "--probe", False,
                    "Prints where Codex or Antigravity (agy) is and its version, and nothing else runs.", harmless=True),
-        ), browser=False, log_prefix="grow"),
-    Job("review", "2. Grow: Claude review", "Grow Teto", "run_claude_verdict.py",
-        "After step 1 (when no automatic review ran): press Copy packet, paste it into a NEW Claude chat, copy Claude's "
-        "whole answer (its copy button) into the answer box here and press Read answer. It reads the verdict: approve, "
-        "change or reject; anything else is \"unclear\", never a yes. A proposed fix is saved as a .diff in logs/. "
-        "Nothing is sent, applied, merged or run.",
-        "", browser=False, log_prefix="claude_review", paste_box=True),
-    Job("voiceid", "Teach Teto your voice", "Voice and checks", "setup_voice_id.py",
+        ), browser=False, log_prefix="grow", paste_box=True),
+    Job("voiceid", "Teach Teto your voice", "Teto herself", "setup_voice_id.py",
         "Only your voice wakes her: you say a few short phrases (\"Hey Teto, open notepad\"...) and she keeps a voice "
         "print, numbers that describe your voice (data/voice_id.json; never sound; delete it and she forgets). The first "
         "run installs sherpa-onnx (about 2 MB) into the voice add-on and downloads a speaker model (about 26 MB).",
@@ -356,7 +353,7 @@ JOBS = (
         (Option("count", "Phrases", "number", "--count", 8, "More phrases make a steadier voice print (3 to 15).",
                 low=3, high=15),),
         browser=False),
-    Job("checks", "Tests and lint", "Voice and checks", "run_checks.py",
+    Job("checks", "Tests and lint", "Teto herself", "run_checks.py",
         "Runs every unit test, then ruff. Nothing is clicked or typed.",
         "", browser=False, log_prefix="checks.txt"),
 )  # fmt: skip

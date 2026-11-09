@@ -131,7 +131,7 @@ class SettingsTests(unittest.TestCase):
 class WindowTests(unittest.TestCase):
     def test_the_jobs_page_has_it_in_the_one_chat_job_with_a_chat_type(self):
         job = gui_core.JOB_BY_ID["chat"]  # Dawid 2026-11-06: one compact "Chat in an app" job, the app is a choice
-        self.assertEqual((job.title, job.group, job.script), ("Chat in an app", "Chat apps", "run_chat.py"))
+        self.assertEqual((job.title, job.group, job.script), ("Chat in an app", "Chats and AIs", "run_chat.py"))
         self.assertTrue((gui_core.HERE / "run_discord.py").is_file())  # still there for VS Code's Run button
         self.assertTrue(job.answers and job.browser)
         self.assertIn("discord", job.log_prefix.split("|"))

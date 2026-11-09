@@ -267,7 +267,7 @@ class JobTests(unittest.TestCase):
             self.assertIn("Teto will answer", gui_core.start_question(job, {"style": "teto"}))
             self.assertIn("Teto browser", gui_core.start_question(job, {"style": "miku"}))  # the browser keeps its name
             self.assertIn("Miku drafts every reply", gui_core.start_question(job, {"style": "miku", "ask": True}))
-        self.assertFalse(any(option.kind == "choice" for option in gui_core.JOB_BY_ID["code"].options))
+        self.assertFalse(any(option.kind == "choice" for option in gui_core.JOB_BY_ID["checks"].options))
 
     def test_numbers_are_clamped_and_bad_numbers_fall_back(self):
         job = gui_core.JOB_BY_ID["chat"]
@@ -275,9 +275,9 @@ class JobTests(unittest.TestCase):
         self.assertEqual(gui_core.job_argv(job, {"minutes": "lots"})[-2:], ["--minutes", "10"])
 
     def test_problem_text_is_one_argument_and_empty_means_the_default(self):
-        job = gui_core.JOB_BY_ID["code"]
-        self.assertEqual(gui_core.job_argv(job, {"problem": "  write\n fizzbuzz  "}), ["write fizzbuzz"])
-        self.assertEqual(gui_core.job_argv(job, {"problem": "   "}), [])
+        job, nobody = gui_core.JOB_BY_ID["meetup"], {"chatgpt": False, "deepseek": False}
+        self.assertEqual(gui_core.job_argv(job, {**nobody, "problem": "  write\n fizzbuzz  "}), ["write fizzbuzz"])
+        self.assertEqual(gui_core.job_argv(job, {**nobody, "problem": "   "}), [])
         self.assertNotIn("wiki", gui_core.JOB_BY_ID)  # Dawid 2026-11-06: the Wikipedia test is not needed any more
 
     def test_the_start_question_says_what_happens_by_itself(self):
@@ -325,7 +325,7 @@ class JobTests(unittest.TestCase):
         job = gui_core.JOB_BY_ID["meetup"]
         for gone in ("trio", "chatgpt", "deepseek"):  # Dawid 2026-11-06: one meetup, tick who joins
             self.assertNotIn(gone, gui_core.JOB_BY_ID)
-        self.assertEqual([j.id for j in gui_core.JOBS if j.group == "AI meetups"], ["meetup", "code"])
+        self.assertEqual([j.id for j in gui_core.JOBS if j.group == "Chats and AIs"], ["chat", "meetup"])  # + the code duel
         self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), ["--chatgpt", "--deepseek"])
         argv = gui_core.job_argv(job, {"chatgpt": False, "deepseek": False, "codex": True, "neru": True, "miku": True,
                                        "problem": "  what is  2+2 "})  # fmt: skip
@@ -341,7 +341,7 @@ class JobTests(unittest.TestCase):
         for job in gui_core.JOBS:
             if not groups or groups[-1] != job.group:
                 groups.append(job.group)
-        self.assertEqual(groups, ["Chat apps", "AI meetups", "Grow Teto", "Voice and checks"])  # each group once
+        self.assertEqual(groups, ["Chats and AIs", "Teto herself"])  # each group once
         for gone in ("claude", "claudepacket", "claudeverdict", "growcodex"):  # no auto-paste job; one grow job
             self.assertNotIn(gone, gui_core.JOB_BY_ID)
 
@@ -369,17 +369,23 @@ class JobTests(unittest.TestCase):
         self.assertEqual(gui_core.start_question(job, {"probe": True}), "")  # only finding Codex sends nothing
         self.assertFalse(job.browser)
 
-    def test_the_review_job_only_reads_a_file(self):
-        job = gui_core.JOB_BY_ID["review"]
-        self.assertEqual(gui_core.job_argv(job, gui_core.defaults(job)), [])  # it reads logs/claude_reply.txt
-        self.assertEqual(gui_core.start_question(job, {}), "")  # reading a file sends nothing
-        self.assertIn("NEW Claude chat", job.about)
-        self.assertTrue(job.paste_box)
-        self.assertFalse(job.browser)
-        self.assertEqual(gui_core.browser_conflict(job, ["grow"]), "")
+    def test_the_code_duel_is_a_kind_of_meetup_and_the_review_box_sits_on_the_grow_job(self):  # Dawid 2026-11-09
+        import run_meetup
+
+        meetup = gui_core.JOB_BY_ID["meetup"]
+        self.assertEqual(gui_core.job_argv(meetup, {"kind": "duel", "problem": "fizzbuzz"})[:2], ["--kind", "duel"])
+        self.assertEqual(gui_core.choice_label("duel"), "Code duel")
+        self.assertEqual(run_meetup.split_kind(["--kind", "duel", "--chatgpt", "fizz"]), ("duel", ["--chatgpt", "fizz"]))
+        self.assertEqual(run_meetup.split_kind(["--neru", "2+2"]), ("talk", ["--neru", "2+2"]))
+        grow = gui_core.JOB_BY_ID["grow"]
+        self.assertTrue(grow.paste_box)
+        self.assertIn("NEW Claude chat", grow.about)
+        for gone in ("code", "review"):
+            self.assertNotIn(gone, gui_core.JOB_BY_ID)
+        self.assertEqual([j.id for j in gui_core.JOBS], ["chat", "meetup", "grow", "voiceid", "checks"])
 
     def test_only_one_browser_job_at_a_time(self):
-        job = gui_core.JOB_BY_ID["code"]
+        job = gui_core.JOB_BY_ID["meetup"]
         self.assertEqual(gui_core.browser_conflict(job, ["chat"]), "Chat in an app")
         self.assertEqual(gui_core.browser_conflict(job, ["checks"]), "")
         self.assertEqual(gui_core.browser_conflict(gui_core.JOB_BY_ID["checks"], ["chat"]), "")
@@ -391,9 +397,9 @@ class JobTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             logs = Path(folder)
-            job = gui_core.JOB_BY_ID["code"]
+            job = gui_core.JOB_BY_ID["meetup"]  # a talk or a code duel: the newest of both
             self.assertIsNone(gui_core.latest_log(job, logs))
-            old, new = logs / "code_challenge-1.md", logs / "code_challenge-2.md"
+            old, new = logs / "code_challenge-1.md", logs / "meetup-2.md"
             old.write_text("a")
             new.write_text("b")
             os.utime(old, (1, 1))
