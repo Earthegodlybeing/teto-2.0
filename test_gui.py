@@ -527,6 +527,25 @@ class MemoryAndModelsPageTests(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_an_empty_table_says_what_will_be_there_and_how_to_fill_it(self):  # Dawid 2026-11-09: decorate the pages
+        store = self.store()
+        window = self.make(memory=store)
+        window.refresh_memories()
+        hint = window.memory_hint
+        self.assertFalse(hint.isHidden())
+        self.assertIn("Nothing saved yet", hint.hint)
+        store.add("Dawid likes techno", "fact")
+        window.refresh_memories()
+        self.assertTrue(hint.isHidden())  # there is something: no hint over it
+        window.memory_search.setText("zebra <b>")
+        window.refresh_memories()
+        self.assertFalse(hint.isHidden())
+        self.assertEqual(hint.hint, 'Nothing in her memory matches "zebra <b>".')
+        self.assertIn("&lt;b&gt;", hint.text())  # typed text never becomes markup
+        self.assertFalse(window.notification_hint.isHidden())
+        self.assertIn("Nothing for you yet", window.notification_hint.hint)
+        self.assertIn("press Run", window.stack_hint.hint)
+
     def test_memory_page_lists_adds_changes_and_forgets(self):
         store = self.store()
         store.add("Dawid likes techno")
@@ -1636,6 +1655,34 @@ class HomePageTests(unittest.TestCase):
         self.assertEqual(card.face()[0], "talk1")
         card.resize(300, 412)
         self.assertFalse(card.grab().isNull())
+
+    def test_her_face_sits_beside_the_message_box_and_follows_her_state(self):  # Dawid 2026-11-09
+        window, _ = self.make()
+        face = window.chat_face
+        self.assertFalse(face.isHidden())
+        self.assertEqual((face.state, face.face()[0]), ("idle", "closed"))
+        window.resize(1180, 760)
+        window.show_page("Chat")
+        window.show()
+        self.app.processEvents()
+        self.assertLess(face.x(), window.prompt.x())  # left of the box you write in
+        self.assertEqual(face.y(), window.prompt.y())
+        window.hide()
+        face.phase = lambda: 1.0
+        window.on_event("state", {"busy": True, "persona": "teto", "status": None})
+        self.assertEqual((face.state, face.face()[0]), ("thinking", "think"))
+        self.assertIsNotNone(face.face()[1])
+        self.assertFalse(face.grab().isNull())
+
+    def test_the_small_face_hides_when_the_drawings_are_missing(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            face = gui.gui_home.FaceView(100, 80, folder)
+            self.addCleanup(face.deleteLater)
+            self.assertTrue(face.isHidden())
+            face.set_state("speaking")
+            self.assertFalse(face.grab().isNull())  # nothing to draw, nothing breaks
 
     def test_the_frame_glitches_when_her_state_changes_and_now_and_then(self):  # his animation, 2026-11-09
         core = gui.gui_core

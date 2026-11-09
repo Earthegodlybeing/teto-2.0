@@ -624,6 +624,38 @@ class SavedChatTests(unittest.TestCase):
         system = self.replies[-1][0]["content"]
         self.assertIn("Earlier chat (earlier today): Talked about Minecraft server lag", system)
 
+    def test_the_next_line_waits_for_a_summary_that_is_being_written(self):
+        import threading
+
+        started, go_on, order = threading.Event(), threading.Event(), []
+
+        def chat(messages, **kwargs):
+            if "Sum it up" in messages[0]["content"]:
+                started.set()
+                go_on.wait(5)
+                order.append("summary done")
+                return "Talked about questions and answers."
+            order.append("answer")
+            return "ok"
+
+        self.chat = chat
+        self.make_agent = lambda name: __import__("agents").get_agent(name, chat=chat)
+        session = self.session()
+        for number in range(12 + 6):
+            session.handle(f"message number {number}")
+        writer = threading.Thread(target=self.queued[0])
+        writer.start()
+        self.assertTrue(started.wait(5))
+        del order[:]
+        line = threading.Thread(target=session.handle, args=("one more",))
+        line.start()
+        line.join(0.3)
+        self.assertTrue(line.is_alive())  # it waits: the model is busy with the summary
+        go_on.set()
+        line.join(5)
+        writer.join(5)
+        self.assertEqual(order, ["summary done", "answer"])
+
     def test_reset_clears_the_chat_but_keeps_it_for_an_episode(self):
         session = self.session()
         session.handle("hello")

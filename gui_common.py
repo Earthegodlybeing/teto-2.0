@@ -1,5 +1,7 @@
 """gui_common.py - what every part of the Teto window shares: the colours, fonts and style sheet, the page names,
 the settings key lists, Signals, the message box helper. (Split out of gui.py, 2026-10-26.)"""
+import html
+
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
@@ -159,7 +161,9 @@ QListWidget {{ padding: 4px; }}
 QListWidget::item {{ padding: 7px 8px; border-radius: 8px; }}
 QListWidget::item:selected {{ background: rgba(238, 58, 95, 0.25); color: {t['text']}; }}
 QListWidget::item:hover:!selected {{ background: {t['raised']}; }}
-QHeaderView::section {{ background: {t['rail']}; color: {t['dim']}; border: none; padding: 6px; }}
+QHeaderView::section {{ background: {t['rail']}; color: {t['blush']}; border: none; padding: 6px;
+    border-bottom: 1px solid {t['teto']}; font-family: "{fonts['display']}"; }}
+QLabel#emptyHint {{ color: {t['dim']}; background: transparent; font-size: 14px; }}
 QTableWidget {{ gridline-color: {t['line']}; }}
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {t['dim']}; border-radius: 5px;
@@ -271,6 +275,40 @@ def ask_yes_no(parent, title, text, *, register=None):
     finally:
         if register is not None:
             register(None)
+
+
+class EmptyHint(QLabel):
+    """A line in the middle of an empty table: what will be here and how to fill it (an empty page is an
+    invitation, not a blank). It shows itself while the table has no rows; set_hint(text) changes the line."""
+
+    def __init__(self, table, text=""):
+        super().__init__(table.viewport())
+        self.setObjectName("emptyHint")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._table = table
+        table.viewport().installEventFilter(self)
+        for signal in (table.model().rowsInserted, table.model().rowsRemoved, table.model().modelReset):
+            signal.connect(self.refresh)
+        self.set_hint(text)
+
+    def set_hint(self, text):
+        self.hint = text
+        self.setText(f'<span style="color:{THEME["pink"]}; font-size:22px;">&#10022;</span><br>'
+                     f"{html.escape(text)}")  # fmt: skip
+        self.refresh()
+
+    def refresh(self, *_):
+        self.setVisible(self._table.rowCount() == 0)
+        area = self._table.viewport().rect()
+        self.setGeometry(area.adjusted(24, 8, -24, -8))
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            self.refresh()
+        return False
 
 
 class WheelGuard(QObject):

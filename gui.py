@@ -362,6 +362,7 @@ class MainWindow(
         color = STATE_COLORS[state]
         label, detail = gui_core.state_text(state, jobs=jobs, unread=self._unread)
         self.orb.set_state(state, color)
+        self.chat_face.set_state(state)
         self.orb_text.setText(label)
         self.orb_detail.setText(detail)
         model = self.status.text().removeprefix("Loaded model:").strip()

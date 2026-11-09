@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 NEAR = 42.0  # how far from the background colour still counts as background (0-441)
 SOFT = 110.0  # along the cut: this far from the background colour is fully solid
@@ -61,13 +61,14 @@ def cut_out(image, gap=0):
     open_way = near
     for _ in range(gap):  # the drawing grows by `gap` pixels: narrow openings close
         open_way = ~_grow(~open_way)
-    removed = np.zeros_like(near)
-    removed[0], removed[:, 0], removed[:, -1] = open_way[0], open_way[:, 0], open_way[:, -1]
-    while True:  # spread through the background from the top and the sides
-        wider = _grow(removed) & open_way
-        if wider.sum() == removed.sum():
-            break
-        removed = wider
+    # Spread through the background from the top and the sides: a rim of "background" is laid along those three
+    # edges (not the bottom), so one fill from the corner reaches every part that touches them.
+    height, width = open_way.shape
+    rim = np.ones((height + 1, width + 2), dtype=np.uint8)
+    rim[1:, 1:-1] = open_way
+    reached = Image.fromarray(rim * 255).copy()  # (a copy: the picture made from an array cannot be written to)
+    ImageDraw.floodfill(reached, (0, 0), 128)
+    removed = (np.asarray(reached) == 128)[1:, 1:-1]
     for _ in range(gap):  # ... and back up to the drawing itself
         removed = _grow(removed) & near
     edge = _grow(_grow(removed)) & ~removed

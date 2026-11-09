@@ -5,6 +5,7 @@
                                  heart when there are none. set_image(path)
     TetoCard()                   the Home page's big card: Dawid's own frame (assets/ui/frame.png) with her mood
                                  picture, a live face under it and what she is doing. set_image(path), set_state(...)
+    FaceView(100, 80)            only the live face, small: it sits beside the Chat page's message box
     StatCard("Voice", on_click)  a small clickable card: set_value("Listening", "say your command")
     HomePage(window)             the first page: her card on the left; greeting, four cards and the latest chat beside it
 
@@ -67,11 +68,11 @@ def _label(text, name=None, wrap=False):
 class _Animated(QWidget):
     """A widget that redraws itself on a timer, but only while it is visible (a hidden page costs nothing)."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, interval=FRAME_MS):
         super().__init__(parent)
         self._started = time.monotonic()
         self._timer = QTimer(self)
-        self._timer.setInterval(FRAME_MS)
+        self._timer.setInterval(interval)
         self._timer.timeout.connect(self.update)
 
     def phase(self):
@@ -282,6 +283,7 @@ def _see_through(pixmap):
     return all(image.pixelColor(x, y).alpha() < 20 for x, y in ((0, 0), (w, 0), (0, h), (w, h)))
 
 
+CARD_MS = 50  # the card and the small face redraw 20 times a second: the mouth moves 8 and the glitch 12 times
 FRAME_SIZE = (452, 624)  # assets/ui/frame*.png: Dawid's frame with its shards and sparkles, calm and glitching
 JITTER = {"frame_glitch2": 5, "frame_glitch4": -5}  # her picture and face jump sideways with these frames (units)
 SCREEN = (111, 61, 240, 536)  # the dark screen inside it: x, y, width, height
@@ -311,7 +313,7 @@ class TetoCard(_Animated):
     It keeps the frame's shape at any size. Missing drawings (no assets/ui) only mean a plain border and no face."""
 
     def __init__(self, folder=None, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, CARD_MS)
         self.folder = Path(folder) if folder is not None else gui_core.UI_DIR
         self.state, self.color = "idle", QColor("#8a7480")
         self.label, self.detail = "Idle", ""
@@ -518,6 +520,54 @@ class TetoCard(_Animated):
         painter.drawText(lower, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
                          | Qt.TextFlag.TextWordWrap, self.detail)  # fmt: skip
         painter.setPen(Qt.PenStyle.NoPen)
+
+
+class FaceView(_Animated):
+    """Dawid's face alone, small (the Chat page: the message box is where you talk to her, so she looks at you from
+    beside it: asleep when idle, blinking when awake, a stare while she thinks, a moving mouth while she talks).
+    Hidden when the drawings are missing."""
+
+    def __init__(self, width=100, height=80, folder=None, parent=None):
+        super().__init__(parent, CARD_MS)
+        self.folder = Path(folder) if folder is not None else gui_core.UI_DIR
+        self.state = "idle"
+        self._art = {}
+        self._scaled = {}
+        self.setFixedSize(QSize(width, height))
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setToolTip("Teto. Her eyes show what she is doing.")
+        self.setVisible(self.art("open") is not None)
+
+    def set_state(self, state):
+        if state != self.state:
+            self.state = state
+            self.update()
+
+    def art(self, name):
+        if name not in self._art:
+            pixmap = QPixmap(str(self.folder / f"face_{name}.png"))
+            self._art[name] = None if pixmap.isNull() else pixmap
+        return self._art[name]
+
+    def face(self):
+        """The face shown right now: (its name, the drawing or None)."""
+        name = gui_core.face_name(self.state, self.phase())
+        return name, self.art(name)
+
+    def paintEvent(self, _event):
+        name, drawing = self.face()
+        if drawing is None:
+            return
+        if name not in self._scaled:
+            self._scaled[name] = drawing.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation)  # fmt: skip
+        scaled = self._scaled[name]
+        painter = QPainter(self)
+        try:
+            painter.drawPixmap(QPointF((self.width() - scaled.width()) / 2, (self.height() - scaled.height()) / 2),
+                               scaled)  # fmt: skip
+        finally:
+            painter.end()
 
 
 class StatCard(QFrame):

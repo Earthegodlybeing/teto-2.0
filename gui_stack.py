@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 import aistack
 import config
 import gui_core
-from gui_common import _label
+from gui_common import EmptyHint, _label
 
 
 class StackMixin:
@@ -88,6 +88,7 @@ class StackMixin:
         for column in (0, 1, 2, 3):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.stack_table.itemSelectionChanged.connect(self.show_stack_details)
+        self.stack_hint = EmptyHint(self.stack_table, "No tasks yet. Write one in the box above and press Run.")
         self.stack_details = QPlainTextEdit()
         self.stack_details.setObjectName("console")
         self.stack_details.setReadOnly(True)

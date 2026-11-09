@@ -18,7 +18,8 @@ model when each one happened ("yesterday", "3 days ago, Fri 6 Nov").
 Honest limits: the summary is written by the chat model (one extra request each time, ~5 s, while the next message
 waits); a summary can be wrong; the chat file is plain text (a line that looks like a password or key is replaced
 before it is saved, like the memory's own secret check). /reset clears the chat but its talk still becomes an episode.
-Never raises into the chat: a broken file or a failed summary only means no episode this time.
+Never raises into the chat: a broken file or a failed summary only means no episode this time; after 3 failures in a
+row that piece of chat is dropped, so a model that cannot sum up is not asked again after every answer.
 """
 import json
 import re
@@ -31,12 +32,15 @@ HISTORY_FILE = Path(__file__).parent / "data" / "chat_history.json"  # data/ is 
 SUM_AT = 12  # messages (6 exchanges) that scrolled out of the chat before they become one episode
 MAX_UNSUMMED = 60  # never more than this many waiting (a broken model must not grow the file forever)
 KEEP = 300  # episodes kept; the oldest go beyond this
+GIVE_UP = 3  # failed summaries of the same waiting chat before it is dropped (a model that cannot do it must not
+#              be asked again after every single answer)
 RECENT = 3  # episodes given to a "remember when" question
 SUMMARY_TOKENS = 160
 LEFT_OUT = "(left out: it looked like a password, key or account number)"
 
 ASKS_BEFORE = re.compile(
-    r"\b(?:remember(?:\s+when|\s+what|\s+the)?|recall|last time|yesterday|the other day|earlier|before|last week|"
+    r"\b(?:remember(?:\s+when|\s+what|\s+the)?|recall|last time|yesterday|the other day|last week|"
+    r"earlier (?:today|we|you|i)\b|"
     r"we (?:talked|spoke|chatted)|(?:talk|talked|spoke|chatted) about|did i (?:tell|say|ask)|i told you|"
     r"what did (?:we|i|you))\b",
     re.IGNORECASE,
@@ -58,6 +62,7 @@ class ChatLog:
         self.path = Path(path)
         self._lock = threading.Lock()
         self._data = self._load()
+        self._failed = {}  # voice -> failed summaries in a row (not saved: a restart starts counting again)
 
     def _load(self):
         try:
@@ -120,7 +125,14 @@ class ChatLog:
         with self._lock:
             entry = self._entry(name)
             entry["unsummed"] = entry["unsummed"][count:]
+            self._failed.pop(name, None)
             self._save()
+
+    def failed(self, name):
+        """A summary did not work. True when it failed GIVE_UP times in a row: time to drop that chat."""
+        with self._lock:
+            self._failed[name] = self._failed.get(name, 0) + 1
+            return self._failed[name] >= GIVE_UP
 
 
 def _messages(value):
@@ -161,8 +173,10 @@ def sum_up(chat, log, store, name, *, model=None):
         text = clean_summary(chat(summary_messages(waiting, name), model=model or name, temperature=0.2,
                                   max_tokens=SUMMARY_TOKENS))
     except Exception:  # noqa: BLE001 - no episode this time; the chat waits and is tried again later
-        return None
-    if not text:
+        text = ""
+    if not text:  # failed or empty (a thinking model can spend all its tokens on thinking)
+        if log.failed(name):
+            log.done(name, len(waiting))
         return None
     try:
         number, _ = store.add(text, "episode", source=f"chat with {name.capitalize()} (summed up by her model)")

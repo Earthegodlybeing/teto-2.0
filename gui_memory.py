@@ -16,11 +16,13 @@ from PySide6.QtWidgets import (
 )
 
 import memory as memory_module
-from gui_common import _label, ask_yes_no
+from gui_common import EmptyHint, _label, ask_yes_no
 
 
 class MemoryMixin:
     """Memory page: what Teto keeps long-term (the methods of MainWindow that belong to it)."""
+
+    NO_MEMORIES = 'Nothing saved yet. Tell her "remember that I like techno", or use the box below.'
 
     # -- memory page ---------------------------------------------------------------------------------
     def _memory_page(self):
@@ -53,6 +55,7 @@ class MemoryMixin:
         for column in (0, 1, 3):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.memory_table, 1)
+        self.memory_hint = EmptyHint(self.memory_table, self.NO_MEMORIES)
 
         actions = QHBoxLayout()
         self.memory_kind = QComboBox()
@@ -92,6 +95,7 @@ class MemoryMixin:
         except (memory_module.MemoryProblem, memory_module.sqlite3.Error) as exc:
             self.memory_note.setText(f"Could not read the memory: {exc}")
             return
+        self.memory_hint.set_hint(f'Nothing in her memory matches "{words}".' if words else self.NO_MEMORIES)
         self.memory_table.setRowCount(len(found))
         for row, kept in enumerate(found):
             for column, value in enumerate((f"{kept.id}", kept.kind, kept.text, kept.created[:10])):

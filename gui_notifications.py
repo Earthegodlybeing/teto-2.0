@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui_common import PAGES, UNREAD, _label, ask_yes_no
+from gui_common import PAGES, UNREAD, EmptyHint, _label, ask_yes_no
 
 
 class NotificationsMixin:
@@ -44,6 +44,8 @@ class NotificationsMixin:
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.notification_table.itemSelectionChanged.connect(self.show_notification_details)
         layout.addWidget(self.notification_table, 1)
+        self.notification_hint = EmptyHint(self.notification_table, "Nothing for you yet. When a friend asks her to "
+                                           "tell you something in a chat job, it lands here.")  # fmt: skip
 
         self.notification_details = QPlainTextEdit()
         self.notification_details.setReadOnly(True)

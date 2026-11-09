@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 import config
 import gui_core
+import gui_home
 from gui_common import COLORS, COMMANDS, MODE_TIPS, MODES, VOICES, PromptBox, _label
 
 
@@ -125,6 +126,8 @@ class ChatMixin:
         self.send_button.setFixedHeight(80)
         self.send_button.setMinimumWidth(96)
         self.send_button.clicked.connect(self.send)
+        self.chat_face = gui_home.FaceView(100, 80)  # she looks at you from beside the box you write to her in
+        bottom.addWidget(self.chat_face)
         bottom.addWidget(self.prompt, 1)
         bottom.addWidget(self.send_button)
         layout.addLayout(bottom)

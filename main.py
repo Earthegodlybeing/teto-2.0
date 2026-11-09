@@ -80,6 +80,7 @@ class Session:
         self._sum_chat = chat  # the model call that sums up old talk (ModelManager.chat); None = llm.chat
         self._background = background or _in_background  # runs the summary without holding up the reply
         self._summing = threading.Lock()  # one summary at a time
+        self._model_turn = threading.RLock()  # a line being handled, or a summary: whoever uses the model now
         self.think = False  # the Think button: Teto thinks before her chat answers (slower, better on hard questions)
 
     def set_think(self, value=None):
@@ -146,7 +147,8 @@ class Session:
             if not self._summing.acquire(blocking=False):
                 return  # one is running; the rest waits for the next answer
             try:
-                episodes.sum_up(self._sum_chat or llm.chat, self.chatlog, self.memory, name)
+                with self._model_turn:  # after the reply is out; the next line waits for it (a few seconds)
+                    episodes.sum_up(self._sum_chat or llm.chat, self.chatlog, self.memory, name)
             finally:
                 self._summing.release()
 
@@ -166,6 +168,12 @@ class Session:
         del self._control_log[:-5]  # keep the last five
 
     def handle(self, text):
+        """Do one line and return the lines to show. A summary of old chat that is still being written (the
+        background thread of _keep_chat) finishes first: the two never use the model at the same time."""
+        with self._model_turn:
+            return self._handle(text)
+
+    def _handle(self, text):
         text = text.strip()
         if not text:
             return []

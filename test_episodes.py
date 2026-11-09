@@ -98,6 +98,22 @@ class SumUpTests(unittest.TestCase):
         self.assertEqual(len(self.log.waiting("teto")), 12)
         self.assertEqual(self.store.count(), 0)
 
+    def test_three_failures_in_a_row_drop_that_chat(self):  # a model that cannot sum up is not asked for ever
+        def chat(messages, **kwargs):
+            return "   "  # e.g. a thinking model that spent every token on thinking
+
+        for _ in range(episodes.GIVE_UP - 1):
+            self.assertIsNone(episodes.sum_up(chat, self.log, self.store, "teto"))
+            self.assertEqual(len(self.log.waiting("teto")), 12)
+        self.assertIsNone(episodes.sum_up(chat, self.log, self.store, "teto"))
+        self.assertEqual(self.log.waiting("teto", at_least=1), [])
+        self.assertEqual(self.store.count(), 0)
+
+    def test_a_success_starts_the_count_again(self):
+        self.assertIsNone(episodes.sum_up(lambda m, **k: "", self.log, self.store, "teto"))
+        self.assertIsNotNone(episodes.sum_up(lambda m, **k: "Talked about school.", self.log, self.store, "teto"))
+        self.assertEqual(self.log._failed, {})
+
     def test_a_secret_looking_summary_is_dropped_not_retried(self):
         self.assertIsNone(episodes.sum_up(lambda m, **k: "Dawid's api key is in the notes", self.log, self.store,
                                           "teto"))
@@ -140,7 +156,7 @@ class RecallTests(unittest.TestCase):
     def test_the_before_words(self):
         for text in ("remember when we fixed it?", "last time you said", "what did we decide", "I told you that"):
             self.assertIsNotNone(episodes.ASKS_BEFORE.search(text), text)
-        for text in ("open notepad", "what is 2+2", "rememberable"):
+        for text in ("open notepad", "what is 2+2", "rememberable", "save it before closing", "do it earlier"):
             self.assertIsNone(episodes.ASKS_BEFORE.search(text), text)
 
 
