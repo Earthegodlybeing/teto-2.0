@@ -7,11 +7,11 @@ import unittest
 import llm
 import models
 
-AVAILABLE = ["gemma-teto", "qwen-miku", "neru"]
+AVAILABLE = ["gemma-teto", "qwen-miku", "neru", "ese-gf"]
 
 
 def resolve(alias, available=None):
-    ids = {"teto": "gemma-teto", "miku": "qwen-miku", "neru": "neru"}
+    ids = {"teto": "gemma-teto", "miku": "qwen-miku", "neru": "neru", "ese-ai": "ese-gf"}
     if alias in ids:
         return ids[alias]
     raise llm.LLMError(f"No model matching '{alias}'")
@@ -163,10 +163,11 @@ class StatusTests(unittest.TestCase):
     def test_lines_show_loaded_and_not_loaded(self):
         manager, _, _ = build({"qwen-miku"})
         lines = manager.status_lines()
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 4)
         self.assertIn("miku  qwen-miku: LOADED", lines[1])
         self.assertIn("not loaded (swap ~20 s)", lines[0])
         self.assertIn("~90 s", lines[2])
+        self.assertIn("ese-ai ese-gf: not loaded", lines[3])
 
     def test_unknown_state_is_said_plainly(self):
         manager, _, _ = build(None)

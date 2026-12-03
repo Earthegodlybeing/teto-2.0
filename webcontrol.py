@@ -370,7 +370,8 @@ class WebController:
         return control.Report(True, f"clicked '{element.name}' ({note})", changed=changed)
 
     def _type(self, text):
-        if not text.isprintable() or len(text) > self.max_type:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if any(not char.isprintable() and char != "\n" for char in text) or len(text) > self.max_type:
             return control.Report(False, f"I only type printable text up to {self.max_type} characters.")
         if self.hands.dry_run:
             return control.Report(True, f"[dry run] would type {len(text)} characters")

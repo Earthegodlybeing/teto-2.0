@@ -21,6 +21,14 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Teto", prompt)
         self.assertIsNone(re.search(r"ngrok|twilio", prompt, re.IGNORECASE))
 
+    def test_miku_is_a_candid_chat_companion_with_privacy_guardrails(self):
+        prompt = agents.get_agent("miku").system_prompt.lower()
+        for trait in ("soft, cute, warm, sweet, playful", "swearing, profanity", "adult themes", "do not bleep"):
+            self.assertIn(trait, prompt)
+        for guardrail in ("private account names or ids", "phone numbers", "long identifying numbers", "passwords",
+                          "tokens", "verification or recovery codes", "financial details", "ordinary numbers"):
+            self.assertIn(guardrail, prompt)
+
     def test_all_personas_load_and_are_clean(self):
         for name in agents.PERSONAS:
             with self.subTest(persona=name):

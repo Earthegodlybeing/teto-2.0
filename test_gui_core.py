@@ -256,13 +256,16 @@ class JobTests(unittest.TestCase):
             self.assertEqual(gui_core.job_argv(job, {"hours": 0}), ["--minutes", "10"])  # no hours: not on the command line
             self.assertEqual(gui_core.job_argv(job, {"hours": "lots"}), ["--minutes", "10"])
 
-    def test_the_reply_style_is_a_choice_of_teto_or_miku_for_every_chat_app(self):
+    def test_reply_style_includes_ese_ai_for_discord(self):
         for job in (gui_core.JOB_BY_ID["chat"],):
             style = next(option for option in job.options if option.key == "style")
-            self.assertEqual((style.kind, style.flag, style.default, style.choices), ("choice", "--style", "teto", ("teto", "miku")))
+            self.assertEqual((style.kind, style.flag, style.default, style.choices),
+                             ("choice", "--style", "teto", ("teto", "miku", "ese-ai", "neru")))
             self.assertEqual(gui_core.job_argv(job, {"style": "miku"}), ["--minutes", "10", "--style", "miku"])
             self.assertEqual(gui_core.job_argv(job, {"style": "teto"}), ["--minutes", "10"])
-            self.assertEqual(gui_core.job_argv(job, {"style": "neru"}), ["--minutes", "10"])  # not a choice: the default
+            self.assertEqual(gui_core.job_argv(job, {"style": "neru"}), ["--minutes", "10"])  # Discord-only style
+            self.assertEqual(gui_core.job_argv(job, {"app": "discord", "style": "neru"}),
+                             ["--app", "discord", "--minutes", "10", "--style", "neru"])
             self.assertIn("Miku will answer", gui_core.start_question(job, {"style": "miku"}))
             self.assertIn("Teto will answer", gui_core.start_question(job, {"style": "teto"}))
             self.assertIn("Teto browser", gui_core.start_question(job, {"style": "miku"}))  # the browser keeps its name
@@ -305,6 +308,20 @@ class JobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_chat.split(["--app", "telegram"])
         self.assertEqual(run_chat.main(["--app", "telegram"]), 2)
+
+    def test_ese_ai_is_a_reply_style_and_only_passed_for_discord(self):
+        job = gui_core.JOB_BY_ID["chat"]
+        style = next(option for option in job.options if option.key == "style")
+        self.assertIn("ese-ai", style.choices)
+        self.assertEqual(gui_core.choice_label("ese-ai"), "Ese AI")
+        self.assertEqual(
+            gui_core.job_argv(job, {"app": "discord", "style": "ese-ai"}),
+            ["--app", "discord", "--minutes", "10", "--style", "ese-ai"],
+        )
+        for app in ("whatsapp", "instagram", "messenger"):
+            self.assertNotIn("--style", gui_core.job_argv(job, {"app": app, "style": "ese-ai"}))
+        self.assertIn("Ese AI will answer", gui_core.start_question(job, {"app": "discord", "style": "ese-ai"}))
+        self.assertNotIn("Ese AI", gui_core.start_question(job, {"app": "whatsapp", "style": "ese-ai"}))
 
     def test_the_chat_job_opens_the_newest_log_of_any_app(self):
         import os

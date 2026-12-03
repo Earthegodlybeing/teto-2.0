@@ -200,6 +200,16 @@ class MemoryStore:
             self._db.commit()
             return memory
 
+    def delete_many(self, memory_ids):
+        ids = [int(i) for i in memory_ids]
+        if not ids:
+            return 0
+        with self._lock:
+            marks = ", ".join("?" * len(ids))
+            cursor = self._db.execute(f"DELETE FROM memories WHERE id IN ({marks})", ids)
+            self._db.commit()
+            return cursor.rowcount
+
     # -- reading ---------------------------------------------------------------------------------
 
     @staticmethod

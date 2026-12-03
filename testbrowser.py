@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 import urllib.parse
 
 import cdp
@@ -84,6 +85,8 @@ def shared():
     """The cdp.Browser of the shared test browser (started on first use)."""
     if "browser" in _state:
         return _state["browser"]
+    if "startup_error" in _state:
+        raise unittest.SkipTest(_state["startup_error"])
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -99,7 +102,8 @@ def shared():
     while not browser.is_up():
         if time.monotonic() > deadline:
             _stop()
-            raise RuntimeError("the test browser did not start")
+            _state["startup_error"] = "the test browser did not start"
+            raise unittest.SkipTest(_state["startup_error"])
         time.sleep(0.2)
     _state["browser"] = browser
     return browser

@@ -131,6 +131,8 @@ prompts/profile.local.md
 overlay.png
 snapshots/
 logs/
+# Temporary comparison copies produced during Claude review sessions
+Claude outputs/
 # Teto long-term memory (memory.py): your own notes, never committed
 data/
 voice_models/

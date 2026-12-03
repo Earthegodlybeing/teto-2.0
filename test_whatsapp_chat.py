@@ -432,7 +432,9 @@ class AutoApproveTests(unittest.TestCase):
         cases = {
             "a link": ["open https://x.example/a", "go to www.example.com", "try pizza.pl - by teto"],
             "an e-mail address": ["write me: anna@mail.example"],
-            "a long number": ["call 600 123 456", "my card is 4111 1111 1111 1111", "+48 600-123-456"],
+            "a long number": ["call 600 123 456", "my card is 4111 1111 1111 1111", "+48 600-123-456",
+                             "my phone number is +1 (415) 555-0123 - by miku",
+                             "my Discord account ID is 123456789012345678 - by miku"],
             "a password or code word": [
                 "my password is hunter2", "the PIN is nice", "podaj hasło", "mật khẩu của tôi",
                 "your verification code", "send the OTP",
@@ -724,18 +726,21 @@ class RelayTests(unittest.TestCase):
 class GroupTests(unittest.TestCase):
     """A chat with many people (Discord group DM or server channel): only messages that ping you are answered."""
 
-    def run_watch(self, *states, group=True, skip_existing=True, once=False, minutes=0.2, intro="", asked=None):
+    def run_watch(self, *states, group=True, skip_existing=True, once=False, minutes=0.2, intro="", asked=None,
+                  caller=None, signature=wa.SIGNATURE, me="Teto/Dawid", system=wa.SYSTEM, base_system=None):
         page = FakePage(*states)
         clock = Clock()
         gate = wa.WhatsAppGate(lambda: wa.HOST, say=lambda _: None)
         got = asked if asked is not None else []
 
-        def teto(messages):
+        def default_caller(messages):
             got.append(messages[-1]["content"])
             return "on it"
 
-        sent = wa.watch(page, gate, teto, lambda title, last, draft: ("send", draft), say=lambda _: None, clock=clock,
-                        sleep=clock.sleep, minutes=minutes, group=group, skip_existing=skip_existing, once=once, intro=intro)
+        sent = wa.watch(page, gate, caller or default_caller, lambda title, last, draft: ("send", draft), say=lambda _: None,
+                        clock=clock,
+                        sleep=clock.sleep, minutes=minutes, group=group, skip_existing=skip_existing, once=once, intro=intro,
+                        signature=signature, me=me, system=system, base_system=base_system)
         return sent, page.sent, got
 
     @staticmethod
@@ -772,10 +777,106 @@ class GroupTests(unittest.TestCase):
         mine = {**msg("2", "out", "on it - by teto"), "called": True}
         self.assertEqual(self.run_watch(chat(*base), chat(*base, mine))[0], 0)
 
-    def test_no_hello_in_a_group(self):
-        _, _, asked = self.run_watch(chat(msg("1", "in", "hi", "Cy")), intro="Hi! I'm Teto")
-        self.assertEqual(asked, [])  # (and nothing was typed: see the next test)
-        sent, texts, _ = self.run_watch(chat(msg("1", "in", "hi", "Cy")), intro="Hi! I'm Teto")
+    def test_a_discord_self_command_is_answered_in_a_group(self):
+        base = [msg("1", "in", "hi", "Cy")]
+        command = {**msg("2", "out", "@teto / miku v2 hey"), "called": True, "self_command": True}
+        sent, texts, _ = self.run_watch(chat(*base), chat(*base, command))
+        self.assertEqual((sent, texts), (1, ["on it - by teto"]))
+
+    def test_a_self_command_keeps_dawid_as_the_sender_and_routes_to_miku(self):
+        base = [msg("1", "in", "hi", "Cy")]
+        command = {**msg("2", "out", "@teto / miku v2 hey"), "called": True, "self_command": True, "who": "Dawid"}
+        model_chat = mock.Mock(return_value="hello")
+        caller = wa.teto_caller(model_chat, wa.STYLES["miku"])
+        sent, texts, _ = self.run_watch(
+            chat(*base), chat(*base, command), caller=caller, signature=wa.STYLES["miku"].signature, me="Miku/Dawid")
+        self.assertEqual((sent, texts), (1, ["hello - by miku"]))
+        self.assertEqual(model_chat.call_args.kwargs["model"], "miku")
+        prompt = model_chat.call_args.args[0][1]["content"]
+        self.assertIn("Dawid: @teto / miku v2 hey", prompt)
+        self.assertIn("message from Dawid, who pinged you", prompt)
+
+    def test_parse_reset_command(self):
+        for cmd in ("/reset", "!reset", "reset", "RESET", "@(teto / miku / neru) v2 /reset"):
+            self.assertEqual(wa.parse_reset_command(cmd), "current", cmd)
+        for cmd in ("!reset teto", "/reset teto", "reset teto", "teto reset", "@teto reset", "@teto / miku v2 reset"):
+            self.assertEqual(wa.parse_reset_command(cmd), "teto", cmd)
+        for cmd in ("!reset miku", "/reset miku", "reset miku", "miku reset", "@miku reset"):
+            self.assertEqual(wa.parse_reset_command(cmd), "miku", cmd)
+        for cmd in ("!reset neru", "/reset neru", "reset neru", "neru reset", "@(teto / miku / neru) v2 /reset neru"):
+            self.assertEqual(wa.parse_reset_command(cmd), "neru", cmd)
+        for not_cmd in ("reset the timer", "how to reset password", "can you reset?", "resetting"):
+            self.assertIsNone(wa.parse_reset_command(not_cmd), not_cmd)
+
+    def test_reset_miku_switches_voice_and_clears_history(self):
+        base = [msg("1", "in", "before reset", "Cy")]
+        reset_cmd = {**msg("2", "out", "!reset miku"), "called": True, "self_command": True, "who": "Dawid"}
+        after = self.called("3", "after reset", "Cy")
+        model_chat = mock.Mock(return_value="miku reply")
+        caller = wa.teto_caller(model_chat, wa.STYLES["teto"])
+        sent, texts, _ = self.run_watch(
+            chat(*base), chat(*base, reset_cmd), chat(*base, reset_cmd, after),
+            caller=caller, signature=wa.STYLES["teto"].signature, me="Teto/Dawid")
+        self.assertEqual(sent, 2)
+        self.assertEqual(texts[0], "Cleared Miku's chat history :) - by miku")
+        self.assertEqual(texts[1], "miku reply - by miku")
+        self.assertEqual(model_chat.call_args.kwargs["model"], "miku")
+        prompt = model_chat.call_args.args[0][1]["content"]
+        self.assertIn("after reset", prompt)
+        self.assertNotIn("before reset", prompt)
+
+    def test_reset_is_processed_before_a_later_ping_arriving_between_polls(self):
+        base = [msg("1", "in", "before reset", "Cy")]
+        reset_cmd = {**msg("2", "out", "!reset"), "called": True, "self_command": True, "who": "Dawid"}
+        after = self.called("3", "after reset", "Bo")
+        together = chat(*base, reset_cmd, after)
+        model_chat = mock.Mock(return_value="reply after reset")
+        caller = wa.teto_caller(model_chat)
+        sent, texts, _ = self.run_watch(
+            chat(*base), together, together, together, together, caller=caller, skip_existing=False)
+
+        self.assertEqual(sent, 2)
+        self.assertEqual(texts, ["Cleared Teto's chat history :) - by teto", "reply after reset - by teto"])
+        prompt = model_chat.call_args.args[0][1]["content"]
+        self.assertIn("after reset", prompt)
+        self.assertNotIn("before reset", prompt)
+
+    def test_in_style_converts_between_teto_and_miku(self):
+        teto_prompt = wa.SYSTEM
+        miku_prompt = wa.in_style(teto_prompt, "miku")
+        self.assertIn("You are Miku", miku_prompt)
+        self.assertNotIn("You are Teto", miku_prompt)
+        restored_teto = wa.in_style(miku_prompt, "teto")
+        self.assertIn("You are Teto", restored_teto)
+        self.assertNotIn("You are Miku", restored_teto)
+
+    def test_starting_in_miku_mode_and_resetting_to_teto_switches_prompt_to_teto(self):
+        import discord_chat as dc
+
+        base = [msg("1", "in", "talk with miku", "Cy")]
+        reset_teto_cmd = {**msg("2", "out", "!reset teto"), "called": True, "self_command": True, "who": "Dawid"}
+        after = self.called("3", "talk with teto", "Cy")
+        model_chat = mock.Mock(return_value="teto reply")
+        caller = wa.teto_caller(model_chat, wa.STYLES["miku"])
+        sent, texts, _ = self.run_watch(
+            chat(*base), chat(*base, reset_teto_cmd), chat(*base, reset_teto_cmd, after),
+            caller=caller, signature=wa.STYLES["miku"].signature, me="Miku/Dawid",
+            system=wa.in_style(dc.SYSTEM, "miku"), base_system=dc.SYSTEM)
+        self.assertEqual(sent, 2)
+        self.assertEqual(texts[0], "Cleared Teto's chat history :) - by teto")
+        self.assertEqual(texts[1], "teto reply - by teto")
+        self.assertEqual(model_chat.call_args.kwargs["model"], wa.TETO)
+        call_system = model_chat.call_args.args[0][0]["content"]
+        self.assertIn("You are Teto", call_system)
+        self.assertNotIn("You are Miku", call_system)
+
+    def test_hello_in_a_group(self):
+        sent, texts, asked = self.run_watch(chat(msg("1", "in", "hi", "Cy")), intro="Hi! I'm Teto")
+        self.assertEqual((sent, texts, asked), (1, ["Hi! I'm Teto" + wa.SIGNATURE], []))
+        sent, texts, _ = self.run_watch(
+            chat(msg("1", "out", "Hi! I'm Teto" + wa.SIGNATURE), msg("2", "in", "hi", "Cy")),
+            intro="Hi! I'm Teto",
+        )
         self.assertEqual((sent, texts), (0, []))
 
     def test_the_page_reader_can_say_it_is_a_group(self):

@@ -132,6 +132,7 @@ class LLMTests(unittest.TestCase):
         self.assertEqual(llm.resolve_model("teto"), "google/gemma-4-e4b")
         self.assertEqual(llm.resolve_model("miku"), "qwen-miku")
         self.assertEqual(llm.resolve_model("neru"), "neru")
+        self.assertEqual(llm.resolve_model("ese-ai", ["qwen-miku", "neru", "ese-gf"]), "ese-gf")
         self.assertEqual(llm.resolve_model("qwen-miku"), "qwen-miku")
         with self.assertRaises(llm.LLMError):
             llm.resolve_model("diablo")

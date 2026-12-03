@@ -252,7 +252,7 @@ def select_all_in_field(session):
 
 
 def insert_text(session, text):
-    """Type text into whatever has focus. Any Unicode text works (Vietnamese, emoji...)."""
+    """Insert text into the focused field without synthesizing key presses; newline characters stay in the text."""
     session.call("Input.insertText", {"text": text})
 
 

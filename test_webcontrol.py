@@ -208,10 +208,14 @@ class WebControllerTests(unittest.TestCase):
         report = ctl.act("type " + "x" * 201, "g")
         self.assertFalse(report.ok)
         self.assertIn("up to 200 characters", report.message)
-        longer = webcontrol.WebController(FakeHands(), browser=cdp.Browser(1), sleep=lambda s: None, max_type=300)
+        longer = webcontrol.WebController(FakeHands(dry_run=True), browser=cdp.Browser(1), sleep=lambda s: None,
+                                          max_type=300)
         self.assertNotIn("I only type", longer.act("type " + "x" * 250, "g").message)  # past the check (no browser here)
         self.assertIn("up to 300 characters", longer.act("type " + "x" * 301, "g").message)
         self.assertIn("up to 300 characters", longer.act("type bad\x07text", "g").message)  # printable only
+        multiline = longer.act("type line one\nline two", "g")
+        self.assertTrue(multiline.ok, multiline.message)
+        self.assertIn("would type 17 characters", multiline.message)
 
     def test_a_dead_browser_is_a_screen_error_with_instructions(self):
         ctl = webcontrol.WebController(FakeHands(), browser=cdp.Browser(1), sleep=lambda s: None)
@@ -527,14 +531,14 @@ class WebControllerTests(unittest.TestCase):
 
     GOAL = "in opera, text knoxy on instagram, message teto worked!, but don't press enter"
 
-    def message_run(self, *replies, goal=None, fast=False):
+    def message_run(self, *replies, goal=None, fast=False, answer=False):
         """The 2026-10-13 log: the model types the message, then keeps wanting the Send button.
         fast=False replays the MODEL's choices; fast=True lets the no-model steps run too."""
         with (
             mock.patch.object(config, "TRUSTED_SITES", ("127.0.0.1",)),  # the test site stands in
             mock.patch.object(config, "AGENT_FAST_PATHS", fast),
         ):
-            ctl, hands, _, browser = self.make("/dm", answer=False)  # a popup would be answered "no"
+            ctl, hands, _, browser = self.make("/dm", answer=answer)  # a popup is answered as requested by the test
             report = self.autopilot(ctl, Model(*replies), FakeController()).run(goal or self.GOAL)
         with browser.open(browser.tab) as session:
             typed = session.evaluate("document.querySelector('[role=textbox]').innerText.trim()")
@@ -551,6 +555,21 @@ class WebControllerTests(unittest.TestCase):
         self.assertEqual(typed, "teto worked!")
         self.assertEqual(title, "Instagram \u2022 Messages")  # the Send button was not pressed
         self.assertEqual(hands.asked, [])  # and nobody was asked anything
+
+    def test_multiline_code_is_inserted_without_submitting_the_message(self):
+        code = "```python\nprint('hello')\n```"
+        report, hands, title, typed = self.message_run(
+            reply("step", "click Edit 'Message...'"),
+            reply("step", "type " + code),
+            reply("done", "", "typed code but did not submit it"),
+            goal="in opera, text code in the message field, but don't press enter",
+            answer=True,
+        )
+        self.assertTrue(report.ok, report.message)
+        self.assertEqual(typed, code)
+        self.assertEqual(title, "Instagram \u2022 Messages")
+        self.assertEqual(len(hands.asked), 1)
+        self.assertIn("long or multi-line text", hands.asked[0])
 
     def test_a_model_that_insists_on_send_is_stopped_after_one_refusal_with_the_text_still_typed(self):
         report, hands, title, typed = self.message_run(

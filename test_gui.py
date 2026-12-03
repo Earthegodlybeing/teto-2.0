@@ -377,10 +377,44 @@ class JobsPageTests(unittest.TestCase):
         self.assertEqual(window.job_values("chat")["style"], "teto")  # the default
         view.inputs["style"].setCurrentIndex(1)
         apps.setCurrentIndex(3)
+        self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Teto", "Miku", "Ese AI", "Neru"])
         asked = []
         self.assertTrue(window.start_job("chat", confirm=lambda q: asked.append(q) or True))
         self.assertIn("Miku will answer new messages by herself in the Discord chat", asked[0])
         self.assertEqual(window.runner.started, [("chat", ["--app", "discord", "--minutes", "10", "--style", "miku"])])
+
+    def test_ese_ai_is_a_reply_style_only_for_discord(self):
+        window = self.make()
+        view = window.job_views["chat"]
+        style, app = view.inputs["style"], view.inputs["app"]
+        app.setCurrentIndex(3)
+        self.assertEqual([style.itemText(i) for i in range(style.count())], ["Teto", "Miku", "Ese AI", "Neru"])
+        style.setCurrentIndex(2)
+        asked = []
+        self.assertTrue(window.start_job("chat", confirm=lambda q: asked.append(q) or True))
+        self.assertIn("Ese AI will answer new messages by herself in the Discord chat", asked[0])
+        self.assertEqual(window.runner.started[-1],
+                         ("chat", ["--app", "discord", "--minutes", "10", "--style", "ese-ai"]))
+        app.setCurrentIndex(0)
+        self.assertEqual([style.itemText(i) for i in range(style.count())], ["Teto", "Miku"])
+        self.assertEqual(style.currentData(), "teto")
+
+    def test_neru_is_a_reply_style_only_for_discord(self):
+        window = self.make()
+        view = window.job_views["chat"]
+        style, app = view.inputs["style"], view.inputs["app"]
+        self.assertEqual([style.itemText(i) for i in range(style.count())], ["Teto", "Miku"])
+        app.setCurrentIndex(3)
+        self.assertEqual([style.itemText(i) for i in range(style.count())], ["Teto", "Miku", "Ese AI", "Neru"])
+        style.setCurrentIndex(style.findData("neru"))
+        asked = []
+        self.assertTrue(window.start_job("chat", confirm=lambda q: asked.append(q) or True))
+        self.assertIn("Neru will answer new messages by herself in the Discord chat", asked[0])
+        self.assertEqual(window.runner.started[-1],
+                         ("chat", ["--app", "discord", "--minutes", "10", "--style", "neru"]))
+        app.setCurrentIndex(1)
+        self.assertEqual([style.itemText(i) for i in range(style.count())], ["Teto", "Miku"])
+        self.assertEqual(style.currentData(), "teto")
 
     def test_the_watch_time_has_hours_and_minutes(self):
         window = self.make()
@@ -565,6 +599,43 @@ class MemoryAndModelsPageTests(unittest.TestCase):
         self.assertEqual(store.count(), 2)
         window.forget_memory(confirm=lambda q: True)
         self.assertEqual(store.count(), 1)
+
+    def test_memory_page_mass_select_all_and_automatic_to_delete(self):
+        store = self.store()
+        store.add("A user note 1", "note")
+        store.add("Auto chat 1", "chat")
+        store.add("A user fact 2", "fact")
+        store.add("Auto job 2", "job")
+        window = self.make(memory=store)
+        window.show_page("Memory")
+        self.assertEqual(window.memory_table.rowCount(), 4)
+
+        # Test select automatic memories
+        window.select_automatic_memories()
+        self.assertIn("Selected 2 automatic memories", window.memory_note.text())
+        selected_ids = window.selected_memories()
+        self.assertEqual(selected_ids, [2, 4])
+
+        # Test fix_memory refuses multiple selections
+        window.fix_memory()
+        self.assertIn("Pick only one memory", window.memory_note.text())
+
+        # Test forget_memory on multiple items (cancel)
+        window.forget_memory(confirm=lambda q: False)
+        self.assertEqual(store.count(), 4)
+
+        # Test forget_memory on multiple items (confirm)
+        window.forget_memory(confirm=lambda q: True)
+        self.assertEqual(store.count(), 2)
+        self.assertIn("Forgot 2 memories", window.memory_note.text())
+
+        # Test select all
+        window.select_all_memories()
+        self.assertIn("Selected all 2 memories", window.memory_note.text())
+        self.assertEqual(window.selected_memories(), [1, 3])
+        window.forget_memory(confirm=lambda q: True)
+        self.assertEqual(store.count(), 0)
+        self.assertIn("Forgot 2 memories", window.memory_note.text())
 
     def test_a_memory_that_vanished_in_the_background_is_handled(self):
         store = self.store()

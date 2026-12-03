@@ -14,12 +14,13 @@ MODEL_ALIASES = {
     "teto": ["teto@q4_k_m", "old teto@q5_k_m", "gemma"],
     "miku": ["qwen-miku", "miku"],
     "neru": ["neru"],
+    "ese-ai": ["ese-gf"],
 }
 
 # Seconds. Neru is a 38 GB model: the first call may include a cold load.
 TIMEOUT_DEFAULT = 60
 # teto: her first call after a load includes ~25 s of loading + reading a long prompt partly on the processor.
-TIMEOUT_BY_ALIAS = {"neru": 300, "miku": 120, "chibi-miku": 120, "teto": 120}
+TIMEOUT_BY_ALIAS = {"neru": 300, "miku": 120, "chibi-miku": 120, "teto": 120, "ese-ai": 300}
 
 # Short names Teto may open in your browser ("open soundcloud"). Add your own.
 SITES = {

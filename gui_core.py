@@ -250,15 +250,15 @@ _CHAT_OPTIONS = (
     Option("minutes", "and (minutes)", "number", "--minutes", 10, "The minutes on top of the hours (0 to 59).", 0, 59),
     Option("once", "Answer the newest message once, then stop", "flag", "--once", False),
     Option("style", "Reply style", "choice", "--style", "teto",
-           "Who writes the replies, like the chat modes: Teto (sassy and playful) or Miku (cheerful and precise).",
-           choices=("teto", "miku")),
+           "Who writes the replies: Teto or Miku, Ese AI (Discord only), or Neru (Discord only; large, slow local model).",
+           choices=("teto", "miku", "ese-ai", "neru")),
     Option("no_signature", "No \" - by teto\" / \" - by miku\" at the end", "flag", "--no-signature", False),
     Option("no_intro", "No \"Hi! I'm Teto\" / \"Hi! I'm Miku\" first", "flag", "--no-intro", False),
 )  # fmt: skip
 
 
 CHAT_APPS = {"whatsapp": "WhatsApp", "instagram": "Instagram", "messenger": "Messenger", "discord": "Discord"}
-CHOICE_LABELS = {**CHAT_APPS, "diff": "My diff", "duel": "Code duel"}  # how a drop-down shows a choice (else: its name, capitalized)
+CHOICE_LABELS = {**CHAT_APPS, "diff": "My diff", "duel": "Code duel", "ese-ai": "Ese AI"}  # how a drop-down shows a choice (else: its name, capitalized)
 
 
 def choice_label(choice):
@@ -285,7 +285,8 @@ JOBS = (
         "Teto answers new messages in her own voice in the chat that is open and in front in the Teto browser: "
         "WhatsApp, Instagram, Messenger or Discord (pick the app). Discord: a direct message gets every message "
         "answered, a group or server channel only the messages that ping you; Discord's rules forbid automating an "
-        "account, so use it with friends who know. Instagram, Messenger and Discord are not tried live much yet.",
+        "account, so use it with friends who know. In a group, mentioning Teto or Miku in your own message also calls "
+        "her. Instagram, Messenger and Discord are not tried live much yet.",
         "Teto will answer new messages by herself in the {app} chat that is open and in front in the Teto browser "
         "(every new message until the watch time ends, 20 s apart, links and numbers are never sent).",
         _CHAT_JOB_OPTIONS, log_prefix="whatsapp|instagram|messenger|discord", answers=True),
@@ -370,6 +371,8 @@ def job_argv(job, values):
     args, free = [], []
     for option in job.options:
         value = values.get(option.key, option.default)
+        if option.key == "style" and value in {"ese-ai", "neru"} and values.get("app", "whatsapp") != "discord":
+            value = option.default
         if option.kind == "flag":
             if value:
                 args.append(option.flag)
@@ -400,13 +403,15 @@ def start_question(job, values):
     if not job.acts or any(option.harmless and values.get(option.key) for option in job.options):
         return ""
     miku = values.get("style") == "miku" and any(option.key == "style" for option in job.options)
-    who = "Miku" if miku else "Teto"
+    ese_ai = values.get("style") == "ese-ai" and values.get("app") == "discord"
+    neru = values.get("style") == "neru" and values.get("app") == "discord"
+    who = "Neru" if neru else "Ese AI" if ese_ai else "Miku" if miku else "Teto"
     app = CHAT_APPS.get(values.get("app"), CHAT_APPS["whatsapp"])
     title = f"{job.title} ({app})" if "{app}" in job.acts else job.title
     if values.get("ask"):
         return f"Start {title}? {who} drafts every reply and waits for your answer on this page before sending."
     acts = job.acts.replace("{app}", app)
-    return f"Start {title}? " + (acts.replace("Teto will", "Miku will") if miku else acts)
+    return f"Start {title}? " + (acts.replace("Teto will", f"{who} will") if (miku or ese_ai or neru) else acts)
 
 
 def latest_log(job, logs=LOGS):

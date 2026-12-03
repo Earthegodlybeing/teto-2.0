@@ -117,9 +117,12 @@ class JobsMixin:
                 else:
                     if option.kind == "choice":
                         widget = QComboBox()
-                        for choice in option.choices:
+                        choices = option.choices
+                        if option.key == "style" and "app" in view.inputs and view.inputs["app"].currentData() != "discord":
+                            choices = tuple(choice for choice in choices if choice not in {"ese-ai", "neru"})
+                        for choice in choices:
                             widget.addItem(gui_core.choice_label(choice), choice)
-                        widget.setCurrentIndex(max(option.choices.index(option.default), 0))
+                        widget.setCurrentIndex(max(choices.index(option.default), 0))
                         widget.setFixedWidth(110)
                     elif option.kind == "number":
                         widget = QSpinBox()
@@ -139,6 +142,10 @@ class JobsMixin:
                         grid.addWidget(widget, row, 1)
                 widget.setToolTip(option.tip)
                 view.inputs[option.key] = widget
+            if "app" in view.inputs and "style" in view.inputs:
+                view.inputs["app"].currentIndexChanged.connect(
+                    lambda _index, v=view: self._chat_app_changed(v)
+                )
             grid.setColumnStretch(1, 1)
             layout.addSpacing(6)
             layout.addLayout(grid)
@@ -175,6 +182,25 @@ class JobsMixin:
             layout.addLayout(answer)
             self._answers_enabled(view, False)
         return view
+
+    @staticmethod
+    def _chat_app_changed(view):
+        """Offer Discord-only reply styles only while Discord is selected."""
+        app, style = view.inputs.get("app"), view.inputs.get("style")
+        if app is None or style is None:
+            return
+        if app.currentData() == "discord":
+            for choice in ("ese-ai", "neru"):
+                if style.findData(choice) < 0:
+                    style.addItem(gui_core.choice_label(choice), choice)
+        else:
+            selected_discord_style = style.currentData() in {"ese-ai", "neru"}
+            for choice in ("ese-ai", "neru"):
+                index = style.findData(choice)
+                if index >= 0:
+                    style.removeItem(index)
+            if selected_discord_style:
+                style.setCurrentIndex(max(style.findData("teto"), 0))
 
     def _result_box(self, view, layout):
         """The newest log, result at the top, so the outcome is readable here (plain text: AIs wrote it)."""

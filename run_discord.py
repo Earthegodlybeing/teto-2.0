@@ -2,7 +2,7 @@
 
 Needs: discord.com logged in in the Teto browser (you log in yourself), the chat to answer open and in front: a direct
 message (answers every new message), or a group DM / server channel (answers only messages that ping you).
-Options: --ask, --once, --minutes N, --hours N, --style miku, --kind group|direct|auto, --no-signature, --no-intro.
+Options: --ask, --once, --minutes N, --hours N, --style miku|ese-ai|neru, --kind group|direct|auto, --no-signature, --no-intro.
 """
 import sys
 

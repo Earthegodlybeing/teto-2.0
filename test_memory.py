@@ -76,6 +76,17 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaises(memory.MemoryProblem):
             self.store.delete(99)
 
+    def test_delete_many_removes_multiple_memories_and_keeps_index_in_sync(self):
+        m1, _ = self.store.add("First item to delete")
+        m2, _ = self.store.add("Second item to delete")
+        m3, _ = self.store.add("Third item to keep")
+        self.assertEqual(self.store.delete_many([]), 0)
+        self.assertEqual(self.store.delete_many([m1, m2]), 2)
+        self.assertEqual(self.store.count(), 1)
+        self.assertEqual(self.store.all()[0].id, m3)
+        self.assertEqual(self.store.search("delete"), [])
+        self.assertEqual([m.id for m in self.store.search("keep")], [m3])
+
     def test_a_correction_cannot_duplicate_another_memory_or_hold_a_secret(self):
         a, _ = self.store.add("one")
         self.store.add("two")
